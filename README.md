@@ -124,16 +124,6 @@ Plex / Jellyfin ──read──▶ rclone mount ──HTTP──▶ Mountarr �
 3. **Listing:** rclone's HTTP backend reads ordinary HTML directory listings. Only files with a known size are listed.
 4. **Playback:** a client range is fetched as a series of closed upstream ranges (`CHUNK_MB`), each read to the end. When a new request for the same file arrives (a seek), the older one is cancelled. Connections above the limit wait for a free slot instead of failing.
 
-## Compared to similar projects
-
-Several good projects work on the same problem. Pick what fits:
-
-- [**vod-plex-bridge**](https://github.com/knmplace/vod-plex-bridge) inspired Mountarr's web UI. It activates titles one by one and runs on the host.
-- [**mirage**](https://github.com/jonerrr/mirage) is a Rust redirect server for rclone. It's lighter on the proxy side, but it doesn't cache sizes, so it depends on the source answering `HEAD`.
-- **vod2strm** is a Dispatcharr plugin for .strm export.
-
-Mountarr's focus is unattended full-catalog mounting: persistent sizes, connection budgeting and automatic Plex scans.
-
 ## Development
 
 ```bash
