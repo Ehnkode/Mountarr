@@ -213,6 +213,25 @@ class TestWebUI(AppCase):
         self.assertIn(b"Mountarr", body)
         self.assertIn("svg", get(self.url("ui/logo.svg"))[1]["Content-Type"])
 
+    def test_posters_and_sorting(self):
+        self.wait_sizes(6)
+        d = self.api("titles?kind=movie&sort=rating")
+        top = d["items"][0]
+        self.assertEqual((top["title"], top["year"], top["rating"]), ("Other Film", "2019", 7.4))
+        self.assertTrue(top["poster"].startswith("api/poster/movie/"))
+        code, h, body = get(self.url(top["poster"]))
+        self.assertEqual((code, h["Content-Type"]), (200, "image/png"))
+        self.assertEqual(body, mock_xtream.PNG)
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            get(self.url("api/poster/movie/999"))
+        self.assertEqual(cm.exception.code, 404)
+
+    def test_bulk_categories(self):
+        self.wait_sizes(6)
+        self.api("categories", {"kind": "movie", "ids": ["5", "6"], "on": False})
+        self.assertTrue(all(not c["on"] for c in self.api("categories")["movie"]))
+        self.wait_for(lambda: self.status()["files_visible"] == 3)  # only the 3 episodes remain
+
     def test_categories_have_names_and_toggle(self):
         self.wait_sizes(6)
         cats = self.api("categories")

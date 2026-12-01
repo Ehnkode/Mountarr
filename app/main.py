@@ -231,6 +231,8 @@ def save_settings():
         json.dump(C.editable(hide_secrets=False), f, ensure_ascii=False, indent=2)
     os.replace(tmp, C.settings_file)
 USER_AGENT = f"{APP_NAME.lower()}/{VERSION}"
+_poster_index = {}  # kind -> (catalog list, {id: poster url})
+_poster_cache = {}  # url -> (content type, bytes); small FIFO, browsers cache the rest
 SECURITY_HEADERS = {
     "Cache-Control": "no-store", "X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
@@ -299,6 +301,22 @@ def to_ts(v):
     try:
         v = int(float(v))
         return v if v > 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def img_of(*vals):
+    for v in vals:
+        v = str(v or "").strip()
+        if v.startswith(("http://", "https://")):
+            return v
+    return ""
+
+
+def rating_of(v):
+    try:
+        r = float(v)
+        return round(r, 1) if 0 < r <= 10 else None
     except (TypeError, ValueError):
         return None
 
@@ -672,6 +690,7 @@ def refresh_catalog():
             "year": it.get("year") or it.get("releaseDate") or it.get("release_date"),
             "tmdb": it.get("tmdb") or it.get("tmdb_id"),
             "added": to_ts(it.get("added")), "cat": str(it.get("category_id")),
+            "img": img_of(it.get("stream_icon"), it.get("cover")), "rating": rating_of(it.get("rating")),
         } for it in raw if it.get("stream_id") is not None
             and (not C.movie_categories or cat_ids(it) & C.movie_categories)]
     if C.enable_series:
@@ -683,6 +702,9 @@ def refresh_catalog():
             "year": it.get("year") or it.get("releaseDate") or it.get("release_date"),
             "tmdb": it.get("tmdb") or it.get("tmdb_id"),
             "cat": str(it.get("category_id")), "mod": str(it.get("last_modified") or ""),
+            "added": to_ts(it.get("last_modified")),
+            "img": img_of(it.get("cover"), it.get("stream_icon")), "rating": rating_of(it.get("rating")),
+            "plot": str(it.get("plot") or "")[:400],
         } for it in raw if it.get("series_id") is not None
             and (not C.series_categories or cat_ids(it) & C.series_categories)]
     cats = {"movie": {}, "series": {}}
@@ -907,8 +929,16 @@ def plex_tick():
 def maintenance_loop():
     last_save = time.time()
     last_rebuild = 0.0
+    last_report, last_probed = time.time(), 0
     while True:
         try:
+            if time.time() - last_report >= 600:
+                st = status()
+                rate = (S.probed_total - last_probed) / ((time.time() - last_report) / 60)
+                left = st["files_total"] - st["files_with_size"] - st["files_failed"]
+                log(f"Progress: {st['files_visible']} of {st['files_total']} files ready, {left} waiting, "
+                    f"{st['files_failed']} failed, {rate:.0f} lookups/min, {st['active_streams']} streaming")
+                last_report, last_probed = time.time(), S.probed_total
             if time.time() - S.last_catalog > C.catalog_refresh_h * 3600:
                 try:
                     refresh_catalog()
@@ -1065,6 +1095,37 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return hmac.compare_digest(pw.encode(), C.ui_password.encode())
 
+    def send_poster(self, ref, head):
+        """Proxy a poster image from the catalog (only URLs that came from the source itself)."""
+        kind, _, pid = ref.partition("/")
+        with S.lock:
+            items = S.movies if kind == "movie" else S.series if kind == "series" else []
+            idx = _poster_index.get(kind)
+            if idx is None or idx[0] is not items:  # rebuild after every catalog refresh
+                idx = _poster_index[kind] = (items, {it["id"]: it.get("img") for it in items})
+            url = idx[1].get(pid) or ""
+        if not url:
+            return self.send_simple(404)
+        cached = _poster_cache.get(url)
+        if cached is None:
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+                with urllib.request.urlopen(req, timeout=10) as r:
+                    ctype = r.headers.get("Content-Type", "").split(";")[0].strip()
+                    data = r.read(3_000_001)
+                if not ctype.startswith("image/") or ctype == "image/svg+xml" or len(data) > 3_000_000:
+                    raise ValueError("not a usable image")
+                cached = (ctype, data)
+            except Exception:
+                cached = ("", b"")
+            _poster_cache[url] = cached
+            while len(_poster_cache) > 300:
+                _poster_cache.pop(next(iter(_poster_cache)))
+        if not cached[0]:
+            return self.send_simple(404)
+        self.send_simple(200, cached[0], cached[1], head,
+                         {"Cache-Control": "private, max-age=604800", "X-Content-Type-Options": "nosniff"})
+
     def ask_auth(self):
         self.send_simple(401, "text/plain", b"login required\n",
                          extra={"WWW-Authenticate": f'Basic realm="{APP_NAME}"'})
@@ -1076,6 +1137,8 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("ui", "favicon.ico") or path.startswith("ui/") or path.startswith("api/"):
             if not self.ui_auth_ok():
                 return self.ask_auth()
+            if path.startswith("api/poster/"):
+                return self.send_poster(path[len("api/poster/"):], head)
             if path.startswith("api/"):
                 try:
                     q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))
@@ -1350,10 +1413,16 @@ def api_get(name, q):
                 key = S.title_key(kind, it)
                 title, year = title_year(it["name"], it.get("year"), S.strip_re)
                 disp = base_name(title, year)
-                if needle and needle not in disp.lower():
+                if needle and needle not in disp.lower() and needle not in it["name"].lower():
                     continue
-                g = groups.setdefault(key, {"key": key, "title": disp, "category": names.get(str(it.get("cat")), ""),
-                                            "visible": False, "files": 0, "sized": 0})
+                g = groups.setdefault(key, {"key": key, "title": title, "year": year, "label": disp,
+                                            "category": names.get(str(it.get("cat")), ""),
+                                            "visible": False, "files": 0, "sized": 0, "poster": "",
+                                            "added": 0, "rating": None})
+                if it.get("img") and not g["poster"]:
+                    g["poster"] = f"api/poster/{kind}/{urllib.parse.quote(it['id'])}"
+                g["added"] = max(g["added"], it.get("added") or 0)
+                g["rating"] = g["rating"] or it.get("rating")
                 g["visible"] = g["visible"] or S.selected(kind, it)
                 if kind == "movie":
                     g["files"] += 1
@@ -1370,7 +1439,12 @@ def api_get(name, q):
                         or only == "picked" and not g["picked"]:
                     continue
                 rows.append(g)
-        rows.sort(key=lambda g: g["title"].lower())
+        if q.get("sort") == "added":
+            rows.sort(key=lambda g: -g["added"])
+        elif q.get("sort") == "rating":
+            rows.sort(key=lambda g: -(g["rating"] or 0))
+        else:
+            rows.sort(key=lambda g: g["label"].lower())
         return {"total": len(rows), "items": rows[offset:offset + limit], "mode": C.mode}
     raise KeyError(name)
 
@@ -1394,14 +1468,15 @@ def api_post(name, body):
         return {"changed": sorted(changed), "warnings": warn}
     if name == "categories":
         kind = "series" if body.get("kind") == "series" else "movie"
-        cid, on = str(body.get("id")), bool(body.get("on"))
+        ids = {str(x) for x in body["ids"]} if isinstance(body.get("ids"), list) else {str(body.get("id"))}
+        on = bool(body.get("on"))
         if C.mode == "selected":
             lst = {str(x) for x in C.included_categories.get(kind, [])}
-            lst = lst | {cid} if on else lst - {cid}
+            lst = lst | ids if on else lst - ids
             C.included_categories = dict(C.included_categories, **{kind: sorted(lst)})
         else:
             lst = {str(x) for x in C.disabled_categories.get(kind, [])}
-            lst = lst - {cid} if on else lst | {cid}
+            lst = lst - ids if on else lst | ids
             C.disabled_categories = dict(C.disabled_categories, **{kind: sorted(lst)})
         save_settings()
         _mark_changed()

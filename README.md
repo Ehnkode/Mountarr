@@ -6,6 +6,8 @@
 
 <p align="center">Mount the movies and series of an Xtream Codes source, such as <a href="https://github.com/Dispatcharr/Dispatcharr">Dispatcharr</a>, as a real folder tree with real file sizes. Plex, Jellyfin and Emby scan it like files on disk, and nothing is downloaded.</p>
 
+<p align="center"><img src="docs/screenshot-dashboard.png" width="49%" alt="Dashboard"> <img src="docs/screenshot-movies.png" width="49%" alt="Movie browser"></p>
+
 ---
 
 ## Why
@@ -23,7 +25,7 @@ Mountarr is a small HTTP server that sits between your source and rclone. It tur
 - **Real file tree:** `Movies/Title (Year) {tmdb-123}/Title (Year).mkv` and `TV Shows/Show (Year)/Season 01/Show (Year) - s01e02.mkv`. Duplicates are kept apart and provider prefixes such as `DE - ` can be stripped.
 - **Real sizes:** each file is probed once (HEAD, falling back to a 1-byte range request) and cached. Titles only appear once their size is known, so the media server never sees a broken file. Sizes survive restarts and the nightly ID changes some sources do.
 - **Kind to your source:** a single connection limit covers playback and probing. Size lookups only use idle connections and always leave one free for playback. Reads are split into small, fully completed upstream ranges, so a seek or an aborted read never leaves a hung session behind. Failing titles back off for hours instead of being retried in a loop.
-- **Web UI:** a dashboard with progress and ETA, *Everything* or *Only what I pick* mode, category switches, and title search with include / exclude.
+- **Web UI:** a dashboard with progress, ETA and recently added titles, a poster browser for movies and series with include / exclude on hover, *Everything* or *Only what I pick* mode, and category switches.
 - **.strm export** for Jellyfin, Emby and Kodi, from the same selection.
 - **Plex partial scans:** optional. New folders are sent to Plex as targeted scans, so you don't need a full library scan.
 - **Small:** one Python file and the standard library, with no dependencies. The image is about 50 MB.

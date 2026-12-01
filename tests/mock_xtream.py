@@ -15,6 +15,9 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 SIZE = 20_000_000
+# 1x1 transparent PNG used as poster image
+PNG = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010806000000"
+                    "1f15c4890000000d49444154789c6360000002000154a24f5d0000000049454e44ae426082")
 DATA = bytes(range(256)) * (SIZE // 256 + 1)
 
 
@@ -45,7 +48,8 @@ class MockHandler(BaseHTTPRequestHandler):
             return self._json([
                 {"stream_id": 1 + o, "name": "DE - The Movie (2020)", "container_extension": "mkv",
                  "tmdb": "123", "added": "1700000000", "category_id": "5"},
-                {"stream_id": 2 + o, "name": "Other: Film?", "year": "2019",
+                {"stream_id": 2 + o, "name": "Other: Film?", "year": "2019", "rating": "7.4",
+                 "stream_icon": f"http://127.0.0.1:{self.server.server_port}/img/2.png",
                  "container_extension": "mp4", "category_id": "6"},
                 {"stream_id": 3 + o, "name": "The Movie (2020)", "container_extension": "mkv",
                  "tmdb": "123", "category_id": "6"},
@@ -75,6 +79,14 @@ class MockHandler(BaseHTTPRequestHandler):
     def _handle(self, head):
         u = urllib.parse.urlsplit(self.path)
         MockHandler.requests.append((self.command, u.path, self.headers.get("Range")))
+        if u.path.startswith("/img/"):
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(PNG)))
+            self.end_headers()
+            if not head:
+                self.wfile.write(PNG)
+            return
         if u.path == "/player_api.php":
             return self._api(dict(urllib.parse.parse_qsl(u.query)))
         while time.time() < MockHandler.stalled_until:
