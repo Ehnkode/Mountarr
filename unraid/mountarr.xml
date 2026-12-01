@@ -9,10 +9,10 @@
   <Support>https://github.com/Ehnkode/Mountarr/issues</Support>
   <Project>https://github.com/Ehnkode/Mountarr</Project>
   <Overview>Mountarr turns the VOD catalog of an Xtream Codes source such as Dispatcharr (movies and TV shows) into a real folder tree with real file sizes. Plex, Jellyfin and Emby scan it like files on disk, with no downloads and no full disk.[br][br]
-- Plex-friendly names with TMDB IDs[br]
-- Web UI: progress dashboard, pick everything or only chosen categories and titles[br]
-- Optional .strm export for Jellyfin, Emby and Kodi[br]
-- Respects your provider's connection limit and keeps one connection free for playback[br]
+- Plex-friendly names with TMDB IDs
+- Web UI: progress dashboard, pick everything or only chosen categories and titles
+- Optional .strm export for Jellyfin, Emby and Kodi
+- Respects your provider's connection limit and keeps one connection free for playback
 - Automatic partial Plex scans for new titles[br][br]
 Requires the rclone plugin and the mount script from the project page (User Scripts plugin recommended). Only use sources you are legally allowed to access.</Overview>
   <Category>MediaApp:Video MediaServer:Video Tools:</Category>
@@ -31,7 +31,7 @@ Requires the rclone plugin and the mount script from the project page (User Scri
   <Config Name="Data" Target="/data" Default="/mnt/user/appdata/mountarr" Mode="rw" Description="Settings, catalog and the size cache." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/mountarr</Config>
   <Config Name="File tree token" Target="AUTH_TOKEN" Default="" Description="Optional. If set, the file tree is only served under /TOKEN/ (use http://IP:8899/TOKEN in the mount script)." Type="Variable" Display="advanced" Required="false" Mask="true"></Config>
   <Config Name=".strm export" Target="STRM_ENABLED" Default="false" Description="true = also write .strm files for Jellyfin / Emby / Kodi to the .strm folder." Type="Variable" Display="advanced" Required="false" Mask="false">false</Config>
-  <Config Name=".strm folder" Target="/strm" Default="/mnt/user/media/mountarr-strm" Mode="rw" Description="Where .strm files are written (only used when the export is on)." Type="Path" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name=".strm folder" Target="/strm" Default="" Mode="rw" Description="Where .strm files are written (only used when the export is on)." Type="Path" Display="advanced" Required="false" Mask="false"></Config>
   <Config Name="Plex URL" Target="PLEX_URL" Default="" Description="Optional, for automatic partial scans of new titles, e.g. http://192.168.1.10:32400" Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
   <Config Name="Plex token" Target="PLEX_TOKEN" Default="" Description="Optional Plex token for automatic scans." Type="Variable" Display="advanced" Required="false" Mask="true"></Config>
   <Config Name="Mount path inside Plex" Target="PLEX_LIBRARY_PATH" Default="/mountarr/vod" Description="The folder that contains the movies and series folders, as Plex sees it." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
