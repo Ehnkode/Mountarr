@@ -42,7 +42,7 @@
   .seg button.on { background: var(--accent2); color: #fff; }
   .cats { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; max-height: 340px; overflow: auto; padding-right: 4px; }
   .cat { display: flex; align-items: center; gap: 10px; background: var(--panel2); border-radius: 8px; padding: 8px 10px; }
-  .cat span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cat > span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .cat small { color: var(--muted); }
   .switch { position: relative; width: 36px; height: 20px; flex: none; }
   .switch input { display: none; }
@@ -54,7 +54,7 @@
   td, th { padding: 9px 8px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: middle; }
   th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .5px; }
   .pill { display: inline-block; padding: 2px 8px; border-radius: 99px; font-size: 12px; background: var(--panel2); color: var(--muted); }
-  .pill.on { background: #13301c; color: #7ee2a0; } .pill.off { background: #2e1a1c; color: #ff9b95; }
+  .pill.on { background: #13301c; color: #7ee2a0; } .pill.wait { background: #2d2410; color: #f2cc60; } .pill.off { background: #2e1a1c; color: #ff9b95; }
   .acts button { padding: 4px 10px; font-size: 12px; }
   .acts button.sel { border-color: var(--accent); color: var(--accent); }
   form.settings { display: grid; grid-template-columns: 240px 1fr; gap: 10px 16px; align-items: center; }
@@ -284,7 +284,7 @@ async function loadTitles() {
   const p = new URLSearchParams({kind: tKind, q: $('#t-q').value, filter: $('#t-filter').value, offset: tOffset, limit: PAGE});
   const d = await api('titles?' + p);
   $('#titles').innerHTML = d.items.map(t => {
-    const st = t.visible ? (t.sized >= t.files && t.files ? 'on">in library' : `on">adding · ${t.sized}/${t.files}`) : 'off">not in library';
+    const st = t.visible ? (t.sized >= t.files && t.files ? 'on">in library' : `wait">waiting for size · ${t.sized}/${t.files}`) : 'off">not in library';
     const files = tKind === 'series' ? ` <span class="sub">${fmt(t.files)} episodes</span>` : '';
     return `<tr><td>${esc(t.title)}${files}</td><td class="sub">${esc(t.category)}</td>
       <td><span class="pill ${st}</span></td>
