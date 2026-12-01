@@ -1,0 +1,1487 @@
+#!/usr/bin/env python3
+"""
+APP_NAME - expose an Xtream Codes VOD catalog (movies + series) as an HTTP
+directory tree that rclone's "http" backend can mount, so Plex/Jellyfin/Emby
+scan it like regular files and stream them live.
+
+    /Movies/Title (Year) {tmdb-123}/Title (Year).mkv
+    /TV Shows/Show (Year) {tmdb-456}/Season 01/Show (Year) - s01e01.mkv
+    /_status    JSON progress
+    /healthz    plain "ok" (no auth, for container health checks)
+
+Pure Python standard library. Designed and tested against Dispatcharr's Xtream
+output, works with any Xtream-compatible source you are allowed to use.
+
+Key ideas
+  * Real file sizes: Xtream does not report sizes, but a mount needs them.
+    Sizes are probed in the background (HEAD, fallback GET Range 0-0), stored
+    persistently, and only files with a known size are listed. No fake sizes,
+    so seeking always works.
+  * Sizes are stored per stream id AND per path, so they survive providers /
+    Dispatcharr re-creating their VOD entries with new ids.
+  * Connection budget: playback, scanner reads and size probes share one
+    CONNECTION_LIMIT. Playback always wins, probes only use idle slots.
+  * Chunked upstream reads: client ranges are split into small, *completed*
+    range requests. Some upstreams (e.g. Dispatcharr) keep a session hanging
+    when a request is aborted mid-transfer, which stalls the next read.
+  * One upstream connection per file: when a player/scanner seeks, the older
+    connection to the same file is closed instead of queued.
+"""
+import json
+import os
+import re
+import signal
+import socket
+import threading
+import time
+import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+from collections import deque
+from email.utils import formatdate
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+APP_NAME = "Mountarr"
+VERSION = "1.0.0"
+
+
+# --------------------------------------------------------------------------- #
+# Configuration (environment variables)
+# --------------------------------------------------------------------------- #
+def _env(names, default):
+    for name in (names if isinstance(names, (list, tuple)) else [names]):
+        v = os.environ.get(name)
+        if v is not None and v.strip() != "":
+            return v.strip()
+    return default
+
+
+def _env_bool(names, default):
+    return _env(names, "true" if default else "false").lower() in ("1", "true", "yes", "on")
+
+
+def _env_ids(names):
+    return {x.strip() for x in _env(names, "").split(",") if x.strip()}
+
+
+class Config:
+    def __init__(self):
+        # legacy names (DISPATCHARR_URL, XC_USER, XC_PASS) are still accepted
+        self.xtream_url = _env(["XTREAM_URL", "DISPATCHARR_URL"], "http://127.0.0.1:9191").rstrip("/")
+        self.user = _env(["XTREAM_USER", "XC_USER"], "")
+        self.password = _env(["XTREAM_PASS", "XC_PASS"], "")
+        self.bind = _env("BIND", "0.0.0.0")
+        self.port = int(_env("PORT", "8899"))
+        self.data_dir = _env("DATA_DIR", "/data")
+        self.auth_token = _env("AUTH_TOKEN", "")
+
+        self.movies_dir = _env("MOVIES_DIR_NAME", "Movies")
+        self.series_dir = _env("SERIES_DIR_NAME", "TV Shows")
+        self.enable_movies = _env_bool("ENABLE_MOVIES", True)
+        self.enable_series = _env_bool("ENABLE_SERIES", True)
+        self.movie_categories = _env_ids("MOVIE_CATEGORIES")
+        self.series_categories = _env_ids("SERIES_CATEGORIES")
+        self.name_strip_regex = _env("NAME_STRIP_REGEX", "")
+        self.add_tmdb_tag = _env_bool("ADD_TMDB_TAG", True)
+        self.list_unknown_size = _env_bool("LIST_UNKNOWN_SIZE", False)
+
+        self.catalog_refresh_h = float(_env("CATALOG_REFRESH_HOURS", "6"))
+        self.series_info_ttl_h = float(_env("SERIES_INFO_TTL_HOURS", "168"))
+        self.series_delay = float(_env("SERIES_INFO_DELAY_SECONDS", "1"))
+
+        # total connections to the upstream (playback + scanner + probes)
+        legacy = _env("MAX_UPSTREAM_CONNECTIONS", "")
+        self.connection_limit = max(1, int(_env("CONNECTION_LIMIT", str(int(legacy) + 1) if legacy else "2")))
+        self.probe_workers = max(1, int(_env("PROBE_WORKERS", "1")))
+        if self.connection_limit > 1:  # always keep one slot free for playback
+            self.probe_workers = min(self.probe_workers, self.connection_limit - 1)
+        self.probe_delay = float(_env("PROBE_DELAY_SECONDS", "0.5"))
+        self.chunk_size = int(float(_env("CHUNK_MB", "8")) * 1024 * 1024)  # 0 = plain passthrough
+        self.upstream_timeout = float(_env("UPSTREAM_TIMEOUT_SECONDS", "30"))
+        self.save_interval = float(_env("SAVE_INTERVAL_SECONDS", "300"))
+
+        # optional Plex integration
+        self.plex_url = _env("PLEX_URL", "").rstrip("/")
+        self.plex_token = _env("PLEX_TOKEN", "")
+        self.plex_library_path = _env("PLEX_LIBRARY_PATH", "").rstrip("/")  # mount root as Plex sees it
+        self.plex_section_movies = _env("PLEX_SECTION_MOVIES", "")
+        self.plex_section_series = _env("PLEX_SECTION_SERIES", "")
+        self.plex_scan_interval = float(_env("PLEX_SCAN_INTERVAL_MINUTES", "30")) * 60
+        self.plex_scan_delay = float(_env("PLEX_SCAN_DELAY_MINUTES", "15")) * 60  # > rclone --dir-cache-time
+
+        self.ui_password = _env("UI_PASSWORD", "")
+
+        # optional .strm export (Jellyfin / Emby / Kodi)
+        self.strm_enabled = _env_bool("STRM_ENABLED", False)
+        self.strm_dir = _env("STRM_DIR", "/strm")
+        self.strm_base_url = _env("STRM_BASE_URL", "").rstrip("/")  # empty = point straight at upstream
+
+        # library selection (managed in the web UI, stored in settings.json)
+        self.mode = "all"                 # "all" | "selected"
+        self.disabled_categories = {"movie": [], "series": []}   # used in mode "all"
+        self.included_categories = {"movie": [], "series": []}   # used in mode "selected"
+        self.excluded_titles = []         # title keys hidden in mode "all"
+        self.included_titles = []         # title keys shown in mode "selected"
+
+        self.debug = _env_bool("DEBUG", False)
+
+    # settings editable in the web UI: key -> (attribute, type, scale)
+    EDITABLE = {
+        "xtream_url": ("xtream_url", str, None), "user": ("user", str, None),
+        "password": ("password", str, None),
+        "movies_dir": ("movies_dir", str, None), "series_dir": ("series_dir", str, None),
+        "enable_movies": ("enable_movies", bool, None), "enable_series": ("enable_series", bool, None),
+        "name_strip_regex": ("name_strip_regex", str, None), "add_tmdb_tag": ("add_tmdb_tag", bool, None),
+        "catalog_refresh_hours": ("catalog_refresh_h", float, None),
+        "connection_limit": ("connection_limit", int, None), "probe_workers": ("probe_workers", int, None),
+        "probe_delay_seconds": ("probe_delay", float, None),
+        "chunk_mb": ("chunk_size", float, 1024 * 1024),
+        "plex_url": ("plex_url", str, None), "plex_token": ("plex_token", str, None),
+        "plex_library_path": ("plex_library_path", str, None),
+        "plex_section_movies": ("plex_section_movies", str, None),
+        "plex_section_series": ("plex_section_series", str, None),
+        "plex_scan_interval_minutes": ("plex_scan_interval", float, 60),
+        "plex_scan_delay_minutes": ("plex_scan_delay", float, 60),
+        "strm_enabled": ("strm_enabled", bool, None), "strm_dir": ("strm_dir", str, None),
+        "strm_base_url": ("strm_base_url", str, None),
+        "mode": ("mode", str, None),
+        "disabled_categories": ("disabled_categories", dict, None),
+        "included_categories": ("included_categories", dict, None),
+        "excluded_titles": ("excluded_titles", list, None),
+        "included_titles": ("included_titles", list, None),
+    }
+    SECRET = {"password", "plex_token"}
+
+    def apply(self, d):
+        """Apply a (partial) settings dict. Returns the set of keys that changed."""
+        changed = set()
+        for k, v in (d or {}).items():
+            if k not in self.EDITABLE:
+                continue
+            attr, typ, scale = self.EDITABLE[k]
+            if k in self.SECRET and v == "********":
+                continue  # unchanged secret placeholder from the UI
+            if typ is bool:
+                v = v if isinstance(v, bool) else str(v).lower() in ("1", "true", "yes", "on")
+            elif typ in (int, float):
+                v = typ(v) * (scale or 1)
+                v = int(v) if attr == "chunk_size" else v
+            elif typ is str:
+                v = str(v).strip()
+                if attr in ("xtream_url", "plex_url", "plex_library_path", "strm_base_url"):
+                    v = v.rstrip("/")
+            elif not isinstance(v, typ):
+                continue
+            if attr == "mode" and v not in ("all", "selected"):
+                continue
+            if getattr(self, attr) != v:
+                setattr(self, attr, v)
+                changed.add(k)
+        self.connection_limit = max(1, int(self.connection_limit))
+        self.probe_workers = max(1, int(self.probe_workers))
+        if self.connection_limit > 1:
+            self.probe_workers = min(self.probe_workers, self.connection_limit - 1)
+        return changed
+
+    def editable(self, hide_secrets=True):
+        out = {}
+        for k, (attr, typ, scale) in self.EDITABLE.items():
+            v = getattr(self, attr)
+            if scale:
+                v = round(v / scale, 3)
+            if hide_secrets and k in self.SECRET and v:
+                v = "********"
+            out[k] = v
+        return out
+
+    @property
+    def settings_file(self):
+        return os.path.join(self.data_dir, "settings.json")
+
+    @property
+    def state_file(self):
+        return os.path.join(self.data_dir, "state.json")
+
+    @property
+    def plex_enabled(self):
+        return bool(self.plex_url and self.plex_token and self.plex_library_path)
+
+
+C = Config()
+
+
+def load_settings():
+    try:
+        with open(C.settings_file, "r", encoding="utf-8") as f:
+            C.apply(json.load(f))
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        print("Could not read settings.json:", e, flush=True)
+
+
+def save_settings():
+    os.makedirs(C.data_dir, exist_ok=True)
+    tmp = C.settings_file + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(C.editable(hide_secrets=False), f, ensure_ascii=False, indent=2)
+    os.replace(tmp, C.settings_file)
+USER_AGENT = f"{APP_NAME.lower()}/{VERSION}"
+MIN_VALID_SIZE = 1024 * 1024  # anything below 1 MB is treated as an error page / placeholder
+
+MIME = {
+    "mp4": "video/mp4", "m4v": "video/mp4", "mkv": "video/x-matroska",
+    "avi": "video/x-msvideo", "ts": "video/mp2t", "mov": "video/quicktime",
+    "webm": "video/webm", "wmv": "video/x-ms-wmv", "flv": "video/x-flv",
+}
+
+
+def log(*a):
+    print(time.strftime("%Y-%m-%d %H:%M:%S"), *a, flush=True)
+
+
+def dlog(*a):
+    if C.debug:
+        log("[debug]", *a)
+
+
+# --------------------------------------------------------------------------- #
+# Naming helpers
+# --------------------------------------------------------------------------- #
+_year_end_re = re.compile(r"[\s\-_.(\[]*((?:19|20)\d{2})[)\]]?\s*$")
+_bad_chars = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
+
+
+def clean(s):
+    s = unicodedata.normalize("NFC", str(s or ""))
+    s = _bad_chars.sub(" ", s)
+    return re.sub(r"\s+", " ", s).strip(" .")
+
+
+def title_year(name, year_field=None, strip_re=None):
+    name = str(name or "").strip()
+    if strip_re:
+        name = strip_re.sub("", name).strip()
+    year = None
+    m = _year_end_re.search(name)
+    if m:
+        year = m.group(1)
+        name = name[: m.start()].strip()
+    if year_field:
+        y = re.search(r"(19|20)\d{2}", str(year_field))
+        if y:
+            year = y.group(0)
+    return clean(name) or "Unknown", year
+
+
+def base_name(title, year):
+    return f"{title} ({year})" if year else title
+
+
+def tmdb_tag(item):
+    if not C.add_tmdb_tag:
+        return ""
+    t = str(item.get("tmdb") or "").strip()
+    return f" {{tmdb-{t}}}" if t.isdigit() and t != "0" else ""
+
+
+def to_ts(v):
+    try:
+        v = int(float(v))
+        return v if v > 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def ext_of(v):
+    return re.sub(r"[^A-Za-z0-9]", "", str(v or "")).lower() or "mp4"
+
+
+def id_sort(x):
+    return int(x["id"]) if str(x["id"]).isdigit() else 0
+
+
+def html_escape(s):
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+
+
+# --------------------------------------------------------------------------- #
+# Upstream access
+# --------------------------------------------------------------------------- #
+class UpstreamDown(Exception):
+    """Upstream refuses connections / cannot be resolved."""
+
+
+def unreachable(e):
+    r = getattr(e, "reason", e)
+    return isinstance(r, (ConnectionRefusedError, socket.gaierror)) or isinstance(e, ConnectionRefusedError)
+
+
+def upstream_request(url, method="GET", headers=None, timeout=None):
+    h = {"User-Agent": USER_AGENT}
+    h.update(headers or {})
+    return urllib.request.urlopen(urllib.request.Request(url, method=method, headers=h),
+                                  timeout=timeout or C.upstream_timeout)
+
+
+def xc_api(action, **params):
+    q = {"username": C.user, "password": C.password, "action": action}
+    q.update(params)
+    url = f"{C.xtream_url}/player_api.php?{urllib.parse.urlencode(q)}"
+    with upstream_request(url, timeout=180) as r:
+        return json.loads(r.read().decode("utf-8", "replace"))
+
+
+def creds_path():
+    return f"{urllib.parse.quote(C.user, safe='')}/{urllib.parse.quote(C.password, safe='')}"
+
+
+def probe_size(url):
+    """Real size via HEAD, fallback GET Range 0-0. None = not determinable for this file.
+    Raises UpstreamDown only when the upstream itself is unreachable."""
+    try:
+        with upstream_request(url, "HEAD") as r:
+            cl = r.headers.get("Content-Length")
+            if cl and cl.isdigit() and int(cl) >= MIN_VALID_SIZE:
+                return int(cl)
+    except Exception as e:
+        dlog("HEAD failed:", type(e).__name__)
+        if unreachable(e):
+            raise UpstreamDown(str(e))
+    try:
+        with upstream_request(url, "GET", {"Range": "bytes=0-0"}) as r:
+            m = re.search(r"/(\d+)\s*$", r.headers.get("Content-Range", ""))
+            if m and int(m.group(1)) >= MIN_VALID_SIZE:
+                return int(m.group(1))
+            cl = r.headers.get("Content-Length")
+            if r.status == 200 and cl and cl.isdigit() and int(cl) >= MIN_VALID_SIZE:
+                return int(cl)
+    except Exception as e:
+        # HTTP errors / timeouts usually affect only this title -> count as failure,
+        # never block the whole queue on one broken file.
+        dlog("Range GET failed:", type(e).__name__)
+        if unreachable(e):
+            raise UpstreamDown(str(e))
+    return None
+
+
+# --------------------------------------------------------------------------- #
+# Connection budget
+# --------------------------------------------------------------------------- #
+class Slots:
+    """Shared upstream connection budget. Streams wait for a slot, probes only take idle ones."""
+
+    def __init__(self, limit):
+        self.limit = limit
+        self.cv = threading.Condition()
+        self.streams = 0
+        self.probes = 0
+
+    def acquire_stream(self, timeout):
+        end = time.time() + timeout
+        with self.cv:
+            while self.streams + self.probes >= self.limit:
+                left = end - time.time()
+                if left <= 0:
+                    return False
+                self.cv.wait(left)
+            self.streams += 1
+            return True
+
+    def release_stream(self):
+        with self.cv:
+            self.streams -= 1
+            self.cv.notify_all()
+
+    def try_acquire_probe(self):
+        with self.cv:
+            # with limit 1 probes run only while nothing streams
+            if self.streams + self.probes >= self.limit:
+                return False
+            self.probes += 1
+            return True
+
+    def release_probe(self):
+        with self.cv:
+            self.probes -= 1
+            self.cv.notify_all()
+
+
+# --------------------------------------------------------------------------- #
+# State
+# --------------------------------------------------------------------------- #
+class State:
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.strip_re = None
+        self.categories = {"movie": {}, "series": {}}  # id -> name
+        self._prepare_selection()
+        self.movies = []        # [{id,name,ext,year,tmdb,added,cat}]
+        self.series = []        # [{id,name,year,tmdb,cat,mod}]
+        self.series_info = {}   # sid -> {"t": ts, "mod": str, "eps": [{id,s,e,ext,added}]}
+        self.sizes = {}         # "m<id>" / "e<id>" / "p:<path>" -> bytes
+        self.failures = {}      # key -> [last_ts, count]
+        self.last_catalog = 0.0
+        self.last_error = ""
+        self.files = {}         # path -> {key,url,mtime}
+        self.tree = {"": {}}    # dir -> {name: is_dir}
+        self.visible = set()    # listed file paths
+        self.pending = deque()  # files waiting for a size probe
+        self.in_flight = set()
+        self.dirty_state = False
+        self.dirty_tree = True
+        self.structure_changed = True  # new catalog / episodes -> rebuild soon
+        self.down_until = 0.0
+        self.streams = []       # active client streams
+        self.slots = Slots(C.connection_limit)
+        self.plex_new = {}      # plex-relative folder -> first seen ts
+        self.plex_sections = {}
+        self.plex_last_scan = 0.0
+        self.probed_total = 0
+        self.started = time.time()
+
+    # ----- persistence -----
+    def load(self):
+        try:
+            with open(C.state_file, "r", encoding="utf-8") as f:
+                d = json.load(f)
+            self.movies = d.get("movies", [])
+            self.series = d.get("series", [])
+            self.series_info = d.get("series_info", {})
+            self.sizes = d.get("sizes", {})
+            self.last_catalog = d.get("last_catalog", 0.0)
+            self.categories = d.get("categories", self.categories)
+            log(f"State loaded: {len(self.movies)} movies, {len(self.series)} series, "
+                f"{sum(1 for k in self.sizes if not k.startswith('p:'))} known sizes")
+        except FileNotFoundError:
+            log("No saved state, starting fresh")
+        except Exception as e:
+            log("Could not load state:", e)
+        # retry everything that failed before and series without episodes
+        empty = [k for k, v in self.series_info.items() if not v.get("eps")]
+        for k in empty:
+            del self.series_info[k]
+
+    def save(self):
+        with self.lock:
+            d = {"version": 2, "movies": self.movies, "series": self.series,
+                 "series_info": self.series_info, "sizes": self.sizes,
+                 "failures": self.failures, "last_catalog": self.last_catalog,
+                 "categories": self.categories}
+            self.dirty_state = False
+        os.makedirs(C.data_dir, exist_ok=True)
+        tmp = C.state_file + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False, separators=(",", ":"))
+        os.replace(tmp, C.state_file)
+        dlog("State saved")
+
+    # ----- tree -----
+    def title_key(self, kind, item):
+        title, year = title_year(item["name"], item.get("year"), self.strip_re)
+        return f"{kind[0]}:{base_name(title, year).lower()}"
+
+    def selected(self, kind, item):
+        """Library selection from the web UI (mode 'all' or 'selected')."""
+        key = self.title_key(kind, item)
+        cat = str(item.get("cat"))
+        if C.mode == "selected":
+            return key in self._inc_titles or cat in self._inc_cats.get(kind, set())
+        return key not in self._exc_titles and cat not in self._dis_cats.get(kind, set())
+
+    def _prepare_selection(self):
+        self._inc_titles = set(C.included_titles)
+        self._exc_titles = set(C.excluded_titles)
+        self._inc_cats = {k: {str(x) for x in v} for k, v in C.included_categories.items()}
+        self._dis_cats = {k: {str(x) for x in v} for k, v in C.disabled_categories.items()}
+
+    def rebuild(self, initial=False):
+        files, used = {}, set()
+        self._prepare_selection()
+        self.strip_re = re.compile(C.name_strip_regex, re.I) if C.name_strip_regex else None
+
+        def add(dirparts, fname, key, url, mtime, prio):
+            d = "/".join(dirparts)
+            stem, ext = fname.rsplit(".", 1)
+            path = f"{d}/{fname}"
+            if path in used:  # duplicate title -> second version in the same folder
+                path = f"{d}/{stem} - {key}.{ext}"
+            used.add(path)
+            files[path] = {"key": key, "url": url, "mtime": mtime, "prio": prio}
+
+        cp = creds_path()
+        with self.lock:
+            movies, series, sinfo = list(self.movies), list(self.series), dict(self.series_info)
+
+        if C.enable_movies:
+            # sorted by id: with duplicate titles the oldest id keeps the plain name -> stable paths
+            for m in sorted(movies, key=id_sort):
+                if not self.selected("movie", m):
+                    continue
+                title, year = title_year(m["name"], m.get("year"), self.strip_re)
+                b = base_name(title, year)
+                add([C.movies_dir, b + tmdb_tag(m)], f"{b}.{m['ext']}", f"m{m['id']}",
+                    f"{C.xtream_url}/movie/{cp}/{m['id']}.{m['ext']}", m.get("added"),
+                    self.title_key("movie", m) in self._inc_titles)
+        if C.enable_series:
+            for s in sorted(series, key=id_sort):
+                info = sinfo.get(str(s["id"]))
+                if not info or not self.selected("series", s):
+                    continue
+                title, year = title_year(s["name"], s.get("year"), self.strip_re)
+                b = base_name(title, year)
+                prio = self.title_key("series", s) in self._inc_titles
+                for ep in info.get("eps", []):
+                    sn, en = ep["s"], ep["e"]
+                    add([C.series_dir, b + tmdb_tag(s), f"Season {sn:02d}"],
+                        f"{b} - s{sn:02d}e{en:02d}.{ep['ext']}", f"e{ep['id']}",
+                        f"{C.xtream_url}/series/{cp}/{ep['id']}.{ep['ext']}", ep.get("added"), prio)
+
+        now = time.time()
+        with self.lock:
+            # sizes are also kept per path -> survive upstream id changes
+            for path, f in files.items():
+                k, alias = f["key"], "p:" + path
+                if k in self.sizes:
+                    if self.sizes.get(alias) != self.sizes[k]:
+                        self.sizes[alias] = self.sizes[k]
+                        self.dirty_state = True
+                elif alias in self.sizes:
+                    self.sizes[k] = self.sizes[alias]
+                    self.dirty_state = True
+            sizes = self.sizes
+            visible = {p for p, f in files.items() if C.list_unknown_size or f["key"] in sizes}
+            first, rest = [], []
+            for f in files.values():
+                k = f["key"]
+                if k in sizes or k in self.in_flight:
+                    continue
+                fail = self.failures.get(k)
+                if fail and now - fail[0] < min(6 * 3600 * fail[1], 7 * 86400):
+                    continue
+                (first if f["prio"] else rest).append(f)  # explicitly picked titles first
+            pending = deque(first + rest)
+
+        tree = {"": {}}
+        for path in visible:
+            parts = path.split("/")
+            for i in range(len(parts)):
+                is_dir = i < len(parts) - 1
+                tree.setdefault("/".join(parts[:i]), {})[parts[i]] = is_dir
+                if is_dir:
+                    tree.setdefault("/".join(parts[: i + 1]), {})
+        for top, on in ((C.movies_dir, C.enable_movies), (C.series_dir, C.enable_series)):
+            if on:
+                tree[""].setdefault(top, True)
+                tree.setdefault(top, {})
+
+        with self.lock:
+            if C.plex_enabled and not initial:
+                for p in visible - self.visible:
+                    parts = p.split("/")
+                    self.plex_new.setdefault("/".join(parts[:2]), now)  # movie / show folder
+            self.files, self.tree, self.visible, self.pending = files, tree, visible, pending
+            self.dirty_tree = self.structure_changed = False
+        if C.strm_enabled:
+            strm_schedule(files)
+        dlog(f"Tree rebuilt: {len(files)} files, {len(visible)} visible, {len(pending)} pending")
+
+    # ----- work selection -----
+    def next_probe(self):
+        with self.lock:
+            while self.pending:
+                f = self.pending.popleft()
+                if f["key"] not in self.sizes and f["key"] not in self.in_flight:
+                    self.in_flight.add(f["key"])
+                    return f
+        return None
+
+    def next_series(self):
+        now = time.time()
+        with self.lock:
+            for s in self.series:
+                info = self.series_info.get(str(s["id"]))
+                if info is None:
+                    return s
+                if now - info.get("t", 0) > C.series_info_ttl_h * 3600:
+                    return s
+                if s.get("mod") and s.get("mod") != info.get("mod"):
+                    return s
+        return None
+
+    def record_size(self, key, size):
+        with self.lock:
+            self.in_flight.discard(key)
+            if size:
+                self.probed_total += 1
+                if self.sizes.get(key) != size:
+                    self.sizes[key] = size
+                    self.failures.pop(key, None)
+                    self.dirty_tree = self.dirty_state = True
+                if self.last_error.startswith("Upstream unreachable"):
+                    self.last_error = ""
+            else:
+                last = self.failures.get(key, [0, 0])
+                self.failures[key] = [time.time(), last[1] + 1]
+                self.dirty_state = True
+
+    def mark_down(self, e, seconds=60):
+        with self.lock:
+            self.down_until = time.time() + seconds
+            self.last_error = f"Upstream unreachable ({type(e).__name__}), retrying in {seconds}s"
+        log(self.last_error)
+
+    def wait_if_down(self):
+        while time.time() < self.down_until:
+            time.sleep(1)
+
+
+S = State()
+
+
+# --------------------------------------------------------------------------- #
+# Catalog
+# --------------------------------------------------------------------------- #
+def cat_ids(it):
+    ids = {str(it.get("category_id"))}
+    if isinstance(it.get("category_ids"), list):
+        ids |= {str(x) for x in it["category_ids"]}
+    return ids
+
+
+def refresh_catalog():
+    log("Loading catalog ...")
+    movies = series = None
+    if C.enable_movies:
+        raw = xc_api("get_vod_streams")
+        if not isinstance(raw, list):
+            raise RuntimeError("get_vod_streams did not return a list (credentials?)")
+        movies = [{
+            "id": str(it["stream_id"]), "name": it.get("name") or it.get("title"),
+            "ext": ext_of(it.get("container_extension")),
+            "year": it.get("year") or it.get("releaseDate") or it.get("release_date"),
+            "tmdb": it.get("tmdb") or it.get("tmdb_id"),
+            "added": to_ts(it.get("added")), "cat": str(it.get("category_id")),
+        } for it in raw if it.get("stream_id") is not None
+            and (not C.movie_categories or cat_ids(it) & C.movie_categories)]
+    if C.enable_series:
+        raw = xc_api("get_series")
+        if not isinstance(raw, list):
+            raise RuntimeError("get_series did not return a list (credentials?)")
+        series = [{
+            "id": str(it["series_id"]), "name": it.get("name") or it.get("title"),
+            "year": it.get("year") or it.get("releaseDate") or it.get("release_date"),
+            "tmdb": it.get("tmdb") or it.get("tmdb_id"),
+            "cat": str(it.get("category_id")), "mod": str(it.get("last_modified") or ""),
+        } for it in raw if it.get("series_id") is not None
+            and (not C.series_categories or cat_ids(it) & C.series_categories)]
+    cats = {"movie": {}, "series": {}}
+    for kind, action, on in (("movie", "get_vod_categories", C.enable_movies),
+                             ("series", "get_series_categories", C.enable_series)):
+        if not on:
+            continue
+        try:
+            raw = xc_api(action)
+            if isinstance(raw, list):
+                cats[kind] = {str(c.get("category_id")): str(c.get("category_name") or c.get("category_id"))
+                              for c in raw}
+        except Exception as e:
+            dlog(f"{action} failed:", type(e).__name__)
+    with S.lock:
+        for kind in cats:
+            if cats[kind]:
+                S.categories[kind] = cats[kind]
+        if movies is not None:
+            S.movies = movies
+        if series is not None:
+            S.series = series
+            keep = {s["id"] for s in series}
+            S.series_info = {k: v for k, v in S.series_info.items() if k in keep}
+        S.last_catalog = time.time()
+        S.last_error = ""
+        S.dirty_tree = S.dirty_state = S.structure_changed = True
+    log(f"Catalog: {len(movies or [])} movies, {len(series or [])} series")
+    if C.enable_movies and not movies and C.movie_categories:
+        S.last_error = f"No movies found in categories {sorted(C.movie_categories)}"
+        log("WARNING:", S.last_error)
+
+
+def fetch_series_info(s):
+    d = xc_api("get_series_info", series_id=s["id"])
+    eps_raw = (d or {}).get("episodes") or {}
+    groups = eps_raw.items() if isinstance(eps_raw, dict) else [(None, eps_raw)]
+    eps = []
+    for season_key, lst in groups:
+        for ep in lst or []:
+            if ep.get("id") is None:
+                continue
+            try:
+                sn = int(ep.get("season") or season_key or 1)
+            except (TypeError, ValueError):
+                sn = 1
+            try:
+                en = int(ep.get("episode_num") or 0)
+            except (TypeError, ValueError):
+                en = 0
+            eps.append({"id": str(ep["id"]), "s": sn, "e": en,
+                        "ext": ext_of(ep.get("container_extension")), "added": to_ts(ep.get("added"))})
+    with S.lock:
+        S.series_info[str(s["id"])] = {"t": time.time(), "mod": s.get("mod"), "eps": eps}
+        S.dirty_tree = S.dirty_state = S.structure_changed = True
+    dlog(f"Series {s['id']}: {len(eps)} episodes")
+
+
+# --------------------------------------------------------------------------- #
+# .strm export (Jellyfin / Emby / Kodi)
+# --------------------------------------------------------------------------- #
+_strm_lock = threading.Lock()
+_strm_state = {"written": None, "next": None, "running": False}
+
+
+def strm_schedule(files):
+    """Run strm_sync in the background; coalesce while one is running."""
+    with _strm_lock:
+        _strm_state["next"] = files
+        if _strm_state["running"]:
+            return
+        _strm_state["running"] = True
+    threading.Thread(target=_strm_runner, daemon=True).start()
+
+
+def _strm_runner():
+    while True:
+        with _strm_lock:
+            files = _strm_state["next"]
+            _strm_state["next"] = None
+            if files is None:
+                _strm_state["running"] = False
+                return
+        try:
+            strm_sync(files)
+        except Exception as e:
+            log("STRM export failed:", type(e).__name__, e)
+
+
+def strm_url(path, f):
+    if not C.strm_base_url:
+        return f["url"]
+    tok = f"{urllib.parse.quote(C.auth_token)}/" if C.auth_token else ""
+    return f"{C.strm_base_url}/{tok}{urllib.parse.quote(path)}"
+
+
+def strm_sync(files):
+    root = C.strm_dir
+    want = {}
+    for path, f in files.items():
+        want[path.rsplit(".", 1)[0] + ".strm"] = strm_url(path, f)
+    written = _strm_state["written"]
+    if written is None:  # first run: read what is already on disk
+        written = {}
+        for dp, _, fns in os.walk(root):
+            for fn in fns:
+                if fn.endswith(".strm"):
+                    full = os.path.join(dp, fn)
+                    try:
+                        with open(full, "r", encoding="utf-8") as fh:
+                            written[os.path.relpath(full, root)] = fh.read().strip()
+                    except OSError:
+                        pass
+    if want == written:
+        return
+    added = removed = 0
+    for rel, url in want.items():
+        if written.get(rel) != url:
+            full = os.path.join(root, rel)
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "w", encoding="utf-8") as fh:
+                fh.write(url + "\n")
+            written[rel] = url
+            added += 1
+    for rel in [r for r in written if r not in want]:
+        full = os.path.join(root, rel)
+        try:
+            os.remove(full)
+            d = os.path.dirname(full)
+            while d.startswith(root) and d != root and not os.listdir(d):
+                os.rmdir(d)
+                d = os.path.dirname(d)
+        except OSError:
+            pass
+        del written[rel]
+        removed += 1
+    _strm_state["written"] = written
+    log(f"STRM export: {added} written/updated, {removed} removed, {len(want)} total")
+
+
+# --------------------------------------------------------------------------- #
+# Plex integration (optional)
+# --------------------------------------------------------------------------- #
+def plex_get(path, **params):
+    params["X-Plex-Token"] = C.plex_token
+    url = f"{C.plex_url}{path}?{urllib.parse.urlencode(params)}"
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"Accept": "application/xml"}), timeout=30) as r:
+        return r.read()
+
+
+def plex_sections():
+    """{top-level dir name: section id}, from env or auto-detected via library locations."""
+    found = {}
+    if C.plex_section_movies:
+        found[C.movies_dir] = C.plex_section_movies
+    if C.plex_section_series:
+        found[C.series_dir] = C.plex_section_series
+    if len(found) < 2:
+        try:
+            root = ET.fromstring(plex_get("/library/sections"))
+            for d in root.iter("Directory"):
+                for loc in d.iter("Location"):
+                    p = (loc.get("path") or "").rstrip("/")
+                    for top in (C.movies_dir, C.series_dir):
+                        if p == f"{C.plex_library_path}/{top}":
+                            found.setdefault(top, d.get("key"))
+        except Exception as e:
+            log("Plex: could not read library sections:", type(e).__name__, e)
+    return found
+
+
+def plex_tick():
+    now = time.time()
+    if now - S.plex_last_scan < C.plex_scan_interval:
+        return
+    with S.lock:
+        ready = [p for p, t in S.plex_new.items() if now - t >= C.plex_scan_delay]
+    if not ready:
+        return
+    S.plex_last_scan = now
+    if not S.plex_sections:
+        S.plex_sections = plex_sections()
+        if not S.plex_sections:
+            log("Plex: no matching library found (check PLEX_LIBRARY_PATH / PLEX_SECTION_*)")
+            return
+    try:
+        by_top = {}
+        for p in ready:
+            by_top.setdefault(p.split("/")[0], []).append(p)
+        for top, paths in by_top.items():
+            sid = S.plex_sections.get(top)
+            if not sid:
+                continue
+            if len(paths) <= 50:  # partial scans of just the new folders
+                for p in paths:
+                    plex_get(f"/library/sections/{sid}/refresh", path=f"{C.plex_library_path}/{p}")
+            else:
+                plex_get(f"/library/sections/{sid}/refresh")
+            log(f"Plex: scan triggered for {len(paths)} new folder(s) in '{top}'")
+        with S.lock:
+            for p in ready:
+                S.plex_new.pop(p, None)
+    except Exception as e:
+        log("Plex: scan request failed:", type(e).__name__, e)
+
+
+# --------------------------------------------------------------------------- #
+# Background threads
+# --------------------------------------------------------------------------- #
+def maintenance_loop():
+    last_save = time.time()
+    last_rebuild = 0.0
+    while True:
+        try:
+            if time.time() - S.last_catalog > C.catalog_refresh_h * 3600:
+                try:
+                    refresh_catalog()
+                except Exception as e:
+                    S.last_error = f"Catalog: {type(e).__name__}: {e}"
+                    log("Catalog refresh failed, keeping previous catalog:", S.last_error)
+                    S.last_catalog = time.time() - C.catalog_refresh_h * 3600 + 600  # retry in 10 min
+            since = time.time() - last_rebuild
+            if S.dirty_tree and (since > 30 or not S.pending or (S.structure_changed and since > 10)):
+                S.rebuild()
+                last_rebuild = time.time()
+            if C.plex_enabled:
+                plex_tick()
+            if S.dirty_state and time.time() - last_save > C.save_interval:
+                S.save()
+                last_save = time.time()
+        except Exception as e:
+            log("Maintenance error:", type(e).__name__, e)
+        time.sleep(5)
+
+
+def series_loop():
+    while True:
+        S.wait_if_down()
+        s = S.next_series() if C.enable_series else None
+        if not s:
+            time.sleep(30)
+            continue
+        try:
+            fetch_series_info(s)
+        except Exception as e:
+            if unreachable(e):
+                S.mark_down(e)
+                continue
+            dlog("get_series_info failed:", type(e).__name__)
+            with S.lock:  # retry in 1 h instead of looping on it
+                S.series_info[str(s["id"])] = {"t": time.time() - C.series_info_ttl_h * 3600 + 3600,
+                                              "mod": s.get("mod"), "eps": []}
+        time.sleep(C.series_delay)
+
+
+_workers = []
+
+
+def ensure_workers():
+    while len(_workers) < C.probe_workers:
+        t = threading.Thread(target=probe_loop, args=(len(_workers),), daemon=True)
+        _workers.append(t)
+        t.start()
+
+
+def probe_loop(idx):
+    fails_in_row = 0
+    while True:
+        if idx >= C.probe_workers:  # reduced in the UI
+            time.sleep(5)
+            continue
+        S.wait_if_down()
+        f = S.next_probe()
+        if not f:
+            time.sleep(5)
+            continue
+        if not S.slots.try_acquire_probe():
+            with S.lock:
+                S.in_flight.discard(f["key"])
+                S.pending.appendleft(f)
+            time.sleep(1)
+            continue
+        try:
+            size = probe_size(f["url"])
+        except UpstreamDown as e:
+            with S.lock:
+                S.in_flight.discard(f["key"])
+                S.pending.appendleft(f)
+            S.mark_down(e)
+            continue
+        finally:
+            S.slots.release_probe()
+        S.record_size(f["key"], size)
+        fails_in_row = 0 if size else fails_in_row + 1
+        if fails_in_row >= 10:  # many failures in a row -> upstream is struggling, back off
+            fails_in_row = 0
+            S.mark_down(RuntimeError("10 failed probes in a row"))
+        time.sleep(C.probe_delay)
+
+
+# --------------------------------------------------------------------------- #
+# HTTP server
+# --------------------------------------------------------------------------- #
+class Handler(BaseHTTPRequestHandler):
+    server_version = f"{APP_NAME}/{VERSION}"
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):
+        if C.debug:
+            log("[http]", self.address_string(), fmt % args)
+
+    def do_HEAD(self):
+        self.route(head=True)
+
+    def do_GET(self):
+        self.route(head=False)
+
+    def send_simple(self, code, ctype=None, body=b"", head=False, extra=None):
+        self.send_response(code)
+        if ctype:
+            self.send_header("Content-Type", ctype)
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if body and not head:
+            self.wfile.write(body)
+
+    def do_POST(self):
+        path = urllib.parse.urlsplit(self.path).path.strip("/")
+        if not path.startswith("api/"):
+            return self.send_simple(405)
+        if not self.ui_auth_ok():
+            return self.ask_auth()
+        if "application/json" not in (self.headers.get("Content-Type") or ""):
+            return self.send_simple(415, "text/plain", b"json required\n")  # blocks simple CSRF posts
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > 1_000_000:
+            return self.send_simple(413)
+        try:
+            body = json.loads(self.rfile.read(n) or b"{}")
+        except ValueError:
+            return self.send_simple(400, "text/plain", b"bad json\n")
+        try:
+            result = api_post(path[4:], body)
+        except KeyError:
+            return self.send_simple(404, "text/plain", b"unknown endpoint\n")
+        except Exception as e:
+            log("API error:", type(e).__name__, e)
+            return self.send_json({"error": str(e)}, 500)
+        self.send_json(result)
+
+    def send_json(self, obj, code=200, head=False):
+        self.send_simple(code, "application/json", json.dumps(obj, ensure_ascii=False).encode(), head,
+                         {"Cache-Control": "no-store"})
+
+    def ui_auth_ok(self):
+        if not C.ui_password:
+            return True
+        h = self.headers.get("Authorization") or ""
+        if not h.startswith("Basic "):
+            return False
+        try:
+            import base64
+            _, _, pw = base64.b64decode(h[6:]).decode("utf-8", "replace").partition(":")
+        except Exception:
+            return False
+        import hmac
+        return hmac.compare_digest(pw, C.ui_password)
+
+    def ask_auth(self):
+        self.send_simple(401, "text/plain", b"login required\n",
+                         extra={"WWW-Authenticate": f'Basic realm="{APP_NAME}"'})
+
+    def route(self, head):
+        path = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path).strip("/")
+        if path == "healthz":
+            return self.send_simple(200, "text/plain", b"ok\n", head)
+        if path in ("ui", "favicon.ico") or path.startswith("ui/") or path.startswith("api/"):
+            if not self.ui_auth_ok():
+                return self.ask_auth()
+            if path.startswith("api/"):
+                try:
+                    q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))
+                    return self.send_json(api_get(path[4:], q), head=head)
+                except KeyError:
+                    return self.send_simple(404, "text/plain", b"unknown endpoint\n", head)
+            if path == "favicon.ico":
+                return self.send_simple(200, "image/svg+xml", LOGO_SVG, head)
+            if path == "ui/logo.svg":
+                return self.send_simple(200, "image/svg+xml", LOGO_SVG, head)
+            return self.send_simple(200, "text/html; charset=utf-8", UI_HTML, head,
+                                    {"Cache-Control": "no-store"})
+        if C.auth_token:  # token as first path segment: http://host:8899/<token>/
+            first, _, rest = path.partition("/")
+            if first != C.auth_token:
+                return self.send_simple(401, "text/plain", b"unauthorized\n", head)
+            path = rest
+        if path == "_status":
+            return self.send_simple(200, "application/json", json.dumps(status(), indent=2).encode(), head)
+        with S.lock:
+            children = S.tree.get(path)
+            f = S.files.get(path)
+        if children is not None:
+            return self.send_listing(path, children, head)
+        if f is None:
+            return self.send_simple(404, "text/plain", b"not found\n", head)
+        if head:
+            return self.send_file_head(f)
+        return self.stream_file(f)
+
+    def send_listing(self, path, children, head):
+        rows = []
+        for name in sorted(children, key=str.lower):
+            is_dir = children[name]
+            href = urllib.parse.quote(name) + ("/" if is_dir else "")
+            rows.append(f'<a href="{href}">{html_escape(name)}{"/" if is_dir else ""}</a>')
+        body = ('<!DOCTYPE html><html><head><meta charset="utf-8"><title>/' + html_escape(path)
+                + "</title></head><body>\n" + "<br>\n".join(rows) + "\n</body></html>\n").encode()
+        self.send_simple(200, "text/html; charset=utf-8", body, head)
+
+    def file_headers(self, f):
+        ext = f["url"].rsplit(".", 1)[-1].lower()
+        self.send_header("Content-Type", MIME.get(ext, "application/octet-stream"))
+        self.send_header("Accept-Ranges", "bytes")
+        if f.get("mtime"):
+            self.send_header("Last-Modified", formatdate(f["mtime"], usegmt=True))
+
+    def send_file_head(self, f):
+        size = S.sizes.get(f["key"])
+        if size is None and S.slots.acquire_stream(10):
+            try:
+                size = probe_size(f["url"])
+                S.record_size(f["key"], size)
+            except UpstreamDown:
+                size = None
+            finally:
+                S.slots.release_stream()
+        if not size:
+            return self.send_simple(503)
+        self.send_response(200)
+        self.send_header("Content-Length", str(size))
+        self.file_headers(f)
+        self.end_headers()
+
+    # ----- streaming -----
+    def stream_file(self, f):
+        rec = {"cancel": False, "key": f["key"], "resp": None}
+        with S.lock:
+            for x in S.streams:  # one connection per file: newer request replaces older one
+                if x["key"] == f["key"] and not x["cancel"]:
+                    x["cancel"] = True
+                    abort_passthrough(x)
+            S.streams.append(rec)
+        got_slot = False
+        try:
+            deadline = time.time() + 45
+            while time.time() < deadline:
+                with S.lock:
+                    if not any(x["key"] == rec["key"] for x in S.streams if x is not rec):
+                        break
+                time.sleep(0.05)
+            got_slot = S.slots.acquire_stream(max(1, deadline - time.time()))
+            if not got_slot:
+                return self.send_simple(503)
+            if rec["cancel"]:
+                self.close_connection = True
+                return
+            size = S.sizes.get(f["key"])
+            if C.chunk_size > 0 and size:
+                rec["chunked"] = True
+                return self.stream_chunked(f, size, rec)
+            return self.stream_passthrough(f, rec)
+        except Exception as e:
+            dlog("Stream aborted:", type(e).__name__)
+            self.close_connection = True
+        finally:
+            if got_slot:
+                S.slots.release_stream()
+            with S.lock:
+                if rec in S.streams:
+                    S.streams.remove(rec)
+
+    def parse_range(self, size):
+        rng = self.headers.get("Range")
+        start, end = 0, size - 1
+        if not rng:
+            return start, end, False
+        m = re.match(r"\s*bytes=(\d*)-(\d*)\s*$", rng)
+        if not m or (m.group(1) == "" and m.group(2) == ""):
+            return start, end, False
+        if m.group(1) == "":
+            start = max(0, size - int(m.group(2)))
+        else:
+            start = int(m.group(1))
+            if m.group(2):
+                end = min(int(m.group(2)), size - 1)
+        return start, end, True
+
+    def stream_chunked(self, f, size, rec):
+        """Split the client range into small upstream range requests that are always read to
+        the end, so the upstream never sees an aborted transfer."""
+        start, end, partial = self.parse_range(size)
+        if start >= size or start > end:
+            return self.send_simple(416, extra={"Content-Range": f"bytes */{size}"})
+
+        def fetch(pos):
+            last = min(pos + C.chunk_size - 1, end)
+            r = upstream_request(f["url"], "GET", {"Range": f"bytes={pos}-{last}"})
+            if r.status != 206:
+                r.close()
+                raise IOError(f"upstream ignored range request (status {r.status})")
+            return r, last
+
+        try:
+            r, last = fetch(start)
+        except urllib.error.HTTPError as e:
+            return self.send_simple(e.code)
+        except Exception as e:
+            log("Upstream error:", type(e).__name__, e)
+            return self.send_simple(502)
+
+        self.send_response(206 if partial else 200)
+        self.send_header("Content-Length", str(end - start + 1))
+        if partial:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.file_headers(f)
+        self.end_headers()
+
+        pos, client_ok = start, True
+        while True:
+            with r:
+                while True:
+                    chunk = r.read(262144)
+                    if not chunk:
+                        break
+                    pos += len(chunk)
+                    if client_ok:
+                        try:
+                            self.wfile.write(chunk)
+                        except OSError:
+                            client_ok = False  # keep draining this piece
+            if pos != last + 1 or not client_ok or rec["cancel"]:
+                self.close_connection = True
+                return
+            if pos > end:
+                return
+            try:
+                r, last = fetch(pos)
+            except Exception as e:
+                dlog("Next piece failed:", type(e).__name__)
+                self.close_connection = True
+                return
+
+    def stream_passthrough(self, f, rec):
+        hdr = {"Range": self.headers["Range"]} if "Range" in self.headers else {}
+        try:
+            r = upstream_request(f["url"], "GET", hdr)
+        except urllib.error.HTTPError as e:
+            return self.send_simple(e.code)
+        except Exception as e:
+            log("Upstream error:", type(e).__name__)
+            return self.send_simple(502)
+        rec["resp"] = r
+        with r:
+            m = re.search(r"/(\d+)\s*$", r.headers.get("Content-Range", ""))
+            if m and f["key"] not in S.sizes and int(m.group(1)) >= MIN_VALID_SIZE:
+                S.record_size(f["key"], int(m.group(1)))
+            self.send_response(r.status)
+            for k in ("Content-Length", "Content-Range"):
+                if r.headers.get(k):
+                    self.send_header(k, r.headers[k])
+            self.file_headers(f)
+            if not r.headers.get("Content-Length"):
+                self.send_header("Connection", "close")
+                self.close_connection = True
+            self.end_headers()
+            while not rec["cancel"]:
+                chunk = r.read(262144)
+                if not chunk:
+                    break
+                try:
+                    self.wfile.write(chunk)
+                except OSError:
+                    self.close_connection = True
+                    break
+            if rec["cancel"]:
+                self.close_connection = True
+
+
+# --------------------------------------------------------------------------- #
+# Web UI API
+# --------------------------------------------------------------------------- #
+def _load_asset(name, fallback):
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), name), "rb") as f:
+            return f.read()
+    except OSError:
+        return fallback
+
+
+UI_HTML = _load_asset("ui.html", b"<h1>UI missing</h1>")
+LOGO_SVG = _load_asset("logo.svg", b"")
+
+
+def _mark_changed(catalog=False):
+    with S.lock:
+        S.dirty_tree = S.structure_changed = True
+        if catalog:
+            S.last_catalog = 0.0
+
+
+def api_get(name, q):
+    if name == "status":
+        return status()
+    if name == "settings":
+        d = C.editable()
+        d["_readonly"] = {"auth_token_set": bool(C.auth_token), "ui_password_set": bool(C.ui_password),
+                          "data_dir": C.data_dir, "version": VERSION}
+        return d
+    if name == "categories":
+        out = {}
+        with S.lock:
+            for kind, items in (("movie", S.movies), ("series", S.series)):
+                counts = {}
+                for it in items:
+                    counts[str(it.get("cat"))] = counts.get(str(it.get("cat")), 0) + 1
+                names = S.categories.get(kind, {})
+                ids = set(names) | set(counts)
+                if C.mode == "selected":
+                    on = {str(x) for x in C.included_categories.get(kind, [])}
+                    rows = [{"id": i, "name": names.get(i, i), "count": counts.get(i, 0), "on": i in on} for i in ids]
+                else:
+                    off = {str(x) for x in C.disabled_categories.get(kind, [])}
+                    rows = [{"id": i, "name": names.get(i, i), "count": counts.get(i, 0), "on": i not in off} for i in ids]
+                out[kind] = sorted((r for r in rows if r["count"]), key=lambda r: r["name"].lower())
+        out["mode"] = C.mode
+        return out
+    if name == "titles":
+        kind = "series" if q.get("kind") == "series" else "movie"
+        needle = q.get("q", "").strip().lower()
+        cat = q.get("cat", "")
+        only = q.get("filter", "")  # "", "visible", "hidden", "picked"
+        offset, limit = int(q.get("offset", 0)), min(200, int(q.get("limit", 60)))
+        with S.lock:
+            S._prepare_selection()
+            items = S.movies if kind == "movie" else S.series
+            names = S.categories.get(kind, {})
+            groups = {}
+            for it in items:
+                if cat and str(it.get("cat")) != cat:
+                    continue
+                key = S.title_key(kind, it)
+                title, year = title_year(it["name"], it.get("year"), S.strip_re)
+                disp = base_name(title, year)
+                if needle and needle not in disp.lower():
+                    continue
+                g = groups.setdefault(key, {"key": key, "title": disp, "category": names.get(str(it.get("cat")), ""),
+                                            "visible": False, "files": 0, "sized": 0})
+                g["visible"] = g["visible"] or S.selected(kind, it)
+                if kind == "movie":
+                    g["files"] += 1
+                    g["sized"] += 1 if f"m{it['id']}" in S.sizes else 0
+                else:
+                    eps = (S.series_info.get(str(it["id"])) or {}).get("eps", [])
+                    g["files"] += len(eps)
+                    g["sized"] += sum(1 for e in eps if f"e{e['id']}" in S.sizes)
+            inc, exc = S._inc_titles, S._exc_titles
+            rows = []
+            for g in groups.values():
+                g["picked"] = "include" if g["key"] in inc else "exclude" if g["key"] in exc else ""
+                if only == "visible" and not g["visible"] or only == "hidden" and g["visible"] \
+                        or only == "picked" and not g["picked"]:
+                    continue
+                rows.append(g)
+        rows.sort(key=lambda g: g["title"].lower())
+        return {"total": len(rows), "items": rows[offset:offset + limit], "mode": C.mode}
+    raise KeyError(name)
+
+
+def api_post(name, body):
+    if name == "settings":
+        changed = C.apply(body)
+        save_settings()
+        S.slots.limit = C.connection_limit
+        with S.slots.cv:
+            S.slots.cv.notify_all()
+        ensure_workers()
+        warn = []
+        if changed & {"movies_dir", "series_dir", "name_strip_regex", "add_tmdb_tag"}:
+            warn.append("File paths changed: your media server will see moved files and needs a rescan.")
+        if changed & {"plex_url", "plex_token", "plex_library_path", "plex_section_movies", "plex_section_series"}:
+            S.plex_sections = {}
+        _mark_changed(catalog=bool(changed & {"xtream_url", "user", "password", "enable_movies", "enable_series"}))
+        if "strm_enabled" in changed or "strm_dir" in changed:
+            _strm_state["written"] = None
+        return {"changed": sorted(changed), "warnings": warn}
+    if name == "categories":
+        kind = "series" if body.get("kind") == "series" else "movie"
+        cid, on = str(body.get("id")), bool(body.get("on"))
+        if C.mode == "selected":
+            lst = {str(x) for x in C.included_categories.get(kind, [])}
+            lst = lst | {cid} if on else lst - {cid}
+            C.included_categories = dict(C.included_categories, **{kind: sorted(lst)})
+        else:
+            lst = {str(x) for x in C.disabled_categories.get(kind, [])}
+            lst = lst - {cid} if on else lst | {cid}
+            C.disabled_categories = dict(C.disabled_categories, **{kind: sorted(lst)})
+        save_settings()
+        _mark_changed()
+        return {"ok": True}
+    if name == "titles":
+        key, action = str(body.get("key")), body.get("action")
+        inc, exc = set(C.included_titles), set(C.excluded_titles)
+        inc.discard(key)
+        exc.discard(key)
+        if action == "include":
+            inc.add(key)
+        elif action == "exclude":
+            exc.add(key)
+        C.included_titles, C.excluded_titles = sorted(inc), sorted(exc)
+        save_settings()
+        _mark_changed()
+        return {"ok": True}
+    if name == "action":
+        a = body.get("action")
+        if a == "refresh_catalog":
+            _mark_changed(catalog=True)
+        elif a == "retry_failed":
+            with S.lock:
+                S.failures = {}
+            _mark_changed()
+        elif a == "plex_scan":
+            if not C.plex_enabled:
+                return {"ok": False, "error": "Plex integration is not configured"}
+            with S.lock:
+                for p in S.visible:
+                    S.plex_new.setdefault("/".join(p.split("/")[:2]), 0)
+                S.plex_last_scan = 0
+        else:
+            raise KeyError(a)
+        return {"ok": True}
+    raise KeyError(name)
+
+
+def abort_passthrough(rec):
+    r = rec.get("resp")
+    if r is None or rec.get("chunked"):
+        return
+    try:
+        r.fp.raw._sock.shutdown(socket.SHUT_RDWR)
+    except Exception:
+        pass
+
+
+def status():
+    with S.lock:
+        known = sum(1 for f in S.files.values() if f["key"] in S.sizes)
+        return {
+            "app": APP_NAME, "version": VERSION,
+            "movies": len(S.movies), "series": len(S.series),
+            "series_info_loaded": len(S.series_info),
+            "files_total": len(S.files), "files_with_size": known,
+            "files_failed": len(S.failures), "files_visible": len(S.visible),
+            "active_streams": S.slots.streams, "active_probes": S.slots.probes,
+            "connection_limit": C.connection_limit, "probe_workers": C.probe_workers,
+            "probes_per_minute": round(S.probed_total / max(1.0, (time.time() - S.started) / 60), 1),
+            "plex_pending_folders": len(S.plex_new) if C.plex_enabled else None,
+            "last_catalog_refresh": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(S.last_catalog))
+            if S.last_catalog else None,
+            "last_error": S.last_error,
+            "mode": C.mode, "ui_password_set": bool(C.ui_password),
+            "strm_enabled": C.strm_enabled,
+        }
+
+
+def main():
+    load_settings()
+    if not C.user or not C.password:
+        log("WARNING: no Xtream credentials set (env or web UI)")
+    if not C.ui_password:
+        log("WARNING: UI_PASSWORD is not set, the web UI is open to anyone who can reach the port")
+    S.slots.limit = C.connection_limit
+    S.load()
+    S.last_catalog = 0.0  # always reload on start (e.g. after changed category filters)
+    S.rebuild(initial=True)
+
+    def stop(*_):
+        log("Shutting down, saving state ...")
+        try:
+            S.save()
+        finally:
+            os._exit(0)
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+
+    threading.Thread(target=maintenance_loop, daemon=True).start()
+    threading.Thread(target=series_loop, daemon=True).start()
+    ensure_workers()
+    srv = ThreadingHTTPServer((C.bind, C.port), Handler)
+    srv.daemon_threads = True
+    log(f"{APP_NAME} {VERSION} listening on {C.bind}:{C.port} -> {C.xtream_url} "
+        f"(connections: {C.connection_limit}, probe workers: {C.probe_workers}"
+        f"{', Plex integration on' if C.plex_enabled else ''})")
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

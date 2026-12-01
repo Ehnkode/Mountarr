@@ -1,0 +1,316 @@
+"""End-to-end tests: real app process against the fake Xtream server. Run: python -m unittest -v"""
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.error
+import urllib.request
+
+sys.path.insert(0, os.path.dirname(__file__))
+import mock_xtream  # noqa: E402
+
+APP = os.path.join(os.path.dirname(__file__), "..", "app", "main.py")
+
+
+def free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+def get(url, headers=None, timeout=20):
+    req = urllib.request.Request(url, headers=headers or {})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.status, dict(r.headers), r.read()
+
+
+class AppCase(unittest.TestCase):
+    env = {}
+
+    def setUp(self):
+        H = mock_xtream.MockHandler
+        H.head_supported, H.broken_ids, H.stall_on_abort, H.id_offset = False, set(), 0, 0
+        H.stalled_until, H.requests = 0.0, []
+        self.mock = mock_xtream.start()
+        self.data = tempfile.mkdtemp()
+        self.start_app()
+
+    def start_app(self, **extra):
+        self.port = free_port()
+        env = dict(os.environ, XTREAM_URL=f"http://127.0.0.1:{self.mock.server_port}",
+                   XTREAM_USER="user", XTREAM_PASS="p@ss", PORT=str(self.port),
+                   DATA_DIR=self.data, PROBE_DELAY_SECONDS="0", SERIES_INFO_DELAY_SECONDS="0",
+                   CONNECTION_LIMIT="3", PROBE_WORKERS="2", CHUNK_MB="1",
+                   NAME_STRIP_REGEX=r"^(?:DE|EN)\s*-\s*")
+        env.update(self.env)
+        env.update(extra)
+        self.proc = subprocess.Popen([sys.executable, "-I", APP], env=env,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.base = f"http://127.0.0.1:{self.port}"
+        for _ in range(100):
+            try:
+                get(self.base + "/healthz", timeout=1)
+                return
+            except Exception:
+                time.sleep(0.1)
+        raise RuntimeError("app did not start")
+
+    def stop_app(self):
+        self.proc.terminate()
+        self.proc.wait(10)
+
+    def tearDown(self):
+        self.stop_app()
+        self.mock.shutdown()
+        shutil.rmtree(self.data, ignore_errors=True)
+
+    def url(self, path=""):
+        return self.base + "/" + path
+
+    def status(self):
+        return json.loads(get(self.url("_status"))[2])
+
+    def wait_sizes(self, n, timeout=45):
+        end = time.time() + timeout
+        while time.time() < end:
+            st = self.status()
+            if st["files_with_size"] >= n and st["files_visible"] >= n:
+                return st
+            time.sleep(0.3)
+        self.fail(f"timeout waiting for {n} sizes: {self.status()}")
+
+
+class TestCatalog(AppCase):
+    def test_tree_naming_and_sizes(self):
+        st = self.wait_sizes(6)  # 3 good movies + 3 episodes, 1 broken movie
+        self.assertEqual(st["movies"], 4)
+        root = get(self.url())[2].decode()
+        self.assertIn('href="Movies/"', root)
+        self.assertIn('href="TV%20Shows/"', root)
+        movies = get(self.url("Movies/"))[2].decode()
+        self.assertIn("The%20Movie%20%282020%29%20%7Btmdb-123%7D/", movies)  # prefix stripped, tmdb tag
+        self.assertIn("Other%20Film%20%282019%29/", movies)                 # bad chars removed
+        folder = get(self.url("Movies/The%20Movie%20(2020)%20%7Btmdb-123%7D/"))[2].decode()
+        self.assertIn("The%20Movie%20%282020%29.mkv", folder)               # oldest id: plain name
+        self.assertIn("The%20Movie%20%282020%29%20-%20m3.mkv", folder)      # duplicate: suffixed
+        season = get(self.url("TV%20Shows/My%20Show%20(2018)%20%7Btmdb-999%7D/Season%2001/"))[2].decode()
+        self.assertIn("My%20Show%20%282018%29%20-%20s01e02.mkv", season)
+
+    def test_head_reports_real_size(self):
+        self.wait_sizes(6)
+        req = urllib.request.Request(self.url("Movies/Other%20Film%20(2019)/Other%20Film%20(2019).mp4"), method="HEAD")
+        with urllib.request.urlopen(req) as r:
+            self.assertEqual(r.headers["Content-Length"], str(mock_xtream.SIZE))
+            self.assertEqual(r.headers["Accept-Ranges"], "bytes")
+
+    def test_broken_title_is_skipped_not_blocking(self):
+        mock_xtream.MockHandler.broken_ids = {4}
+        st = self.wait_sizes(6)
+        self.assertGreaterEqual(st["files_failed"], 1)
+        self.assertEqual(st["last_error"], "")
+        self.assertNotIn("Broken", get(self.url("Movies/"))[2].decode())
+
+
+class TestStreaming(AppCase):
+    F = "Movies/Other%20Film%20(2019)/Other%20Film%20(2019).mp4"
+
+    def test_ranges(self):
+        self.wait_sizes(6)
+        D = mock_xtream.DATA
+        code, h, body = get(self.url(self.F), {"Range": "bytes=1000-2999999"})
+        self.assertEqual(code, 206)
+        self.assertEqual(body, D[1000:3000000])  # spans several 1 MB upstream pieces
+        self.assertEqual(h["Content-Range"], f"bytes 1000-2999999/{mock_xtream.SIZE}")
+        code, h, body = get(self.url(self.F), {"Range": "bytes=-500"})
+        self.assertEqual(body, D[mock_xtream.SIZE - 500:mock_xtream.SIZE])
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            get(self.url(self.F), {"Range": f"bytes={mock_xtream.SIZE}-"})
+        self.assertEqual(cm.exception.code, 416)
+        # every upstream request was a closed range
+        for method, path, rng in mock_xtream.MockHandler.requests:
+            if method == "GET" and "/movie/" in path:
+                self.assertRegex(rng or "", r"^bytes=\d+-\d+$")
+
+    def test_aborted_read_does_not_stall_next(self):
+        """Upstream hangs 20 s after an aborted transfer; chunked reads must avoid triggering it."""
+        self.wait_sizes(6)
+        mock_xtream.MockHandler.stall_on_abort = 20
+        s = socket.create_connection(("127.0.0.1", self.port))
+        s.sendall(f"GET /{self.F} HTTP/1.1\r\nHost: x\r\nRange: bytes=0-\r\n\r\n".encode())
+        s.recv(65536)
+        s.close()  # client aborts mid-transfer
+        time.sleep(0.5)
+        t = time.time()
+        code, _, body = get(self.url(self.F), {"Range": "bytes=15000000-15999999"}, timeout=15)
+        self.assertEqual(code, 206)
+        self.assertEqual(len(body), 1_000_000)
+        self.assertLess(time.time() - t, 5)
+
+    def test_auth_token(self):
+        self.stop_app()
+        self.start_app(AUTH_TOKEN="s3cret")
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            get(self.url("_status"))
+        self.assertEqual(cm.exception.code, 401)
+        self.assertEqual(get(self.url("s3cret/_status"))[0], 200)
+        self.assertEqual(get(self.url("healthz"))[0], 200)
+
+
+class TestResilience(AppCase):
+    def test_upstream_down_marks_nothing_failed(self):
+        self.mock.shutdown()
+        self.mock.server_close()
+        time.sleep(3)
+        st = self.status()
+        self.assertEqual(st["files_failed"], 0)
+
+    def test_sizes_survive_id_change(self):
+        self.wait_sizes(6)
+        self.stop_app()  # saves state
+        mock_xtream.MockHandler.id_offset = 1000  # upstream re-created all entries
+        mock_xtream.MockHandler.broken_ids = {1, 2, 3, 4}  # new ids cannot be probed
+        self.start_app()
+        time.sleep(3)
+        st = self.status()
+        self.assertGreaterEqual(st["files_visible"], 5)  # known via path alias, no re-probe needed
+
+
+def post(url, body, headers=None):
+    h = {"Content-Type": "application/json"}
+    h.update(headers or {})
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), headers=h, method="POST")
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.loads(r.read())
+
+
+class TestWebUI(AppCase):
+    def api(self, name, body=None):
+        if body is None:
+            return json.loads(get(self.url("api/" + name))[2])
+        return post(self.url("api/" + name), body)
+
+    def wait_for(self, cond, timeout=60):
+        end = time.time() + timeout
+        while time.time() < end:
+            if cond():
+                return
+            time.sleep(0.5)
+        self.fail("condition not met: " + json.dumps(self.status()))
+
+    def movies_listing(self):
+        return get(self.url("Movies/"))[2].decode()
+
+    def test_ui_served(self):
+        code, h, body = get(self.url("ui"))
+        self.assertEqual(code, 200)
+        self.assertIn(b"Mountarr", body)
+        self.assertIn("svg", get(self.url("ui/logo.svg"))[1]["Content-Type"])
+
+    def test_categories_have_names_and_toggle(self):
+        self.wait_sizes(6)
+        cats = self.api("categories")
+        names = {c["name"]: c for c in cats["movie"]}
+        self.assertEqual(set(names), {"German", "English"})
+        self.assertTrue(all(c["on"] for c in cats["movie"]))
+        self.api("categories", {"kind": "movie", "id": "6", "on": False})  # switch "English" off
+        self.wait_for(lambda: "Other%20Film" not in self.movies_listing())
+        self.assertIn("The%20Movie", self.movies_listing())  # German copy stays
+
+    def test_selected_mode_and_title_picks(self):
+        self.wait_sizes(6)
+        self.api("settings", {"mode": "selected"})
+        self.wait_for(lambda: self.status()["files_visible"] == 0)
+        titles = self.api("titles?kind=movie&q=other")
+        self.assertEqual(titles["total"], 1)
+        key = titles["items"][0]["key"]
+        self.assertFalse(titles["items"][0]["visible"])
+        self.api("titles", {"key": key, "action": "include"})
+        self.wait_for(lambda: "Other%20Film" in self.movies_listing())
+        self.assertNotIn("The%20Movie", self.movies_listing())
+        picked = self.api("titles?kind=movie&filter=picked")
+        self.assertEqual([t["picked"] for t in picked["items"]], ["include"])
+        # exclusion in "all" mode
+        self.api("settings", {"mode": "all"})
+        self.api("titles", {"key": key, "action": "exclude"})
+        self.wait_for(lambda: "Other%20Film" not in self.movies_listing() and "The%20Movie" in self.movies_listing())
+
+    def test_settings_roundtrip_and_secrets(self):
+        s = self.api("settings")
+        self.assertEqual(s["password"], "********")
+        r = self.api("settings", {"password": "********", "probe_workers": 1, "connection_limit": 4})
+        self.assertEqual(r["changed"], ["connection_limit", "probe_workers"])
+        self.stop_app()
+        self.start_app()
+        s = self.api("settings")
+        self.assertEqual((s["connection_limit"], s["probe_workers"]), (4, 1))
+        with open(os.path.join(self.data, "settings.json")) as f:
+            self.assertEqual(json.load(f)["password"], "p@ss")  # placeholder never overwrote it
+
+    def test_post_requires_json(self):
+        req = urllib.request.Request(self.url("api/action"), data=b"action=retry_failed", method="POST",
+                                     headers={"Content-Type": "application/x-www-form-urlencoded"})
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            urllib.request.urlopen(req, timeout=10)
+        self.assertIn(cm.exception.code, (400, 415))
+
+
+class TestUIPassword(AppCase):
+    env = {"UI_PASSWORD": "pw"}
+
+    def test_basic_auth(self):
+        for path in ("ui", "api/status"):
+            with self.assertRaises(urllib.error.HTTPError) as cm:
+                get(self.url(path))
+            self.assertEqual(cm.exception.code, 401)
+        import base64
+        auth = {"Authorization": "Basic " + base64.b64encode(b"admin:pw").decode()}
+        self.assertEqual(get(self.url("api/status"), auth)[0], 200)
+        self.assertEqual(get(self.url("healthz"))[0], 200)
+        self.assertEqual(get(self.url("Movies/"))[0], 200)  # file tree is not behind the UI password
+
+
+class TestStrm(AppCase):
+    def setUp(self):
+        self.strm = tempfile.mkdtemp()
+        self.env = {"STRM_ENABLED": "true", "STRM_DIR": self.strm}
+        super().setUp()
+
+    def tearDown(self):
+        super().tearDown()
+        shutil.rmtree(self.strm, ignore_errors=True)
+
+    def strm_files(self):
+        out = {}
+        for root, _, files in os.walk(self.strm):
+            for f in files:
+                with open(os.path.join(root, f)) as fh:
+                    out[os.path.relpath(os.path.join(root, f), self.strm)] = fh.read().strip()
+        return out
+
+    def test_strm_written_and_cleaned(self):
+        end = time.time() + 60
+        while time.time() < end and len(self.strm_files()) < 6:
+            time.sleep(0.5)
+        files = self.strm_files()
+        self.assertIn("Movies/Other Film (2019)/Other Film (2019).strm", files)
+        self.assertIn("TV Shows/My Show (2018) {tmdb-999}/Season 01/My Show (2018) - s01e02.strm", files)
+        base = f"http://127.0.0.1:{self.mock.server_port}"
+        self.assertEqual(files["Movies/Other Film (2019)/Other Film (2019).strm"], base + "/movie/user/p%40ss/2.mp4")
+        # switching a category off removes its .strm files and empty folders
+        post(self.url("api/categories"), {"kind": "movie", "id": "6", "on": False})
+        end = time.time() + 60
+        while time.time() < end and os.path.exists(os.path.join(self.strm, "Movies/Other Film (2019)")):
+            time.sleep(0.5)
+        self.assertFalse(os.path.exists(os.path.join(self.strm, "Movies/Other Film (2019)")))
+        self.assertTrue(any(k.startswith("Movies/The Movie") for k in self.strm_files()))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,20 @@
+services:
+  mountarr:
+    image: ghcr.io/ehnkode/mountarr:latest
+    container_name: mountarr
+    init: true
+    restart: unless-stopped
+    ports:
+      - "8899:8899"
+    environment:
+      XTREAM_URL: http://192.168.1.10:9191   # Dispatcharr or any Xtream Codes server
+      XTREAM_USER: changeme
+      XTREAM_PASS: changeme
+      UI_PASSWORD: changeme                  # protects the web UI (user name is ignored)
+      CONNECTION_LIMIT: "2"                  # your provider's max streams
+      # MOVIES_DIR_NAME: Movies
+      # SERIES_DIR_NAME: TV Shows
+      # STRM_ENABLED: "true"                 # .strm files for Jellyfin / Emby / Kodi
+    volumes:
+      - ./data:/data
+      # - /path/to/strm:/strm

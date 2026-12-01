@@ -1,0 +1,150 @@
+<p align="center"><img src="docs/logo.png" width="128" alt="Mountarr logo"></p>
+
+<h1 align="center">Mountarr</h1>
+
+<p align="center">Mount the movies and series of an Xtream Codes source, such as <a href="https://github.com/Dispatcharr/Dispatcharr">Dispatcharr</a>, as a real folder tree with real file sizes. Plex, Jellyfin and Emby scan it like files on disk, and nothing is downloaded.</p>
+
+---
+
+## Why
+
+Media servers want files. An Xtream VOD catalog is a list of stream URLs. The usual workarounds each give something up:
+
+- **.strm files** work in Jellyfin, Emby and Kodi, but Plex can't play them.
+- **Download / cache tools** fill your disk.
+- **Plain HTTP mounts** fail because Xtream servers don't list folders, and many don't answer `HEAD` requests with a size. Without a size, Plex marks the file as unavailable.
+
+Mountarr is a small HTTP server that sits between your source and rclone. It turns the catalog into a browsable folder tree with Plex-friendly names, works out the real size of every file in the background, and passes playback through with careful connection handling. You mount it with `rclone mount` and add the folder to your library like any other.
+
+## Features
+
+- **Real file tree:** `Movies/Title (Year) {tmdb-123}/Title (Year).mkv` and `TV Shows/Show (Year)/Season 01/Show (Year) - s01e02.mkv`. Duplicates are kept apart and provider prefixes such as `DE - ` can be stripped.
+- **Real sizes:** each file is probed once (HEAD, falling back to a 1-byte range request) and cached. Titles only appear once their size is known, so the media server never sees a broken file. Sizes survive restarts and the nightly ID changes some sources do.
+- **Kind to your source:** a single connection limit covers playback and probing. Size lookups only use idle connections and always leave one free for playback. Reads are split into small, fully completed upstream ranges, so a seek or an aborted read never leaves a hung session behind. Failing titles back off for hours instead of being retried in a loop.
+- **Web UI:** a dashboard with progress and ETA, *Everything* or *Only what I pick* mode, category switches, and title search with include / exclude.
+- **.strm export** for Jellyfin, Emby and Kodi, from the same selection.
+- **Plex partial scans:** optional. New folders are sent to Plex as targeted scans, so you don't need a full library scan.
+- **Small:** one Python file and the standard library, with no dependencies. The image is about 50 MB.
+
+## Quick start (Docker)
+
+```yaml
+services:
+  mountarr:
+    image: ghcr.io/ehnkode/mountarr:latest
+    container_name: mountarr
+    init: true
+    restart: unless-stopped
+    ports:
+      - "8899:8899"
+    environment:
+      XTREAM_URL: http://192.168.1.10:9191
+      XTREAM_USER: changeme
+      XTREAM_PASS: changeme
+      UI_PASSWORD: changeme
+      CONNECTION_LIMIT: "2"
+    volumes:
+      - ./data:/data
+```
+
+Open `http://<host>:8899/ui`. The first catalog load takes a minute, and then sizes start coming in. Large catalogs take a while to probe completely (100k+ files can take a day or more), but titles appear in the tree as soon as their own size is known.
+
+Then mount the tree on the host:
+
+```bash
+MOUNTARR_URL=http://127.0.0.1:8899 BASE=/mnt/mountarr ./scripts/mount.sh
+```
+
+Map `/mnt/mountarr` into your media server container with **rslave** propagation (`/mnt/mountarr:/mountarr:ro,rslave`) and add `/mountarr/vod/Movies` and `/mountarr/vod/TV Shows` as libraries.
+
+## Unraid
+
+1. Install the **rclone** plugin (Apps → "rclone") and the **User Scripts** plugin.
+2. Add the container. In *Docker → Add Container*, paste this template URL:
+   `https://raw.githubusercontent.com/Ehnkode/Mountarr/main/unraid/mountarr.xml`
+   Fill in the Xtream URL, user, password and a web UI password.
+3. Create two user scripts:
+   - `mountarr-mount` with the contents of [`scripts/mount.sh`](scripts/mount.sh), scheduled **At Startup of Array**. Run it in the background once now.
+   - `mountarr-unmount` with [`scripts/unmount.sh`](scripts/unmount.sh), scheduled **At Stopping of Array**. This matters: a mount left behind keeps the array busy.
+4. In your Plex (or Jellyfin/Emby) container, add a path: container `/mountarr`, host `/mnt/addons/mountarr`, access mode **Read Only – Slave**.
+5. Create libraries for `/mountarr/vod/Movies` and `/mountarr/vod/TV Shows`, or add these folders to existing libraries.
+
+Tip: set `MEDIA_CONTAINER=plex` at the top of the mount script. If Plex started before the mount, the script then restarts it once.
+
+## Plex
+
+- Turn off *Scan my library automatically* and *Run a partial scan when changes are detected* for the Mountarr libraries, because FUSE mounts send no change events. Use Mountarr's partial scans instead: set `PLEX_URL`, `PLEX_TOKEN` and `PLEX_LIBRARY_PATH` (the mount path as Plex sees it, e.g. `/mountarr/vod`). Library IDs are detected automatically.
+- Turn off *Generate video preview thumbnails*, *intro/credits detection* and *chapter thumbnails* for these libraries. Each of those reads whole files over your source.
+- `PLEX_SCAN_DELAY_MINUTES` (default 15) must be longer than rclone's `--dir-cache-time` (10 min in the script).
+
+## Jellyfin / Emby / Kodi
+
+You can use the mount exactly as with Plex, or turn on the **.strm export** (`STRM_ENABLED=true`, folder mapped to `/strm`). It writes one small `.strm` file per selected movie or episode and removes stale ones.
+
+- By default each file points straight at the source URL, so Mountarr isn't involved in playback.
+- Set `STRM_BASE_URL=http://<host>:8899` to send playback through Mountarr instead, so its connection limit and chunking apply.
+
+.strm files are found instantly and don't need sizes, but the server can't read media info until playback starts. The mount gives full media info at scan time. Many people use the mount for Plex and .strm for Jellyfin.
+
+## Configuration
+
+Everything except the paths and passwords can also be changed in the web UI. Saved UI settings (`/data/settings.json`) take precedence over environment variables.
+
+| Variable | Default | Description |
+|---|---|---|
+| `XTREAM_URL` | `http://127.0.0.1:9191` | Xtream / Dispatcharr base URL |
+| `XTREAM_USER`, `XTREAM_PASS` | | Xtream credentials |
+| `UI_PASSWORD` | | Basic auth for `/ui` and `/api` (any user name). **Set it.** |
+| `AUTH_TOKEN` | | If set, the file tree is served only under `/<token>/` |
+| `PORT` | `8899` | HTTP port |
+| `MOVIES_DIR_NAME` / `SERIES_DIR_NAME` | `Movies` / `TV Shows` | Top-level folder names |
+| `ENABLE_MOVIES` / `ENABLE_SERIES` | `true` | Include movies / series |
+| `NAME_STRIP_REGEX` | | Regex removed from titles, e.g. `^(?:DE\|EN)\s*-\s*` |
+| `ADD_TMDB_TAG` | `true` | Append `{tmdb-ID}` to folder names when known |
+| `CONNECTION_LIMIT` | `2` | Max parallel upstream connections (playback + probing) |
+| `PROBE_WORKERS` | `1` | Parallel size lookups (at most `CONNECTION_LIMIT - 1`) |
+| `PROBE_DELAY_SECONDS` | `0.5` | Pause between lookups per worker |
+| `CHUNK_MB` | `8` | Upstream range size; `0` passes client ranges through unchanged |
+| `CATALOG_REFRESH_HOURS` | `6` | How often the catalog is reloaded |
+| `PLEX_URL`, `PLEX_TOKEN`, `PLEX_LIBRARY_PATH` | | Enable automatic partial scans |
+| `PLEX_SECTION_MOVIES`, `PLEX_SECTION_SERIES` | auto | Library IDs, if auto-detection picks the wrong ones |
+| `PLEX_SCAN_INTERVAL_MINUTES` / `PLEX_SCAN_DELAY_MINUTES` | `30` / `15` | Scan pacing |
+| `STRM_ENABLED`, `STRM_DIR`, `STRM_BASE_URL` | `false`, `/strm`, | .strm export |
+
+## How it works
+
+```
+Plex / Jellyfin ──read──▶ rclone mount ──HTTP──▶ Mountarr ──ranges──▶ Xtream source
+                                                    │
+                                     catalog, sizes, selection (/data)
+```
+
+1. **Catalog:** `player_api.php` provides movies, series and categories. Series episode lists load lazily in the background.
+2. **Sizes:** a background queue probes each file once. Titles you picked go first. Results are stored by stream ID and by path, so a source that re-numbers its streams doesn't trigger a re-probe.
+3. **Listing:** rclone's HTTP backend reads ordinary HTML directory listings. Only files with a known size are listed.
+4. **Playback:** a client range is fetched as a series of closed upstream ranges (`CHUNK_MB`), each read to the end. When a new request for the same file arrives (a seek), the older one is cancelled. Connections above the limit wait for a free slot instead of failing.
+
+## Compared to similar projects
+
+Several good projects work on the same problem. Pick what fits:
+
+- [**vod-plex-bridge**](https://github.com/knmplace/vod-plex-bridge) inspired Mountarr's web UI. It activates titles one by one and runs on the host.
+- [**mirage**](https://github.com/jonerrr/mirage) is a Rust redirect server for rclone. It's lighter on the proxy side, but it doesn't cache sizes, so it depends on the source answering `HEAD`.
+- **vod2strm** is a Dispatcharr plugin for .strm export.
+
+Mountarr's focus is unattended full-catalog mounting: persistent sizes, connection budgeting and automatic Plex scans.
+
+## Development
+
+```bash
+python -m unittest discover -s tests -v   # spins up a fake Xtream server, no network needed
+python app/main.py                        # with XTREAM_* env vars and DATA_DIR=./data
+```
+
+## Disclaimer
+
+Mountarr doesn't provide any content. Use it only with sources and content you are legally allowed to access. Plex, Jellyfin, Emby and Kodi are trademarks of their respective owners, and this project isn't affiliated with any of them.
+
+## License
+
+[MIT](LICENSE)

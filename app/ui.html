@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mountarr</title>
+<link rel="icon" href="/ui/logo.svg" type="image/svg+xml">
+<style>
+  :root {
+    --bg: #111317; --panel: #1a1d23; --panel2: #22262e; --line: #2e333d;
+    --text: #e8eaed; --muted: #9aa1ad; --accent: #ff8a3d; --accent2: #c2410c;
+    --ok: #3fb950; --warn: #d29922; --bad: #f85149;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); }
+  header { display: flex; align-items: center; gap: 12px; padding: 14px 24px; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 2; }
+  header img { width: 34px; height: 34px; }
+  header h1 { font-size: 18px; margin: 0; font-weight: 650; letter-spacing: .2px; }
+  header .ver { color: var(--muted); font-size: 12px; }
+  nav { margin-left: auto; display: flex; gap: 4px; }
+  nav button { background: none; border: 0; color: var(--muted); padding: 8px 14px; border-radius: 8px; cursor: pointer; font: inherit; }
+  nav button.active, nav button:hover { background: var(--panel2); color: var(--text); }
+  main { max-width: 1100px; margin: 0 auto; padding: 24px; }
+  section { display: none; } section.active { display: block; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
+  .card h3 { margin: 0 0 6px; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .6px; font-weight: 600; }
+  .big { font-size: 26px; font-weight: 650; }
+  .sub { color: var(--muted); font-size: 12px; }
+  .bar { height: 8px; background: var(--panel2); border-radius: 99px; overflow: hidden; margin-top: 10px; }
+  .bar > div { height: 100%; background: linear-gradient(90deg, var(--accent), var(--accent2)); width: 0; transition: width .4s; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .space { margin-top: 18px; }
+  .alert { padding: 10px 14px; border-radius: 10px; background: #2d1f12; border: 1px solid #5a3a1a; color: #ffcf9e; margin-bottom: 14px; }
+  .alert.bad { background: #2d1416; border-color: #5c2226; color: #ffb3b0; }
+  button.btn, select, input[type=text], input[type=password], input[type=number] {
+    background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; font: inherit; }
+  button.btn { cursor: pointer; } button.btn:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent2); border-color: var(--accent2); color: #fff; }
+  .seg { display: inline-flex; background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; padding: 3px; }
+  .seg button { background: none; border: 0; color: var(--muted); padding: 6px 14px; border-radius: 8px; cursor: pointer; font: inherit; }
+  .seg button.on { background: var(--accent2); color: #fff; }
+  .cats { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; max-height: 340px; overflow: auto; padding-right: 4px; }
+  .cat { display: flex; align-items: center; gap: 10px; background: var(--panel2); border-radius: 8px; padding: 8px 10px; }
+  .cat span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cat small { color: var(--muted); }
+  .switch { position: relative; width: 36px; height: 20px; flex: none; }
+  .switch input { display: none; }
+  .switch i { position: absolute; inset: 0; background: #3a404b; border-radius: 99px; transition: .2s; cursor: pointer; }
+  .switch i::after { content: ""; position: absolute; width: 16px; height: 16px; left: 2px; top: 2px; background: #fff; border-radius: 50%; transition: .2s; }
+  .switch input:checked + i { background: var(--accent2); }
+  .switch input:checked + i::after { transform: translateX(16px); }
+  table { width: 100%; border-collapse: collapse; }
+  td, th { padding: 9px 8px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: middle; }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .5px; }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 99px; font-size: 12px; background: var(--panel2); color: var(--muted); }
+  .pill.on { background: #13301c; color: #7ee2a0; } .pill.off { background: #2e1a1c; color: #ff9b95; }
+  .acts button { padding: 4px 10px; font-size: 12px; }
+  .acts button.sel { border-color: var(--accent); color: var(--accent); }
+  form.settings { display: grid; grid-template-columns: 240px 1fr; gap: 10px 16px; align-items: center; }
+  form.settings h4 { grid-column: 1 / -1; margin: 18px 0 2px; color: var(--accent); font-size: 13px; text-transform: uppercase; letter-spacing: .6px; }
+  form.settings label { color: var(--muted); }
+  form.settings input[type=text], form.settings input[type=password], form.settings input[type=number] { width: 100%; }
+  .hint { grid-column: 2; color: var(--muted); font-size: 12px; margin-top: -6px; }
+  #toast { position: fixed; bottom: 20px; right: 20px; background: var(--panel2); border: 1px solid var(--line); padding: 10px 16px; border-radius: 10px; opacity: 0; transition: .3s; pointer-events: none; }
+  #toast.show { opacity: 1; }
+  @media (max-width: 700px) { form.settings { grid-template-columns: 1fr; } .hint { grid-column: 1; } nav button { padding: 8px; } }
+</style>
+</head>
+<body>
+<header>
+  <img src="/ui/logo.svg" alt="">
+  <div><h1>Mountarr</h1><div class="ver" id="ver"></div></div>
+  <nav>
+    <button data-tab="dash" class="active">Dashboard</button>
+    <button data-tab="lib">Library</button>
+    <button data-tab="set">Settings</button>
+  </nav>
+</header>
+<main>
+  <!-- DASHBOARD -->
+  <section id="dash" class="active">
+    <div id="alerts"></div>
+    <div class="grid">
+      <div class="card"><h3>Catalog</h3><div class="big" id="d-cat">–</div><div class="sub" id="d-cat2"></div></div>
+      <div class="card"><h3>Ready in library</h3><div class="big" id="d-ready">–</div><div class="sub" id="d-ready2"></div>
+        <div class="bar"><div id="d-bar"></div></div></div>
+      <div class="card"><h3>Connections</h3><div class="big" id="d-conn">–</div><div class="sub" id="d-conn2"></div></div>
+      <div class="card"><h3>Speed</h3><div class="big" id="d-speed">–</div><div class="sub" id="d-eta"></div></div>
+    </div>
+    <div class="card space">
+      <h3>Actions</h3>
+      <div class="row">
+        <button class="btn" onclick="act('refresh_catalog')">Reload catalog now</button>
+        <button class="btn" onclick="act('retry_failed')">Retry failed titles</button>
+        <button class="btn" onclick="act('plex_scan')">Trigger Plex scan</button>
+      </div>
+      <div class="sub space" id="d-meta"></div>
+    </div>
+  </section>
+
+  <!-- LIBRARY -->
+  <section id="lib">
+    <div class="card">
+      <h3>What should appear in your library?</h3>
+      <div class="row">
+        <div class="seg" id="mode">
+          <button data-mode="all">Everything</button>
+          <button data-mode="selected">Only what I pick</button>
+        </div>
+        <span class="sub" id="mode-hint"></span>
+      </div>
+    </div>
+    <div class="card space">
+      <div class="row" style="justify-content:space-between">
+        <h3 style="margin:0">Categories</h3>
+        <div class="seg" id="cat-kind"><button data-kind="movie" class="on">Movies</button><button data-kind="series">Series</button></div>
+      </div>
+      <div class="sub" id="cat-hint" style="margin:6px 0 10px"></div>
+      <div class="cats" id="cats"></div>
+    </div>
+    <div class="card space">
+      <div class="row">
+        <div class="seg" id="t-kind"><button data-kind="movie" class="on">Movies</button><button data-kind="series">Series</button></div>
+        <input type="text" id="t-q" placeholder="Search titles…" style="flex:1;min-width:180px">
+        <select id="t-filter">
+          <option value="">All titles</option><option value="visible">In library</option>
+          <option value="hidden">Not in library</option><option value="picked">Manually picked</option>
+        </select>
+      </div>
+      <table class="space"><thead><tr><th>Title</th><th>Category</th><th>Status</th><th></th></tr></thead>
+        <tbody id="titles"></tbody></table>
+      <div class="row space" style="justify-content:space-between">
+        <span class="sub" id="t-count"></span>
+        <div class="row"><button class="btn" id="t-prev">‹ Prev</button><button class="btn" id="t-next">Next ›</button></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SETTINGS -->
+  <section id="set">
+    <div class="card">
+      <form class="settings" id="sform" onsubmit="saveSettings(event)">
+        <h4>Source (Xtream / Dispatcharr)</h4>
+        <label>Server URL</label><input type="text" name="xtream_url" placeholder="http://192.168.1.10:9191">
+        <label>Username</label><input type="text" name="user" autocomplete="off">
+        <label>Password</label><input type="password" name="password" autocomplete="new-password">
+        <label>Movies</label><span class="switch"><input type="checkbox" name="enable_movies" id="em"><i onclick="tg('em')"></i></span>
+        <label>Series</label><span class="switch"><input type="checkbox" name="enable_series" id="es"><i onclick="tg('es')"></i></span>
+        <label>Reload catalog every (hours)</label><input type="number" step="0.5" min="1" name="catalog_refresh_hours">
+
+        <h4>Folders &amp; naming</h4>
+        <label>Movies folder name</label><input type="text" name="movies_dir">
+        <label>Series folder name</label><input type="text" name="series_dir">
+        <label>Strip title prefix (regex)</label><input type="text" name="name_strip_regex" placeholder="^(?:DE|EN|MULTI)\s*[-|:]\s*">
+        <div class="hint">Removes provider prefixes like "DE - " from titles.</div>
+        <label>Add {tmdb-…} to folder names</label><span class="switch"><input type="checkbox" name="add_tmdb_tag" id="tm"><i onclick="tg('tm')"></i></span>
+
+        <h4>Connections</h4>
+        <label>Connection limit</label><input type="number" min="1" max="50" name="connection_limit">
+        <div class="hint">Total parallel connections to your source (playback + scanning + size lookups). Set it to your provider's max streams.</div>
+        <label>Parallel size lookups</label><input type="number" min="1" max="20" name="probe_workers">
+        <div class="hint">Always at least one connection stays free for playback.</div>
+        <label>Pause between lookups (s)</label><input type="number" step="0.1" min="0" name="probe_delay_seconds">
+        <label>Upstream piece size (MB)</label><input type="number" step="1" min="0" name="chunk_mb">
+        <div class="hint">Reads are split into completed pieces of this size. 0 = pass through unchanged.</div>
+
+        <h4>Plex (optional)</h4>
+        <label>Plex URL</label><input type="text" name="plex_url" placeholder="http://192.168.1.10:32400">
+        <label>Plex token</label><input type="password" name="plex_token" autocomplete="new-password">
+        <label>Mount path inside Plex</label><input type="text" name="plex_library_path" placeholder="/mountarr">
+        <div class="hint">The folder that contains "Movies" and "TV Shows", as Plex sees it.</div>
+        <label>Movies library ID</label><input type="text" name="plex_section_movies" placeholder="auto-detect">
+        <label>Series library ID</label><input type="text" name="plex_section_series" placeholder="auto-detect">
+        <label>Scan at most every (min)</label><input type="number" min="5" name="plex_scan_interval_minutes">
+        <label>Wait before scanning (min)</label><input type="number" min="0" name="plex_scan_delay_minutes">
+        <div class="hint">Must be longer than rclone's --dir-cache-time.</div>
+
+        <h4>.strm export (Jellyfin / Emby / Kodi)</h4>
+        <label>Write .strm files</label><span class="switch"><input type="checkbox" name="strm_enabled" id="se"><i onclick="tg('se')"></i></span>
+        <label>Folder (in container)</label><input type="text" name="strm_dir">
+        <label>Stream through Mountarr</label><input type="text" name="strm_base_url" placeholder="empty = link directly to the source">
+        <div class="hint">e.g. http://192.168.1.10:8899 – then playback uses Mountarr's connection handling.</div>
+
+        <div style="grid-column:1/-1" class="row space"><button class="btn primary" type="submit">Save settings</button><span class="sub" id="ro"></span></div>
+      </form>
+    </div>
+  </section>
+</main>
+<div id="toast"></div>
+<script>
+const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
+const api = async (p, body) => {
+  const r = await fetch('/api/' + p, body === undefined ? {} :
+    {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  if (!r.ok) throw new Error(await r.text());
+  return r.json();
+};
+const toast = t => { const e = $('#toast'); e.textContent = t; e.classList.add('show'); setTimeout(() => e.classList.remove('show'), 2600); };
+const fmt = n => (n ?? 0).toLocaleString();
+const tg = id => { const c = document.getElementById(id); c.checked = !c.checked; };
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+$$('nav button').forEach(b => b.onclick = () => {
+  $$('nav button').forEach(x => x.classList.toggle('active', x === b));
+  $$('section').forEach(s => s.classList.toggle('active', s.id === b.dataset.tab));
+  if (b.dataset.tab === 'lib') { loadCats(); loadTitles(); }
+  if (b.dataset.tab === 'set') loadSettings();
+});
+
+// ---------- dashboard ----------
+let lastSized = null, lastT = null, rate = null;
+async function refresh() {
+  try {
+    const s = await api('status');
+    $('#ver').textContent = 'v' + s.version;
+    $('#d-cat').textContent = fmt(s.movies) + ' / ' + fmt(s.series);
+    $('#d-cat2').textContent = `movies / series · ${fmt(s.series_info_loaded)} series details loaded`;
+    $('#d-ready').textContent = fmt(s.files_visible);
+    $('#d-ready2').textContent = `of ${fmt(s.files_total)} selected files · ${fmt(s.files_failed)} failed`;
+    $('#d-bar').style.width = (s.files_total ? 100 * s.files_with_size / s.files_total : 0) + '%';
+    $('#d-conn').textContent = `${s.active_streams + s.active_probes} / ${s.connection_limit}`;
+    $('#d-conn2').textContent = `${s.active_streams} streaming · ${s.active_probes} size lookups`;
+    const now = Date.now();
+    if (lastSized !== null && now > lastT) {
+      const r = (s.files_with_size - lastSized) / ((now - lastT) / 60000);
+      rate = rate === null ? r : rate * 0.8 + r * 0.2;
+    }
+    lastSized = s.files_with_size; lastT = now;
+    const left = s.files_total - s.files_with_size - s.files_failed;
+    $('#d-speed').textContent = rate === null ? '…' : Math.max(0, Math.round(rate)) + ' / min';
+    $('#d-eta').textContent = left <= 0 ? 'all sizes known' : (rate > 0.5 ? `≈ ${eta(left / rate)} remaining (${fmt(left)} files)` : `${fmt(left)} files waiting`);
+    $('#d-meta').textContent = `Last catalog refresh: ${s.last_catalog_refresh || 'never'} · mode: ${s.mode === 'selected' ? 'only picked titles' : 'everything'}`
+      + (s.plex_pending_folders !== null ? ` · Plex: ${fmt(s.plex_pending_folders)} folders waiting for a scan` : '');
+    let a = '';
+    if (s.last_error) a += `<div class="alert bad">${esc(s.last_error)}</div>`;
+    if (!s.ui_password_set) a += `<div class="alert">No UI_PASSWORD set: anyone who can reach this port can change settings.</div>`;
+    $('#alerts').innerHTML = a;
+  } catch (e) { $('#alerts').innerHTML = `<div class="alert bad">Cannot reach Mountarr: ${esc(e.message)}</div>`; }
+}
+const eta = m => m < 90 ? Math.round(m) + ' min' : m < 2880 ? (m / 60).toFixed(1) + ' h' : (m / 1440).toFixed(1) + ' days';
+async function act(a) {
+  try { const r = await api('action', {action: a}); toast(r.ok === false ? r.error : 'Done'); refresh(); }
+  catch (e) { toast('Error: ' + e.message); }
+}
+
+// ---------- library ----------
+let mode = 'all', catKind = 'movie', tKind = 'movie', tOffset = 0;
+const PAGE = 60;
+function setMode(m) {
+  mode = m;
+  $$('#mode button').forEach(b => b.classList.toggle('on', b.dataset.mode === m));
+  $('#mode-hint').textContent = m === 'all'
+    ? 'All titles are added, except categories you switch off and titles you exclude.'
+    : 'Nothing is added unless you switch on a category or include a title.';
+  $('#cat-hint').textContent = m === 'all' ? 'Switched-off categories are left out.' : 'Switched-on categories are added completely.';
+}
+$$('#mode button').forEach(b => b.onclick = async () => {
+  if (b.dataset.mode === mode) return;
+  await api('settings', {mode: b.dataset.mode}); setMode(b.dataset.mode); loadCats(); loadTitles();
+  toast('Mode changed – library updates within a minute');
+});
+$$('#cat-kind button').forEach(b => b.onclick = () => { catKind = b.dataset.kind;
+  $$('#cat-kind button').forEach(x => x.classList.toggle('on', x === b)); loadCats(); });
+$$('#t-kind button').forEach(b => b.onclick = () => { tKind = b.dataset.kind; tOffset = 0;
+  $$('#t-kind button').forEach(x => x.classList.toggle('on', x === b)); loadTitles(); });
+
+async function loadCats() {
+  const d = await api('categories'); setMode(d.mode);
+  const rows = d[catKind] || [];
+  $('#cats').innerHTML = rows.length ? rows.map(c => `<label class="cat"><span title="${esc(c.name)}">${esc(c.name)}</span>
+    <small>${fmt(c.count)}</small><span class="switch"><input type="checkbox" ${c.on ? 'checked' : ''}
+    onchange="setCat('${esc(c.id)}', this.checked)"><i></i></span></label>`).join('')
+    : '<span class="sub">No categories yet – the catalog is still loading.</span>';
+}
+async function setCat(id, on) { await api('categories', {kind: catKind, id, on}); toast(on ? 'Category on' : 'Category off'); loadTitles(); }
+
+let qTimer;
+$('#t-q').oninput = () => { clearTimeout(qTimer); qTimer = setTimeout(() => { tOffset = 0; loadTitles(); }, 300); };
+$('#t-filter').onchange = () => { tOffset = 0; loadTitles(); };
+$('#t-prev').onclick = () => { tOffset = Math.max(0, tOffset - PAGE); loadTitles(); };
+$('#t-next').onclick = () => { tOffset += PAGE; loadTitles(); };
+async function loadTitles() {
+  const p = new URLSearchParams({kind: tKind, q: $('#t-q').value, filter: $('#t-filter').value, offset: tOffset, limit: PAGE});
+  const d = await api('titles?' + p);
+  $('#titles').innerHTML = d.items.map(t => {
+    const st = t.visible ? (t.sized >= t.files && t.files ? 'on">in library' : `on">adding · ${t.sized}/${t.files}`) : 'off">not in library';
+    const files = tKind === 'series' ? ` <span class="sub">${fmt(t.files)} episodes</span>` : '';
+    return `<tr><td>${esc(t.title)}${files}</td><td class="sub">${esc(t.category)}</td>
+      <td><span class="pill ${st}</span></td>
+      <td class="acts row"><button class="btn ${t.picked === 'include' ? 'sel' : ''}" onclick="pick('${esc(t.key)}','include')">Include</button>
+      <button class="btn ${t.picked === 'exclude' ? 'sel' : ''}" onclick="pick('${esc(t.key)}','exclude')">Exclude</button>
+      ${t.picked ? `<button class="btn" onclick="pick('${esc(t.key)}','reset')">Reset</button>` : ''}</td></tr>`;
+  }).join('') || '<tr><td colspan="4" class="sub">No titles found.</td></tr>';
+  $('#t-count').textContent = d.total ? `${tOffset + 1}–${Math.min(tOffset + PAGE, d.total)} of ${fmt(d.total)}` : '';
+  $('#t-prev').disabled = tOffset === 0; $('#t-next').disabled = tOffset + PAGE >= d.total;
+}
+async function pick(key, action) { await api('titles', {key, action}); loadTitles(); }
+
+// ---------- settings ----------
+async function loadSettings() {
+  const d = await api('settings');
+  for (const el of $('#sform').elements) {
+    if (!el.name || !(el.name in d)) continue;
+    if (el.type === 'checkbox') el.checked = !!d[el.name]; else el.value = d[el.name] ?? '';
+  }
+  const r = d._readonly;
+  $('#ro').textContent = `Data: ${r.data_dir} · file tree token ${r.auth_token_set ? 'set' : 'not set'} · UI password ${r.ui_password_set ? 'set' : 'not set'}`;
+}
+async function saveSettings(ev) {
+  ev.preventDefault();
+  const body = {};
+  for (const el of $('#sform').elements) {
+    if (!el.name) continue;
+    body[el.name] = el.type === 'checkbox' ? el.checked : el.type === 'number' ? Number(el.value) : el.value;
+  }
+  try {
+    const r = await api('settings', body);
+    toast(r.changed.length ? 'Saved: ' + r.changed.join(', ') : 'Nothing changed');
+    if (r.warnings.length) alert(r.warnings.join('\n'));
+  } catch (e) { toast('Error: ' + e.message); }
+}
+
+refresh(); setInterval(refresh, 5000);
+</script>
+</body>
+</html>

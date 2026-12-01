@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Mountarr">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ff8a3d"/>
+      <stop offset="1" stop-color="#c2410c"/>
+    </linearGradient>
+    <linearGradient id="peak" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#ffe4d1"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#bg)"/>
+  <!-- film strip perforations -->
+  <g fill="#ffffff" opacity="0.35">
+    <rect x="18" y="16" width="10" height="7" rx="2"/><rect x="38" y="16" width="10" height="7" rx="2"/>
+    <rect x="58" y="16" width="10" height="7" rx="2"/><rect x="78" y="16" width="10" height="7" rx="2"/>
+    <rect x="98" y="16" width="10" height="7" rx="2"/>
+    <rect x="18" y="105" width="10" height="7" rx="2"/><rect x="38" y="105" width="10" height="7" rx="2"/>
+    <rect x="58" y="105" width="10" height="7" rx="2"/><rect x="78" y="105" width="10" height="7" rx="2"/>
+    <rect x="98" y="105" width="10" height="7" rx="2"/>
+  </g>
+  <!-- mountain range -->
+  <path d="M14 96 L46 44 L62 68 L80 38 L114 96 Z" fill="url(#peak)"/>
+  <!-- play button carved into the main peak -->
+  <path d="M72 64 L72 88 L92 76 Z" fill="#c2410c"/>
+</svg>
