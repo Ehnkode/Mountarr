@@ -492,10 +492,11 @@ class State:
 
     def save(self):
         with self.lock:
-            d = {"version": 2, "movies": self.movies, "series": self.series,
-                 "series_info": self.series_info, "sizes": self.sizes,
-                 "failures": self.failures, "last_catalog": self.last_catalog,
-                 "categories": self.categories}
+            # shallow copies: other threads keep changing these dicts while we serialize
+            d = {"version": 2, "movies": list(self.movies), "series": list(self.series),
+                 "series_info": dict(self.series_info), "sizes": dict(self.sizes),
+                 "failures": dict(self.failures), "last_catalog": self.last_catalog,
+                 "categories": {k: dict(v) for k, v in self.categories.items()}}
             self.dirty_state = False
         os.makedirs(C.data_dir, exist_ok=True)
         tmp = C.state_file + ".tmp"
@@ -956,7 +957,8 @@ def maintenance_loop():
                 S.save()
                 last_save = time.time()
         except Exception as e:
-            log("Maintenance error:", type(e).__name__, e)
+            import traceback
+            log("Maintenance error:", type(e).__name__, e, "|", traceback.format_exc(limit=3).replace("\n", " "))
         time.sleep(5)
 
 
