@@ -211,7 +211,7 @@
         <h1 id="hero-title">Loading…</h1>
         <div class="sub" id="hero-sub"></div>
         <div class="kpis">
-          <div class="kpi"><b id="k-ready">–</b><span>files in your library</span></div>
+          <div class="kpi"><b id="k-ready">–</b><span>files ready for your media server</span></div>
           <div class="kpi"><b id="k-wait">–</b><span>waiting for size</span></div>
           <div class="kpi"><b id="k-speed">–</b><span>lookups per minute</span></div>
           <div class="kpi"><b id="k-eta">–</b><span>until complete</span></div>
@@ -246,8 +246,8 @@
       <div class="search"><svg class="i"><use href="#i-search"/></svg><input type="text" id="q" placeholder="Search titles…"></div>
       <select id="f-cat"><option value="">All categories</option></select>
       <select id="f-filter">
-        <option value="">All titles</option><option value="visible">In library</option>
-        <option value="hidden">Not in library</option><option value="picked">Picked by you</option>
+        <option value="">All titles</option><option value="visible">Shown in the folder</option>
+        <option value="hidden">Hidden by your rules</option><option value="picked">Picked by you</option>
       </select>
       <select id="f-sort"><option value="added">Newest first</option><option value="title">A–Z</option><option value="rating">Top rated</option></select>
     </div>
@@ -364,7 +364,7 @@ const ITEMS = new Map();
 function card(t, kind) {
   ITEMS.set(kind + '|' + t.key, t);
   const ready = t.visible && t.files && t.sized >= t.files;
-  const st = !t.visible ? ['off', 'Not in library'] : ready ? ['on', 'In library'] : ['wait', kind === 'series' ? `${t.sized}/${t.files} eps` : 'Waiting'];
+  const st = !t.visible ? ['off', 'Hidden'] : ready ? ['on', 'Ready'] : ['wait', kind === 'series' ? `${t.sized}/${t.files} eps ready` : 'Waiting for size'];
   const art = t.poster ? `<img loading="lazy" src="/${esc(t.poster)}" alt="">` : '';
   const sub = [t.year, kind === 'series' && t.files ? `${t.files} episodes` : ''].filter(Boolean).join(' · ');
   return `<div class="pc" data-key="${esc(t.key)}" data-kind="${kind}"><div class="art">
