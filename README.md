@@ -145,6 +145,11 @@ python -m unittest discover -s tests -v   # spins up a fake Xtream server, no ne
 python app/main.py                        # with XTREAM_* env vars and DATA_DIR=./data
 ```
 
+## Support & discussion
+
+- Bugs and feature requests: [GitHub issues](https://github.com/Ehnkode/Mountarr/issues)
+- Discussion: [Plex forum thread](https://forums.plex.tv/t/mountarr-mount-an-xtream-dispatcharr-vod-catalog-as-a-normal-plex-library-open-source/946682)
+
 ## Disclaimer
 
 Mountarr doesn't provide any content. Use it only with sources and content you are legally allowed to access. Plex, Jellyfin, Emby and Kodi are trademarks of their respective owners, and this project isn't affiliated with any of them.
