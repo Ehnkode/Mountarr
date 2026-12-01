@@ -132,6 +132,12 @@ Plex / Jellyfin ──read──▶ rclone mount ──HTTP──▶ Mountarr �
 3. **Listing:** rclone's HTTP backend reads ordinary HTML directory listings. Only files with a known size are listed.
 4. **Playback:** a client range is fetched as a series of closed upstream ranges (`CHUNK_MB`), each read to the end. When a new request for the same file arrives (a seek), the older one is cancelled. Connections above the limit wait for a free slot instead of failing.
 
+## Good to know
+
+- **Request volume:** finding out file sizes takes one small request per file. For a large catalog that's many requests spread over hours or days. Mountarr paces them (`PROBE_WORKERS`, `PROBE_DELAY_SECONDS`), but if your source limits requests, keep the defaults or slow them down.
+- **Tested with Dispatcharr.** Other Xtream Codes servers should work the same way. If yours behaves differently, please open an issue with the log.
+- **Set `UI_PASSWORD`** if the port is reachable by anyone but you.
+
 ## Development
 
 ```bash
