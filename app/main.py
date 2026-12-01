@@ -109,6 +109,7 @@ class Config:
         self.plex_library_path = _env("PLEX_LIBRARY_PATH", "").rstrip("/")  # mount root as Plex sees it
         self.plex_section_movies = _env("PLEX_SECTION_MOVIES", "")
         self.plex_section_series = _env("PLEX_SECTION_SERIES", "")
+        self.plex_auto_scan = _env_bool("PLEX_AUTO_SCAN", True)
         self.plex_scan_interval = float(_env("PLEX_SCAN_INTERVAL_MINUTES", "30")) * 60
         self.plex_scan_delay = float(_env("PLEX_SCAN_DELAY_MINUTES", "15")) * 60  # > rclone --dir-cache-time
 
@@ -143,6 +144,7 @@ class Config:
         "plex_library_path": ("plex_library_path", str, None),
         "plex_section_movies": ("plex_section_movies", str, None),
         "plex_section_series": ("plex_section_series", str, None),
+        "plex_auto_scan": ("plex_auto_scan", bool, None),
         "plex_scan_interval_minutes": ("plex_scan_interval", float, 60),
         "plex_scan_delay_minutes": ("plex_scan_delay", float, 60),
         "strm_enabled": ("strm_enabled", bool, None),
@@ -465,6 +467,7 @@ class State:
         self.plex_new = {}      # plex-relative folder -> first seen ts
         self.plex_sections = {}
         self.plex_last_scan = 0.0
+        self.plex_force = False  # set by the "Scan Plex libraries" button
         self.probed_total = 0
         self.started = time.time()
 
@@ -891,10 +894,11 @@ def plex_sections():
 
 def plex_tick():
     now = time.time()
-    if now - S.plex_last_scan < C.plex_scan_interval:
+    forced, S.plex_force = S.plex_force, False
+    if not forced and now - S.plex_last_scan < C.plex_scan_interval:
         return
     with S.lock:
-        ready = [p for p, t in S.plex_new.items() if now - t >= C.plex_scan_delay]
+        ready = [p for p, t in S.plex_new.items() if forced or now - t >= C.plex_scan_delay]
     if not ready:
         return
     S.plex_last_scan = now
@@ -951,7 +955,7 @@ def maintenance_loop():
             if S.dirty_tree and (since > 30 or not S.pending or (S.structure_changed and since > 10)):
                 S.rebuild()
                 last_rebuild = time.time()
-            if C.plex_enabled:
+            if C.plex_enabled and (C.plex_auto_scan or S.plex_force):
                 plex_tick()
             if S.dirty_state and time.time() - last_save > C.save_interval:
                 S.save()
@@ -1510,7 +1514,7 @@ def api_post(name, body):
             with S.lock:
                 for p in S.visible:
                     S.plex_new.setdefault("/".join(p.split("/")[:2]), 0)
-                S.plex_last_scan = 0
+                S.plex_force = True
         else:
             raise KeyError(a)
         return {"ok": True}

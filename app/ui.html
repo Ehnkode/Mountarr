@@ -303,6 +303,8 @@
           <div class="field inline"><label>Add {tmdb-…} to folder names</label><label class="switch"><input type="checkbox" name="add_tmdb_tag"><i></i></label></div>
         </div>
         <div class="card"><h3>Plex</h3>
+          <div class="field inline"><label>Scan new titles automatically</label><label class="switch"><input type="checkbox" name="plex_auto_scan"><i></i></label>
+            <span class="hint">Off: Mountarr only scans when you press "Scan Plex libraries". New folders are remembered meanwhile.</span></div>
           <div class="field"><label>Plex URL</label><input type="text" name="plex_url" placeholder="http://192.168.1.10:32400"></div>
           <div class="field"><label>Plex token</label><input type="password" name="plex_token" autocomplete="new-password"></div>
           <div class="field"><label>Mount path inside Plex</label><input type="text" name="plex_library_path" placeholder="/mountarr/vod">
