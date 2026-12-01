@@ -21,6 +21,11 @@ Requires the rclone plugin and the mount script from the project page (User Scri
   <Icon>https://raw.githubusercontent.com/Ehnkode/Mountarr/main/docs/logo.png</Icon>
   <Requires>The rclone plugin (Apps) and the mount script from the project page. The User Scripts plugin is recommended to run it at array start and stop.</Requires>
   <Changes>
+### 1.1.0
+- Switch to turn off automatic Plex scans
+- Clearer status labels in the poster browser
+- Fix: saving state could fail while sizes were being added
+
 ### 1.0.0
 - First release: real file tree with real sizes, web UI with posters, library rules, .strm export, Plex partial scans
 </Changes>
