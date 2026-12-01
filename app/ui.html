@@ -178,7 +178,6 @@
 
         <h4>.strm export (Jellyfin / Emby / Kodi)</h4>
         <label>Write .strm files</label><span class="switch"><input type="checkbox" name="strm_enabled" id="se"><i onclick="tg('se')"></i></span>
-        <label>Folder (in container)</label><input type="text" name="strm_dir">
         <label>Stream through Mountarr</label><input type="text" name="strm_base_url" placeholder="empty = link directly to the source">
         <div class="hint">e.g. http://192.168.1.10:8899 – then playback uses Mountarr's connection handling.</div>
 
@@ -199,7 +198,7 @@ const api = async (p, body) => {
 const toast = t => { const e = $('#toast'); e.textContent = t; e.classList.add('show'); setTimeout(() => e.classList.remove('show'), 2600); };
 const fmt = n => (n ?? 0).toLocaleString();
 const tg = id => { const c = document.getElementById(id); c.checked = !c.checked; };
-const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
 $$('nav button').forEach(b => b.onclick = () => {
   $$('nav button').forEach(x => x.classList.toggle('active', x === b));
@@ -270,9 +269,10 @@ async function loadCats() {
   const rows = d[catKind] || [];
   $('#cats').innerHTML = rows.length ? rows.map(c => `<label class="cat"><span title="${esc(c.name)}">${esc(c.name)}</span>
     <small>${fmt(c.count)}</small><span class="switch"><input type="checkbox" ${c.on ? 'checked' : ''}
-    onchange="setCat('${esc(c.id)}', this.checked)"><i></i></span></label>`).join('')
+    data-cat="${esc(c.id)}"><i></i></span></label>`).join('')
     : '<span class="sub">No categories yet – the catalog is still loading.</span>';
 }
+$('#cats').addEventListener('change', e => { if (e.target.dataset.cat !== undefined) setCat(e.target.dataset.cat, e.target.checked); });
 async function setCat(id, on) { await api('categories', {kind: catKind, id, on}); toast(on ? 'Category on' : 'Category off'); loadTitles(); }
 
 let qTimer;
@@ -288,13 +288,15 @@ async function loadTitles() {
     const files = tKind === 'series' ? ` <span class="sub">${fmt(t.files)} episodes</span>` : '';
     return `<tr><td>${esc(t.title)}${files}</td><td class="sub">${esc(t.category)}</td>
       <td><span class="pill ${st}</span></td>
-      <td class="acts row"><button class="btn ${t.picked === 'include' ? 'sel' : ''}" onclick="pick('${esc(t.key)}','include')">Include</button>
-      <button class="btn ${t.picked === 'exclude' ? 'sel' : ''}" onclick="pick('${esc(t.key)}','exclude')">Exclude</button>
-      ${t.picked ? `<button class="btn" onclick="pick('${esc(t.key)}','reset')">Reset</button>` : ''}</td></tr>`;
+      <td class="acts row" data-key="${esc(t.key)}"><button class="btn ${t.picked === 'include' ? 'sel' : ''}" data-act="include">Include</button>
+      <button class="btn ${t.picked === 'exclude' ? 'sel' : ''}" data-act="exclude">Exclude</button>
+      ${t.picked ? `<button class="btn" data-act="reset">Reset</button>` : ''}</td></tr>`;
   }).join('') || '<tr><td colspan="4" class="sub">No titles found.</td></tr>';
   $('#t-count').textContent = d.total ? `${tOffset + 1}–${Math.min(tOffset + PAGE, d.total)} of ${fmt(d.total)}` : '';
   $('#t-prev').disabled = tOffset === 0; $('#t-next').disabled = tOffset + PAGE >= d.total;
 }
+$('#titles').addEventListener('click', e => { const b = e.target.closest('button[data-act]');
+  if (b) pick(b.parentElement.dataset.key, b.dataset.act); });
 async function pick(key, action) { await api('titles', {key, action}); loadTitles(); }
 
 // ---------- settings ----------
@@ -317,7 +319,7 @@ async function saveSettings(ev) {
   try {
     const r = await api('settings', body);
     toast(r.changed.length ? 'Saved: ' + r.changed.join(', ') : 'Nothing changed');
-    if (r.warnings.length) alert(r.warnings.join('\n'));
+    if (r.warnings.length) toast(r.warnings.join(' '));
   } catch (e) { toast('Error: ' + e.message); }
 }
 

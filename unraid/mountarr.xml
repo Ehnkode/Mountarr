@@ -8,8 +8,14 @@
   <Privileged>false</Privileged>
   <Support>https://github.com/Ehnkode/Mountarr/issues</Support>
   <Project>https://github.com/Ehnkode/Mountarr</Project>
-  <Overview>Mounts the movies and series of an Xtream Codes source (for example Dispatcharr) as a real folder tree with real file sizes, so Plex, Jellyfin and Emby scan it like local files. Includes a web UI to pick categories and titles, and an optional .strm export. Needs the rclone plugin and the mount script from the README.</Overview>
-  <Category>MediaServer:Video Tools:</Category>
+  <Overview>Mountarr turns the VOD catalog of an Xtream Codes source such as Dispatcharr (movies and TV shows) into a real folder tree with real file sizes. Plex, Jellyfin and Emby scan it like files on disk, with no downloads and no full disk.[br][br]
+- Plex-friendly names with TMDB IDs[br]
+- Web UI: progress dashboard, pick everything or only chosen categories and titles[br]
+- Optional .strm export for Jellyfin, Emby and Kodi[br]
+- Respects your provider's connection limit and keeps one connection free for playback[br]
+- Automatic partial Plex scans for new titles[br][br]
+Requires the rclone plugin and the mount script from the project page (User Scripts plugin recommended). Only use sources you are legally allowed to access.</Overview>
+  <Category>MediaApp:Video MediaServer:Video Tools:</Category>
   <WebUI>http://[IP]:[PORT:8899]/ui</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/Ehnkode/Mountarr/main/unraid/mountarr.xml</TemplateURL>
   <Icon>https://raw.githubusercontent.com/Ehnkode/Mountarr/main/docs/logo.png</Icon>

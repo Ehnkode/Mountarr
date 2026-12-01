@@ -2,6 +2,8 @@
 
 <h1 align="center">Mountarr</h1>
 
+<p align="center"><b>Your IPTV VOD library as real files for Plex, Jellyfin and Emby.</b></p>
+
 <p align="center">Mount the movies and series of an Xtream Codes source, such as <a href="https://github.com/Dispatcharr/Dispatcharr">Dispatcharr</a>, as a real folder tree with real file sizes. Plex, Jellyfin and Emby scan it like files on disk, and nothing is downloaded.</p>
 
 ---

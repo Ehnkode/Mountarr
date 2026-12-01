@@ -27,6 +27,7 @@ Key ideas
   * One upstream connection per file: when a player/scanner seeks, the older
     connection to the same file is closed instead of queued.
 """
+import hmac
 import json
 import os
 import re
@@ -144,7 +145,7 @@ class Config:
         "plex_section_series": ("plex_section_series", str, None),
         "plex_scan_interval_minutes": ("plex_scan_interval", float, 60),
         "plex_scan_delay_minutes": ("plex_scan_delay", float, 60),
-        "strm_enabled": ("strm_enabled", bool, None), "strm_dir": ("strm_dir", str, None),
+        "strm_enabled": ("strm_enabled", bool, None),
         "strm_base_url": ("strm_base_url", str, None),
         "mode": ("mode", str, None),
         "disabled_categories": ("disabled_categories", dict, None),
@@ -225,10 +226,17 @@ def load_settings():
 def save_settings():
     os.makedirs(C.data_dir, exist_ok=True)
     tmp = C.settings_file + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # contains credentials
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(C.editable(hide_secrets=False), f, ensure_ascii=False, indent=2)
     os.replace(tmp, C.settings_file)
 USER_AGENT = f"{APP_NAME.lower()}/{VERSION}"
+SECURITY_HEADERS = {
+    "Cache-Control": "no-store", "X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+                               "style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'",
+}
 MIN_VALID_SIZE = 1024 * 1024  # anything below 1 MB is treated as an error page / placeholder
 
 MIME = {
@@ -771,11 +779,21 @@ def strm_url(path, f):
     return f"{C.strm_base_url}/{tok}{urllib.parse.quote(path)}"
 
 
+def _inside(root, rel):
+    full = os.path.realpath(os.path.join(root, rel))
+    return full if full.startswith(os.path.realpath(root) + os.sep) else None
+
+
 def strm_sync(files):
     root = C.strm_dir
+    if not root or os.path.realpath(root) in ("/", os.path.realpath(C.data_dir), "/app"):
+        log(f"STRM export: refusing unsafe folder {root!r}")
+        return
     want = {}
     for path, f in files.items():
-        want[path.rsplit(".", 1)[0] + ".strm"] = strm_url(path, f)
+        rel = path.rsplit(".", 1)[0] + ".strm"
+        if _inside(root, rel):
+            want[rel] = strm_url(path, f)
     written = _strm_state["written"]
     if written is None:  # first run: read what is already on disk
         written = {}
@@ -800,8 +818,10 @@ def strm_sync(files):
             written[rel] = url
             added += 1
     for rel in [r for r in written if r not in want]:
-        full = os.path.join(root, rel)
+        full = _inside(root, rel)
         try:
+            if not full or not full.endswith(".strm"):
+                raise OSError("outside export folder")
             os.remove(full)
             d = os.path.dirname(full)
             while d.startswith(root) and d != root and not os.listdir(d):
@@ -1029,7 +1049,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def send_json(self, obj, code=200, head=False):
         self.send_simple(code, "application/json", json.dumps(obj, ensure_ascii=False).encode(), head,
-                         {"Cache-Control": "no-store"})
+                         SECURITY_HEADERS)
 
     def ui_auth_ok(self):
         if not C.ui_password:
@@ -1042,8 +1062,7 @@ class Handler(BaseHTTPRequestHandler):
             _, _, pw = base64.b64decode(h[6:]).decode("utf-8", "replace").partition(":")
         except Exception:
             return False
-        import hmac
-        return hmac.compare_digest(pw, C.ui_password)
+        return hmac.compare_digest(pw.encode(), C.ui_password.encode())
 
     def ask_auth(self):
         self.send_simple(401, "text/plain", b"login required\n",
@@ -1067,10 +1086,10 @@ class Handler(BaseHTTPRequestHandler):
             if path == "ui/logo.svg":
                 return self.send_simple(200, "image/svg+xml", LOGO_SVG, head)
             return self.send_simple(200, "text/html; charset=utf-8", UI_HTML, head,
-                                    {"Cache-Control": "no-store"})
+                                    SECURITY_HEADERS)
         if C.auth_token:  # token as first path segment: http://host:8899/<token>/
             first, _, rest = path.partition("/")
-            if first != C.auth_token:
+            if not hmac.compare_digest(first.encode(), C.auth_token.encode()):
                 return self.send_simple(401, "text/plain", b"unauthorized\n", head)
             path = rest
         if path == "_status":
