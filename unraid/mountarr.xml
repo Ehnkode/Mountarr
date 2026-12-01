@@ -19,6 +19,11 @@ Requires the rclone plugin and the mount script from the project page (User Scri
   <WebUI>http://[IP]:[PORT:8899]/ui</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/Ehnkode/Mountarr/main/unraid/mountarr.xml</TemplateURL>
   <Icon>https://raw.githubusercontent.com/Ehnkode/Mountarr/main/docs/logo.png</Icon>
+  <Requires>The rclone plugin (Apps) and the mount script from the project page. The User Scripts plugin is recommended to run it at array start and stop.</Requires>
+  <Changes>
+### 1.0.0
+- First release: real file tree with real sizes, web UI with posters, library rules, .strm export, Plex partial scans
+</Changes>
   <ExtraParams>--init</ExtraParams>
   <Config Name="Web UI / file tree port" Target="8899" Default="8899" Mode="tcp" Description="Web UI at /ui. rclone mounts the file tree from this port." Type="Port" Display="always" Required="true" Mask="false">8899</Config>
   <Config Name="Xtream URL" Target="XTREAM_URL" Default="http://192.168.1.10:9191" Description="Dispatcharr or any Xtream Codes server, without trailing slash." Type="Variable" Display="always" Required="true" Mask="false"></Config>

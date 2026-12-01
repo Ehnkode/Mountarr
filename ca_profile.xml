@@ -1,0 +1,6 @@
+<?xml version="1.0"?>
+<CommunityApplications>
+  <Profile>Mountarr mounts the VOD catalog of an Xtream Codes source such as Dispatcharr (movies and TV shows) as real files for Plex, Jellyfin and Emby. For help, questions and bug reports please open an issue on GitHub.</Profile>
+  <Icon>https://raw.githubusercontent.com/Ehnkode/Mountarr/main/docs/logo.png</Icon>
+  <WebPage>https://github.com/Ehnkode/Mountarr</WebPage>
+</CommunityApplications>
