@@ -628,17 +628,17 @@ class State:
                     self.sizes[key] = size
                     self.failures.pop(key, None)
                     self.dirty_tree = self.dirty_state = True
-                if self.last_error.startswith("Upstream unreachable"):
+                if self.last_error.startswith(("Upstream unreachable", "10 size lookups")):
                     self.last_error = ""
             else:
                 last = self.failures.get(key, [0, 0])
                 self.failures[key] = [time.time(), last[1] + 1]
                 self.dirty_state = True
 
-    def mark_down(self, e, seconds=60):
+    def mark_down(self, e, seconds=60, message=None):
         with self.lock:
             self.down_until = time.time() + seconds
-            self.last_error = f"Upstream unreachable ({type(e).__name__}), retrying in {seconds}s"
+            self.last_error = message or f"Upstream unreachable ({type(e).__name__}), retrying in {seconds}s"
         log(self.last_error)
 
     def wait_if_down(self):
@@ -991,7 +991,8 @@ def probe_loop(idx):
         fails_in_row = 0 if size else fails_in_row + 1
         if fails_in_row >= 10:  # many failures in a row -> upstream is struggling, back off
             fails_in_row = 0
-            S.mark_down(RuntimeError("10 failed probes in a row"))
+            S.mark_down(None, message="10 size lookups in a row failed, pausing lookups for 60s "
+                                      "(normal right after start, when old failures are retried)")
         time.sleep(C.probe_delay)
 
 
@@ -1465,7 +1466,7 @@ def status():
             "last_catalog_refresh": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(S.last_catalog))
             if S.last_catalog else None,
             "last_error": S.last_error,
-            "mode": C.mode, "ui_password_set": bool(C.ui_password),
+            "mode": C.mode, "ui_password_set": bool(C.ui_password), "probed_total": S.probed_total,
             "strm_enabled": C.strm_enabled,
         }
 

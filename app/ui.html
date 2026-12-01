@@ -221,11 +221,11 @@ async function refresh() {
     $('#d-conn').textContent = `${s.active_streams + s.active_probes} / ${s.connection_limit}`;
     $('#d-conn2').textContent = `${s.active_streams} streaming · ${s.active_probes} size lookups`;
     const now = Date.now();
-    if (lastSized !== null && now > lastT) {
-      const r = (s.files_with_size - lastSized) / ((now - lastT) / 60000);
+    if (lastSized !== null && now > lastT && s.probed_total >= lastSized) {
+      const r = (s.probed_total - lastSized) / ((now - lastT) / 60000);  // real lookups, not cache loads
       rate = rate === null ? r : rate * 0.8 + r * 0.2;
     }
-    lastSized = s.files_with_size; lastT = now;
+    lastSized = s.probed_total; lastT = now;
     const left = s.files_total - s.files_with_size - s.files_failed;
     $('#d-speed').textContent = rate === null ? '…' : Math.max(0, Math.round(rate)) + ' / min';
     $('#d-eta').textContent = left <= 0 ? 'all sizes known' : (rate > 0.5 ? `≈ ${eta(left / rate)} remaining (${fmt(left)} files)` : `${fmt(left)} files waiting`);
