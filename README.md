@@ -62,9 +62,12 @@ Map `/mnt/mountarr` into your media server container with **rslave** propagation
 ## Unraid
 
 1. Install the **rclone** plugin (Apps → "rclone") and the **User Scripts** plugin.
-2. Add the container. In *Docker → Add Container*, paste this template URL:
-   `https://raw.githubusercontent.com/Ehnkode/Mountarr/main/unraid/mountarr.xml`
-   Fill in the Xtream URL, user, password and a web UI password.
+2. Add the container. Until Mountarr is in Community Applications, download the template once from the Unraid terminal:
+   ```bash
+   wget -O /boot/config/plugins/dockerMan/templates-user/my-mountarr.xml \
+     https://raw.githubusercontent.com/Ehnkode/Mountarr/main/unraid/mountarr.xml
+   ```
+   Then go to *Docker → Add Container*, choose **mountarr** under *Template*, and fill in the Xtream URL, user, password and a web UI password.
 3. Create two user scripts:
    - `mountarr-mount` with the contents of [`scripts/mount.sh`](scripts/mount.sh), scheduled **At Startup of Array**. Run it in the background once now.
    - `mountarr-unmount` with [`scripts/unmount.sh`](scripts/unmount.sh), scheduled **At Stopping of Array**. This matters: a mount left behind keeps the array busy.
