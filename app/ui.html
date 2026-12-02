@@ -160,7 +160,7 @@
   .stabs button.on { background: var(--panel2); color: var(--text); box-shadow: inset 2px 0 0 var(--accent); }
   .pane { display: none; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 22px 24px; }
   .pane.on { display: block; animation: fade .2s ease; }
-  .pane h3 { margin: 0; font-size: 17px; }
+  .pane h3 { margin: 0 0 18px; font-size: 17px; }
   .pane .lead { margin: 4px 0 20px; color: var(--muted); font-size: 13px; }
   .field { display: grid; grid-template-columns: 1fr; gap: 6px; margin-bottom: 16px; }
   .field:last-child { margin-bottom: 0; }
@@ -171,7 +171,10 @@
   .row2 > .field { margin-bottom: 0; }
   .row2:last-child { margin-bottom: 0; }
   .unit { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
-  .unit input { width: 90px; text-align: right; }
+  .unit input { width: 80px; text-align: right; color: var(--text); }
+  .unit em { font-style: normal; width: 40px; }
+  input[type=number] { -moz-appearance: textfield; appearance: textfield; }
+  input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
   .divider { height: 1px; background: var(--line); margin: 6px 0 16px; }
   details.sub { border: 1px solid var(--line); border-radius: 12px; margin-top: 12px; background: var(--bg2); }
   details.sub summary { cursor: pointer; padding: 13px 16px; font-weight: 600; list-style: none; display: flex; align-items: center; gap: 10px; }
@@ -329,7 +332,7 @@
 
   <!-- SETTINGS -->
   <section id="set">
-    <div class="page-head"><div><h2>Settings</h2><p id="ro"></p></div></div>
+    <div class="page-head"><div><h2>Settings</h2></div></div>
     <div class="settings">
       <div class="stabs" id="stabs">
         <button type="button" data-pane="src" class="on">Source</button>
@@ -341,7 +344,7 @@
       </div>
       <form id="sform" autocomplete="off">
         <div class="pane on" data-pane="src">
-          <h3>Source</h3><p class="lead">Where Mountarr reads your catalog from.</p>
+          <h3>Source</h3>
           <div class="field"><label>Xtream / Dispatcharr URL</label><input type="text" name="xtream_url" placeholder="http://192.168.1.10:9191"></div>
           <div class="row2">
             <div class="field"><label>Username</label><input type="text" name="user"></div>
@@ -350,22 +353,22 @@
           <div class="divider"></div>
           <div class="field inline"><label>Movies</label><label class="switch"><input type="checkbox" name="enable_movies"><i></i></label></div>
           <div class="field inline"><label>Series</label><label class="switch"><input type="checkbox" name="enable_series"><i></i></label></div>
-          <div class="field inline"><label>Reload catalog every</label><span class="unit"><input type="number" step="0.5" min="1" name="catalog_refresh_hours">hours</span></div>
+          <div class="field inline"><label>Reload catalog every</label><span class="unit"><input type="number" step="0.5" min="1" name="catalog_refresh_hours"><em>hours</em></span></div>
         </div>
 
         <div class="pane" data-pane="conn">
-          <h3>Connections</h3><p class="lead">How hard Mountarr may use your source. Playback always has priority.</p>
+          <h3>Connections</h3>
           <div class="field inline"><label>Connection limit<span class="hint">Total parallel connections. Use your provider's max streams.</span></label>
-            <span class="unit"><input type="number" min="1" max="50" name="connection_limit"></span></div>
+            <span class="unit"><input type="number" min="1" max="50" name="connection_limit"><em></em></span></div>
           <div class="field inline"><label>Parallel size lookups<span class="hint">One connection always stays free for playback.</span></label>
-            <span class="unit"><input type="number" min="1" max="20" name="probe_workers"></span></div>
-          <div class="field inline"><label>Pause between lookups</label><span class="unit"><input type="number" step="0.1" min="0" name="probe_delay_seconds">sec</span></div>
+            <span class="unit"><input type="number" min="1" max="20" name="probe_workers"><em></em></span></div>
+          <div class="field inline"><label>Pause between lookups</label><span class="unit"><input type="number" step="0.1" min="0" name="probe_delay_seconds"><em>sec</em></span></div>
           <div class="field inline"><label>Upstream piece size<span class="hint">Reads are split into completed pieces. 0 passes ranges through unchanged.</span></label>
-            <span class="unit"><input type="number" step="1" min="0" name="chunk_mb">MB</span></div>
+            <span class="unit"><input type="number" step="1" min="0" name="chunk_mb"><em>MB</em></span></div>
         </div>
 
         <div class="pane" data-pane="lib">
-          <h3>Folders &amp; naming</h3><p class="lead">How the folders look in your media server. Changing these makes it rescan.</p>
+          <h3>Folders &amp; naming</h3>
           <div class="row2">
             <div class="field"><label>Movies folder</label><input type="text" name="movies_dir"></div>
             <div class="field"><label>Series folder</label><input type="text" name="series_dir"></div>
@@ -376,12 +379,12 @@
         </div>
 
         <div class="pane" data-pane="ms">
-          <h3>Media servers</h3><p class="lead">Let Mountarr tell your media server when new titles appear.</p>
+          <h3>Media servers</h3>
           <div class="field inline"><label>Scan new titles automatically<span class="hint">Off: only when you press "Scan media server". New folders are remembered meanwhile.</span></label>
             <label class="switch"><input type="checkbox" name="plex_auto_scan"><i></i></label></div>
           <div class="row2">
-            <div class="field"><label>Scan at most every</label><span class="unit"><input type="number" min="0" name="plex_scan_interval_minutes">min</span></div>
-            <div class="field"><label>Wait before scanning</label><span class="unit"><input type="number" min="0" name="plex_scan_delay_minutes">min</span></div>
+            <div class="field"><label>Scan at most every</label><span class="unit"><input type="number" min="0" name="plex_scan_interval_minutes"><em>min</em></span></div>
+            <div class="field"><label>Wait before scanning</label><span class="unit"><input type="number" min="0" name="plex_scan_delay_minutes"><em>min</em></span></div>
           </div>
           <details class="sub" id="d-plex"><summary>Plex <span class="state" id="st-plex"></span></summary>
             <div class="row2">
@@ -406,14 +409,14 @@
         </div>
 
         <div class="pane" data-pane="strm">
-          <h3>.strm export</h3><p class="lead">For Jellyfin, Emby or Kodi without a mount: small link files instead of real files.</p>
+          <h3>.strm export</h3>
           <div class="field inline"><label>Write .strm files<span class="hint">Written to the /strm folder of the container.</span></label><label class="switch"><input type="checkbox" name="strm_enabled"><i></i></label></div>
           <div class="field"><label>Stream through Mountarr</label><input type="text" name="strm_base_url" placeholder="empty = link straight to the source">
             <span class="hint">e.g. http://192.168.1.10:8899, so playback uses Mountarr's connection handling.</span></div>
         </div>
 
         <div class="pane" data-pane="gen">
-          <h3>General</h3><p class="lead">Everything else.</p>
+          <h3>General</h3>
           <div class="field inline"><label>Check for updates<span class="hint">Asks GitHub twice a day for the latest version number. Nothing about you or your library is sent.</span></label>
             <label class="switch"><input type="checkbox" name="update_check"><i></i></label></div>
           <div class="divider"></div>
@@ -717,7 +720,7 @@ function fillSettings(d) {
 async function loadSettings() {
   const d = await api('settings'); setLoaded = d; fillSettings(d);
   const r = d._readonly;
-  $('#ro').textContent = `Mountarr ${r.version} · changes apply right away, no restart needed`;
+
   $('#ro2').innerHTML = [['Version', r.version], ['Data folder', r.data_dir], ['UI password', r.ui_password_set ? 'set' : 'not set (UI_PASSWORD)'],
     ['File tree token', r.auth_token_set ? 'set' : 'not set (AUTH_TOKEN)']].map(([k, v]) => `<span>${esc(k)}</span><span>${esc(v)}</span>`).join('');
 }
