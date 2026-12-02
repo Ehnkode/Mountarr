@@ -21,6 +21,10 @@ Requires the rclone plugin and the mount script from the project page (User Scri
   <Icon>https://raw.githubusercontent.com/Ehnkode/Mountarr/main/docs/logo.png</Icon>
   <Requires>The rclone plugin (Apps) and the mount script from the project page. The User Scripts plugin is recommended to run it at array start and stop.</Requires>
   <Changes>
+### 1.2.1
+- Much less traffic when Plex or Jellyfin reads new files: reads start with small pieces
+- Mount script: smaller read-ahead buffer (2 MB)
+
 ### 1.2.0
 - Jellyfin and Emby: automatic scans of new titles
 - Log page in the web UI (credentials hidden)

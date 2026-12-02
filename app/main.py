@@ -45,7 +45,7 @@ from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "Mountarr"
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 REPO = "Ehnkode/Mountarr"
 
 
@@ -260,6 +260,7 @@ SECURITY_HEADERS = {
     "Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; "
                                "style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'",
 }
+FIRST_PIECE = 512 * 1024  # first upstream piece of every read, doubled until CHUNK_MB
 MIN_VALID_SIZE = 1024 * 1024  # anything below 1 MB is treated as an error page / placeholder
 
 MIME = {
@@ -1362,8 +1363,13 @@ class Handler(BaseHTTPRequestHandler):
         if start >= size or start > end:
             return self.send_simple(416, extra={"Content-Range": f"bytes */{size}"})
 
+        # pieces grow from 512 KB up to CHUNK_MB: a scanner that only reads the file header
+        # (Plex/Jellyfin media analysis) then costs well under a megabyte instead of a full piece
+        piece = [min(C.chunk_size, FIRST_PIECE)]
+
         def fetch(pos):
-            last = min(pos + C.chunk_size - 1, end)
+            last = min(pos + piece[0] - 1, end)
+            piece[0] = min(piece[0] * 2, C.chunk_size)
             r = upstream_request(f["url"], "GET", {"Range": f"bytes={pos}-{last}"})
             if r.status != 206:
                 r.close()

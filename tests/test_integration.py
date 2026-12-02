@@ -153,6 +153,25 @@ class TestStreaming(AppCase):
         self.assertEqual(len(body), 1_000_000)
         self.assertLess(time.time() - t, 5)
 
+    def test_header_read_fetches_little(self):
+        """A scanner reading only the file header must not pull a full piece from upstream."""
+        self.stop_app()
+        self.start_app(CHUNK_MB="8")
+        self.wait_sizes(6)
+        mock_xtream.MockHandler.requests = []
+        s = socket.create_connection(("127.0.0.1", self.port))
+        s.sendall(f"GET /{self.F} HTTP/1.1\r\nHost: x\r\nRange: bytes=0-\r\n\r\n".encode())
+        s.recv(65536)
+        s.close()
+        time.sleep(1)
+        ranges = [rng for m, p, rng in mock_xtream.MockHandler.requests if m == "GET" and "/movie/" in p]
+        self.assertEqual(ranges[0], "bytes=0-524287")
+        fetched = sum(int(r.split("-")[1]) - int(r.split("=")[1].split("-")[0]) + 1 for r in ranges)
+        self.assertLessEqual(fetched, 3 * 524288)
+        # a long read still works and grows the pieces
+        code, _, body = get(self.url(self.F), {"Range": "bytes=0-9999999"})
+        self.assertEqual(body, mock_xtream.DATA[:10_000_000])
+
     def test_auth_token(self):
         self.stop_app()
         self.start_app(AUTH_TOKEN="s3cret")
