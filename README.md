@@ -140,10 +140,9 @@ python -m unittest discover -s tests -v   # spins up a fake Xtream server, no ne
 python app/main.py                        # with XTREAM_* env vars and DATA_DIR=./data
 ```
 
-## Support & discussion
+## Support
 
-- Bugs and feature requests: [GitHub issues](https://github.com/Ehnkode/Mountarr/issues)
-- Discussion: [Plex forum thread](https://forums.plex.tv/t/mountarr-mount-an-xtream-dispatcharr-vod-catalog-as-a-normal-plex-library-open-source/946682)
+Bugs, questions and feature requests: [GitHub issues](https://github.com/Ehnkode/Mountarr/issues)
 
 ## Disclaimer
 
