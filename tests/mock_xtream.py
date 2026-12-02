@@ -29,6 +29,7 @@ class MockHandler(BaseHTTPRequestHandler):
     id_offset = 0
     stalled_until = 0.0
     requests = []
+    posts = []  # (path, X-Emby-Token, json body) - fake Jellyfin/Emby API
 
     def log_message(self, *a):
         pass
@@ -69,6 +70,14 @@ class MockHandler(BaseHTTPRequestHandler):
                       {"id": str(101 + o), "episode_num": 2, "season": 1, "container_extension": "mkv"}],
                 "2": [{"id": str(102 + o), "episode_num": 1, "season": 2, "container_extension": "mp4"}]}})
         return self._json([])
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(n) if n else b""
+        MockHandler.posts.append((self.path, self.headers.get("X-Emby-Token"), json.loads(raw) if raw else None))
+        self.send_response(204)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def do_HEAD(self):
         self._handle(True)

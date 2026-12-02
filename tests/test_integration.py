@@ -37,7 +37,7 @@ class AppCase(unittest.TestCase):
     def setUp(self):
         H = mock_xtream.MockHandler
         H.head_supported, H.broken_ids, H.stall_on_abort, H.id_offset = False, set(), 0, 0
-        H.stalled_until, H.requests = 0.0, []
+        H.stalled_until, H.requests, H.posts = 0.0, [], []
         self.mock = mock_xtream.start()
         self.data = tempfile.mkdtemp()
         self.start_app()
@@ -48,7 +48,7 @@ class AppCase(unittest.TestCase):
                    XTREAM_USER="user", XTREAM_PASS="p@ss", PORT=str(self.port),
                    DATA_DIR=self.data, PROBE_DELAY_SECONDS="0", SERIES_INFO_DELAY_SECONDS="0",
                    CONNECTION_LIMIT="3", PROBE_WORKERS="2", CHUNK_MB="1",
-                   NAME_STRIP_REGEX=r"^(?:DE|EN)\s*-\s*")
+                   NAME_STRIP_REGEX=r"^(?:DE|EN)\s*-\s*", UPDATE_CHECK="false")
         env.update(self.env)
         env.update(extra)
         self.proc = subprocess.Popen([sys.executable, "-I", APP], env=env,
@@ -226,6 +226,30 @@ class TestWebUI(AppCase):
             get(self.url("api/poster/movie/999"))
         self.assertEqual(cm.exception.code, 404)
 
+    def test_failed_filter_and_retry(self):
+        mock_xtream.MockHandler.broken_ids = {4}
+        self.wait_sizes(6)
+        self.wait_for(lambda: self.status()["files_failed"] >= 1)
+        st = self.status()
+        self.assertEqual(st["files_waiting"], 0)
+        self.assertIsNotNone(st["next_retry_in"])
+        failed = self.api("titles?kind=movie&filter=failed")["items"]
+        self.assertEqual([t["title"] for t in failed], ["Broken"])
+        self.assertEqual(failed[0]["failed"], 1)
+        mock_xtream.MockHandler.broken_ids = set()
+        r = self.api("titles", {"key": failed[0]["key"], "action": "retry"})
+        self.assertEqual(r["retrying"], 1)
+        self.wait_for(lambda: "Broken" in self.movies_listing())
+        self.assertEqual(self.status()["files_failed"], 0)
+
+    def test_logs_hide_credentials(self):
+        self.wait_sizes(6)
+        lines = [l["t"] for l in self.api("logs")["lines"]]
+        self.assertTrue(any("listening" in l for l in lines))
+        self.assertFalse(any("p@ss" in l for l in lines))
+        last = self.api("logs")["lines"][-1]["n"]
+        self.assertEqual(self.api(f"logs?after={last}")["lines"], [])
+
     def test_bulk_categories(self):
         self.wait_sizes(6)
         self.api("categories", {"kind": "movie", "ids": ["5", "6"], "on": False})
@@ -333,3 +357,29 @@ class TestStrm(AppCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestJellyfin(AppCase):
+    env = {"JELLYFIN_API_KEY": "jfkey", "JELLYFIN_LIBRARY_PATH": "/vod",
+           "PLEX_SCAN_DELAY_MINUTES": "0", "PLEX_SCAN_INTERVAL_MINUTES": "0"}
+
+    def setUp(self):
+        self.env = dict(self.env)
+        super().setUp()
+
+    def start_app(self, **extra):
+        super().start_app(JELLYFIN_URL=f"http://127.0.0.1:{self.mock.server_port}", **extra)
+
+    def test_new_folders_reported(self):
+        self.wait_sizes(6)
+        end = time.time() + 30
+        while time.time() < end and not mock_xtream.MockHandler.posts:
+            time.sleep(0.3)
+        posts = mock_xtream.MockHandler.posts
+        self.assertTrue(posts, "no Jellyfin request")
+        path, token, body = posts[0]
+        self.assertEqual((path, token), ("/Library/Media/Updated", "jfkey"))
+        paths = [u["Path"] for p in posts for u in p[2]["Updates"]]
+        self.assertTrue(all(p.startswith("/vod/") for p in paths))
+        self.assertIn("/vod/Movies/Other Film (2019)", paths)
+        self.assertEqual(self.status()["scan_targets"], ["Jellyfin/Emby"])

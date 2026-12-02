@@ -45,7 +45,8 @@ from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "Mountarr"
-VERSION = "1.1.0"
+VERSION = "1.2.0"
+REPO = "Ehnkode/Mountarr"
 
 
 # --------------------------------------------------------------------------- #
@@ -109,11 +110,17 @@ class Config:
         self.plex_library_path = _env("PLEX_LIBRARY_PATH", "").rstrip("/")  # mount root as Plex sees it
         self.plex_section_movies = _env("PLEX_SECTION_MOVIES", "")
         self.plex_section_series = _env("PLEX_SECTION_SERIES", "")
-        self.plex_auto_scan = _env_bool("PLEX_AUTO_SCAN", True)
+        self.plex_auto_scan = _env_bool(["AUTO_SCAN", "PLEX_AUTO_SCAN"], True)  # Plex and Jellyfin/Emby
         self.plex_scan_interval = float(_env("PLEX_SCAN_INTERVAL_MINUTES", "30")) * 60
         self.plex_scan_delay = float(_env("PLEX_SCAN_DELAY_MINUTES", "15")) * 60  # > rclone --dir-cache-time
 
+        # optional Jellyfin / Emby scan trigger (same API for both)
+        self.jellyfin_url = _env(["JELLYFIN_URL", "EMBY_URL"], "").rstrip("/")
+        self.jellyfin_api_key = _env(["JELLYFIN_API_KEY", "EMBY_API_KEY"], "")
+        self.jellyfin_library_path = _env(["JELLYFIN_LIBRARY_PATH", "EMBY_LIBRARY_PATH"], "").rstrip("/")
+
         self.ui_password = _env("UI_PASSWORD", "")
+        self.update_check = _env_bool("UPDATE_CHECK", True)  # asks GitHub for the latest release twice a day
 
         # optional .strm export (Jellyfin / Emby / Kodi)
         self.strm_enabled = _env_bool("STRM_ENABLED", False)
@@ -145,6 +152,9 @@ class Config:
         "plex_section_movies": ("plex_section_movies", str, None),
         "plex_section_series": ("plex_section_series", str, None),
         "plex_auto_scan": ("plex_auto_scan", bool, None),
+        "jellyfin_url": ("jellyfin_url", str, None), "jellyfin_api_key": ("jellyfin_api_key", str, None),
+        "jellyfin_library_path": ("jellyfin_library_path", str, None),
+        "update_check": ("update_check", bool, None),
         "plex_scan_interval_minutes": ("plex_scan_interval", float, 60),
         "plex_scan_delay_minutes": ("plex_scan_delay", float, 60),
         "strm_enabled": ("strm_enabled", bool, None),
@@ -155,7 +165,7 @@ class Config:
         "excluded_titles": ("excluded_titles", list, None),
         "included_titles": ("included_titles", list, None),
     }
-    SECRET = {"password", "plex_token"}
+    SECRET = {"password", "plex_token", "jellyfin_api_key"}
 
     def apply(self, d):
         """Apply a (partial) settings dict. Returns the set of keys that changed."""
@@ -173,7 +183,8 @@ class Config:
                 v = int(v) if attr == "chunk_size" else v
             elif typ is str:
                 v = str(v).strip()
-                if attr in ("xtream_url", "plex_url", "plex_library_path", "strm_base_url"):
+                if attr in ("xtream_url", "plex_url", "plex_library_path", "strm_base_url",
+                            "jellyfin_url", "jellyfin_library_path"):
                     v = v.rstrip("/")
             elif not isinstance(v, typ):
                 continue
@@ -210,6 +221,14 @@ class Config:
     @property
     def plex_enabled(self):
         return bool(self.plex_url and self.plex_token and self.plex_library_path)
+
+    @property
+    def jellyfin_enabled(self):
+        return bool(self.jellyfin_url and self.jellyfin_api_key)
+
+    @property
+    def scan_enabled(self):
+        return self.plex_enabled or self.jellyfin_enabled
 
 
 C = Config()
@@ -250,8 +269,26 @@ MIME = {
 }
 
 
+LOG_BUFFER = deque(maxlen=1000)  # (seq, line) for the log page in the web UI
+_log_seq = [0]
+_log_lock = threading.Lock()
+_CRED_PATH = re.compile(r"/(movie|series|live)/[^/\s]+/[^/\s]+/")
+
+
+def redact(line):
+    line = _CRED_PATH.sub(r"/\1/***/***/", line)
+    for secret in (C.password, C.plex_token, C.jellyfin_api_key, C.auth_token, C.ui_password):
+        if secret and len(secret) >= 3:
+            line = line.replace(secret, "***")
+    return line
+
+
 def log(*a):
-    print(time.strftime("%Y-%m-%d %H:%M:%S"), *a, flush=True)
+    line = redact(time.strftime("%Y-%m-%d %H:%M:%S ") + " ".join(str(x) for x in a))
+    with _log_lock:
+        _log_seq[0] += 1
+        LOG_BUFFER.append((_log_seq[0], line))
+    print(line, flush=True)
 
 
 def dlog(*a):
@@ -470,6 +507,7 @@ class State:
         self.plex_force = False  # set by the "Scan Plex libraries" button
         self.probed_total = 0
         self.started = time.time()
+        self.latest_version = ""  # from GitHub releases, if update checks are on
 
     # ----- persistence -----
     def load(self):
@@ -608,7 +646,7 @@ class State:
                 tree.setdefault(top, {})
 
         with self.lock:
-            if C.plex_enabled and not initial:
+            if C.scan_enabled and not initial:
                 for p in visible - self.visible:
                     parts = p.split("/")
                     self.plex_new.setdefault("/".join(parts[:2]), now)  # movie / show folder
@@ -892,7 +930,50 @@ def plex_sections():
     return found
 
 
-def plex_tick():
+def plex_scan(paths):
+    if not S.plex_sections:
+        S.plex_sections = plex_sections()
+        if not S.plex_sections:
+            log("Plex: no matching library found (check PLEX_LIBRARY_PATH / PLEX_SECTION_*)")
+            return False
+    by_top = {}
+    for p in paths:
+        by_top.setdefault(p.split("/")[0], []).append(p)
+    for top, group in by_top.items():
+        sid = S.plex_sections.get(top)
+        if not sid:
+            continue
+        if len(group) <= 50:  # partial scans of just the new folders
+            for p in group:
+                plex_get(f"/library/sections/{sid}/refresh", path=f"{C.plex_library_path}/{p}")
+        else:
+            plex_get(f"/library/sections/{sid}/refresh")
+        log(f"Plex: scan triggered for {len(group)} new folder(s) in '{top}'")
+    return True
+
+
+def jellyfin_post(path, body=None):
+    data = json.dumps(body).encode() if body is not None else b""
+    req = urllib.request.Request(f"{C.jellyfin_url}{path}", data=data, method="POST", headers={
+        "Content-Type": "application/json", "X-Emby-Token": C.jellyfin_api_key,
+        "Authorization": f'MediaBrowser Token="{C.jellyfin_api_key}"', "User-Agent": USER_AGENT})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        r.read()
+
+
+def jellyfin_scan(paths):
+    """Jellyfin and Emby share this API: report new folders, or refresh all libraries."""
+    if C.jellyfin_library_path and len(paths) <= 500:
+        jellyfin_post("/Library/Media/Updated", {"Updates": [
+            {"Path": f"{C.jellyfin_library_path}/{p}", "UpdateType": "Created"} for p in paths]})
+        log(f"Jellyfin/Emby: reported {len(paths)} new folder(s)")
+    else:
+        jellyfin_post("/Library/Refresh")
+        log(f"Jellyfin/Emby: library refresh triggered ({len(paths)} new folder(s))")
+    return True
+
+
+def scan_tick():
     now = time.time()
     forced, S.plex_force = S.plex_force, False
     if not forced and now - S.plex_last_scan < C.plex_scan_interval:
@@ -902,30 +983,41 @@ def plex_tick():
     if not ready:
         return
     S.plex_last_scan = now
-    if not S.plex_sections:
-        S.plex_sections = plex_sections()
-        if not S.plex_sections:
-            log("Plex: no matching library found (check PLEX_LIBRARY_PATH / PLEX_SECTION_*)")
-            return
-    try:
-        by_top = {}
-        for p in ready:
-            by_top.setdefault(p.split("/")[0], []).append(p)
-        for top, paths in by_top.items():
-            sid = S.plex_sections.get(top)
-            if not sid:
-                continue
-            if len(paths) <= 50:  # partial scans of just the new folders
-                for p in paths:
-                    plex_get(f"/library/sections/{sid}/refresh", path=f"{C.plex_library_path}/{p}")
-            else:
-                plex_get(f"/library/sections/{sid}/refresh")
-            log(f"Plex: scan triggered for {len(paths)} new folder(s) in '{top}'")
+    done = True
+    for name, enabled, fn in (("Plex", C.plex_enabled, plex_scan), ("Jellyfin/Emby", C.jellyfin_enabled, jellyfin_scan)):
+        if not enabled:
+            continue
+        try:
+            done = fn(ready) and done
+        except Exception as e:
+            done = False
+            log(f"{name}: scan request failed:", type(e).__name__, e)
+    if done:
         with S.lock:
             for p in ready:
                 S.plex_new.pop(p, None)
-    except Exception as e:
-        log("Plex: scan request failed:", type(e).__name__, e)
+
+
+def update_loop():
+    """Twice a day: ask GitHub for the latest release (only the version number is used)."""
+    while True:
+        if C.update_check:
+            try:
+                req = urllib.request.Request(f"https://api.github.com/repos/{REPO}/releases/latest",
+                                             headers={"User-Agent": USER_AGENT, "Accept": "application/vnd.github+json"})
+                with urllib.request.urlopen(req, timeout=15) as r:
+                    tag = str(json.load(r).get("tag_name", ""))
+                if re.fullmatch(r"v?\d+(\.\d+)*", tag):
+                    S.latest_version = tag.lstrip("v")
+                    if version_tuple(S.latest_version) > version_tuple(VERSION):
+                        log(f"Update available: {APP_NAME} {S.latest_version} (running {VERSION})")
+            except Exception as e:
+                dlog("Update check failed:", type(e).__name__)
+        time.sleep(12 * 3600)
+
+
+def version_tuple(v):
+    return tuple(int(x) for x in re.findall(r"\d+", v)[:3])
 
 
 # --------------------------------------------------------------------------- #
@@ -955,8 +1047,8 @@ def maintenance_loop():
             if S.dirty_tree and (since > 30 or not S.pending or (S.structure_changed and since > 10)):
                 S.rebuild()
                 last_rebuild = time.time()
-            if C.plex_enabled and (C.plex_auto_scan or S.plex_force):
-                plex_tick()
+            if C.scan_enabled and (C.plex_auto_scan or S.plex_force):
+                scan_tick()
             if S.dirty_state and time.time() - last_save > C.save_interval:
                 S.save()
                 last_save = time.time()
@@ -1402,11 +1494,16 @@ def api_get(name, q):
                 out[kind] = sorted((r for r in rows if r["count"]), key=lambda r: r["name"].lower())
         out["mode"] = C.mode
         return out
+    if name == "logs":
+        after = int(q.get("after", 0) or 0)
+        with _log_lock:
+            lines = [{"n": n, "t": t} for n, t in LOG_BUFFER if n > after]
+        return {"lines": lines}
     if name == "titles":
         kind = "series" if q.get("kind") == "series" else "movie"
         needle = q.get("q", "").strip().lower()
         cat = q.get("cat", "")
-        only = q.get("filter", "")  # "", "visible", "hidden", "picked"
+        only = q.get("filter", "")  # "", "visible", "hidden", "picked", "failed"
         offset, limit = int(q.get("offset", 0)), min(200, int(q.get("limit", 60)))
         with S.lock:
             S._prepare_selection()
@@ -1424,7 +1521,7 @@ def api_get(name, q):
                 g = groups.setdefault(key, {"key": key, "title": title, "year": year, "label": disp,
                                             "category": names.get(str(it.get("cat")), ""),
                                             "visible": False, "files": 0, "sized": 0, "poster": "",
-                                            "added": 0, "rating": None})
+                                            "added": 0, "rating": None, "failed": 0})
                 if it.get("img") and not g["poster"]:
                     g["poster"] = f"api/poster/{kind}/{urllib.parse.quote(it['id'])}"
                 g["added"] = max(g["added"], it.get("added") or 0)
@@ -1432,17 +1529,24 @@ def api_get(name, q):
                 g["visible"] = g["visible"] or S.selected(kind, it)
                 if kind == "movie":
                     g["files"] += 1
-                    g["sized"] += 1 if f"m{it['id']}" in S.sizes else 0
+                    k = f"m{it['id']}"
+                    g["sized"] += 1 if k in S.sizes else 0
+                    g["failed"] += 1 if k in S.failures and k not in S.sizes else 0
                 else:
                     eps = (S.series_info.get(str(it["id"])) or {}).get("eps", [])
                     g["files"] += len(eps)
-                    g["sized"] += sum(1 for e in eps if f"e{e['id']}" in S.sizes)
+                    for e in eps:
+                        k = f"e{e['id']}"
+                        if k in S.sizes:
+                            g["sized"] += 1
+                        elif k in S.failures:
+                            g["failed"] += 1
             inc, exc = S._inc_titles, S._exc_titles
             rows = []
             for g in groups.values():
                 g["picked"] = "include" if g["key"] in inc else "exclude" if g["key"] in exc else ""
                 if only == "visible" and not g["visible"] or only == "hidden" and g["visible"] \
-                        or only == "picked" and not g["picked"]:
+                        or only == "picked" and not g["picked"] or only == "failed" and not g["failed"]:
                     continue
                 rows.append(g)
         if q.get("sort") == "added":
@@ -1489,6 +1593,8 @@ def api_post(name, body):
         return {"ok": True}
     if name == "titles":
         key, action = str(body.get("key")), body.get("action")
+        if action == "retry":
+            return {"ok": True, "retrying": retry_title(key)}
         inc, exc = set(C.included_titles), set(C.excluded_titles)
         inc.discard(key)
         exc.discard(key)
@@ -1508,9 +1614,9 @@ def api_post(name, body):
             with S.lock:
                 S.failures = {}
             _mark_changed()
-        elif a == "plex_scan":
-            if not C.plex_enabled:
-                return {"ok": False, "error": "Plex integration is not configured"}
+        elif a in ("plex_scan", "scan"):
+            if not C.scan_enabled:
+                return {"ok": False, "error": "No media server connected (set up Plex or Jellyfin/Emby in Settings)"}
             with S.lock:
                 for p in S.visible:
                     S.plex_new.setdefault("/".join(p.split("/")[:2]), 0)
@@ -1519,6 +1625,28 @@ def api_post(name, body):
             raise KeyError(a)
         return {"ok": True}
     raise KeyError(name)
+
+
+def retry_title(key):
+    """Forget the failures of one title and look it up next."""
+    kind = "series" if key.startswith("s:") else "movie"
+    with S.lock:
+        keys = set()
+        for it in (S.series if kind == "series" else S.movies):
+            if S.title_key(kind, it) != key:
+                continue
+            if kind == "movie":
+                keys.add(f"m{it['id']}")
+            else:
+                keys |= {f"e{e['id']}" for e in (S.series_info.get(str(it["id"])) or {}).get("eps", [])}
+        keys = {k for k in keys if k in S.failures}
+        for k in keys:
+            S.failures.pop(k, None)
+        for f in S.files.values():
+            if f["key"] in keys and f["key"] not in S.in_flight:
+                S.pending.appendleft(f)
+        S.dirty_state = True
+    return len(keys)
 
 
 def abort_passthrough(rec):
@@ -1533,17 +1661,38 @@ def abort_passthrough(rec):
 
 def status():
     with S.lock:
-        known = sum(1 for f in S.files.values() if f["key"] in S.sizes)
+        known = failed = total_bytes = new_week = 0
+        next_retry = None
+        week_ago = time.time() - 7 * 86400
+        for path, f in S.files.items():
+            k = f["key"]
+            if k in S.sizes:
+                known += 1
+                if path in S.visible:
+                    total_bytes += S.sizes[k]
+                    new_week += 1 if (f.get("mtime") or 0) > week_ago else 0
+            elif k in S.failures:
+                failed += 1
+                t, n = S.failures[k]
+                due = t + min(6 * 3600 * n, 7 * 86400)
+                next_retry = due if next_retry is None else min(next_retry, due)
+        latest = S.latest_version if C.update_check else ""
         return {
             "app": APP_NAME, "version": VERSION,
             "movies": len(S.movies), "series": len(S.series),
             "series_info_loaded": len(S.series_info),
             "files_total": len(S.files), "files_with_size": known,
-            "files_failed": len(S.failures), "files_visible": len(S.visible),
+            "files_failed": failed, "files_visible": len(S.visible),
+            "files_waiting": max(0, len(S.files) - known - failed),
+            "bytes_visible": total_bytes, "files_new_week": new_week,
+            "next_retry_in": max(0, int(next_retry - time.time())) if next_retry else None,
             "active_streams": S.slots.streams, "active_probes": S.slots.probes,
             "connection_limit": C.connection_limit, "probe_workers": C.probe_workers,
             "probes_per_minute": round(S.probed_total / max(1.0, (time.time() - S.started) / 60), 1),
-            "plex_pending_folders": len(S.plex_new) if C.plex_enabled else None,
+            "plex_pending_folders": len(S.plex_new) if C.scan_enabled else None,
+            "scan_targets": [n for n, on in (("Plex", C.plex_enabled), ("Jellyfin/Emby", C.jellyfin_enabled)) if on],
+            "latest_version": latest or None,
+            "update_available": bool(latest) and version_tuple(latest) > version_tuple(VERSION),
             "last_catalog_refresh": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(S.last_catalog))
             if S.last_catalog else None,
             "last_error": S.last_error,
@@ -1575,12 +1724,14 @@ def main():
 
     threading.Thread(target=maintenance_loop, daemon=True).start()
     threading.Thread(target=series_loop, daemon=True).start()
+    threading.Thread(target=update_loop, daemon=True).start()
     ensure_workers()
     srv = ThreadingHTTPServer((C.bind, C.port), Handler)
     srv.daemon_threads = True
     log(f"{APP_NAME} {VERSION} listening on {C.bind}:{C.port} -> {C.xtream_url} "
         f"(connections: {C.connection_limit}, probe workers: {C.probe_workers}"
-        f"{', Plex integration on' if C.plex_enabled else ''})")
+        f"{', Plex integration on' if C.plex_enabled else ''}"
+        f"{', Jellyfin/Emby integration on' if C.jellyfin_enabled else ''})")
     srv.serve_forever()
 
 

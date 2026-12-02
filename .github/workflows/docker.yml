@@ -2,7 +2,7 @@ name: Docker image
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]  # dev builds only the :dev test image, never :latest
     tags: ["v*"]
     paths-ignore: ["**.md", "docs/**", "unraid/**", "ca_profile.xml", "scripts/**"]
   pull_request:
@@ -40,6 +40,7 @@ jobs:
           images: ghcr.io/${{ github.repository_owner }}/mountarr
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=dev,enable=${{ github.ref == 'refs/heads/dev' }}
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=sha,format=short

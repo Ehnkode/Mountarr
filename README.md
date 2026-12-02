@@ -25,9 +25,10 @@ Mountarr is a small HTTP server that sits between your source and rclone. It tur
 - **Real file tree:** `Movies/Title (Year) {tmdb-123}/Title (Year).mkv` and `TV Shows/Show (Year)/Season 01/Show (Year) - s01e02.mkv`. Duplicates are kept apart and provider prefixes such as `DE - ` can be stripped.
 - **Real sizes:** each file is probed once (HEAD, falling back to a 1-byte range request) and cached. Titles only appear once their size is known, so the media server never sees a broken file. Sizes survive restarts and the nightly ID changes some sources do.
 - **Kind to your source:** a single connection limit covers playback and probing. Size lookups only use idle connections and always leave one free for playback. Reads are split into small, fully completed upstream ranges, so a seek or an aborted read never leaves a hung session behind. Failing titles back off for hours instead of being retried in a loop.
-- **Web UI:** a dashboard with progress, ETA and recently added titles, a poster browser for movies and series with include / exclude on hover, *Everything* or *Only what I pick* mode, and category switches.
+- **Web UI:** a dashboard with progress, ETA and recently added titles, a poster browser for movies and series with include / exclude on hover, a filter for titles the source can't deliver with a retry button, *Everything* or *Only what I pick* mode, and category switches.
 - **.strm export** for Jellyfin, Emby and Kodi, from the same selection.
-- **Plex partial scans:** optional. New folders are sent to Plex as targeted scans, so you don't need a full library scan.
+- **Automatic scans:** optional. New folders are sent to Plex as targeted partial scans, and reported to Jellyfin or Emby, so you don't need full library scans.
+- **Logs and update notice in the UI:** the latest log lines right in the browser (credentials hidden) and a notice when a new version is out.
 - **Small:** one Python file and the standard library, with no dependencies. The image is about 50 MB.
 
 ## Quick start (Docker)
@@ -81,7 +82,9 @@ Tip: set `MEDIA_CONTAINER=plex` at the top of the mount script. If Plex started 
 
 ## Jellyfin / Emby / Kodi
 
-You can use the mount exactly as with Plex, or turn on the **.strm export** (`STRM_ENABLED=true`, folder mapped to `/strm`). It writes one small `.strm` file per selected movie or episode and removes stale ones.
+You can use the mount exactly as with Plex. For automatic scans of new titles set `JELLYFIN_URL` and `JELLYFIN_API_KEY` (Dashboard → API Keys), plus `JELLYFIN_LIBRARY_PATH` (the mount path as Jellyfin/Emby sees it) so only the new folders are reported. Emby uses the same settings.
+
+Or turn on the **.strm export** (`STRM_ENABLED=true`, folder mapped to `/strm`). It writes one small `.strm` file per selected movie or episode and removes stale ones.
 
 - By default each file points straight at the source URL, so Mountarr isn't involved in playback.
 - Set `STRM_BASE_URL=http://<host>:8899` to send playback through Mountarr instead, so its connection limit and chunking apply.
@@ -110,9 +113,11 @@ Everything except the paths and passwords can also be changed in the web UI. Sav
 | `CATALOG_REFRESH_HOURS` | `6` | How often the catalog is reloaded |
 | `PLEX_URL`, `PLEX_TOKEN`, `PLEX_LIBRARY_PATH` | | Enable automatic partial scans |
 | `PLEX_SECTION_MOVIES`, `PLEX_SECTION_SERIES` | auto | Library IDs, if auto-detection picks the wrong ones |
-| `PLEX_AUTO_SCAN` | `true` | `false` = only scan when you press the button in the UI |
+| `JELLYFIN_URL`, `JELLYFIN_API_KEY`, `JELLYFIN_LIBRARY_PATH` | | Automatic scans for Jellyfin or Emby (`EMBY_*` names work too) |
+| `AUTO_SCAN` | `true` | `false` = only scan when you press the button in the UI (Plex and Jellyfin/Emby; `PLEX_AUTO_SCAN` still works) |
 | `PLEX_SCAN_INTERVAL_MINUTES` / `PLEX_SCAN_DELAY_MINUTES` | `30` / `15` | Scan pacing |
 | `STRM_ENABLED`, `STRM_DIR`, `STRM_BASE_URL` | `false`, `/strm`, | .strm export |
+| `UPDATE_CHECK` | `true` | Ask GitHub twice a day for the latest version number and show a notice in the UI |
 
 ## How it works
 
