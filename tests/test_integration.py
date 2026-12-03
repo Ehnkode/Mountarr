@@ -190,6 +190,22 @@ class TestResilience(AppCase):
         st = self.status()
         self.assertEqual(st["files_failed"], 0)
 
+    def test_failures_survive_restart(self):
+        mock_xtream.MockHandler.broken_ids = {4}
+        self.wait_sizes(6)
+        end = time.time() + 30
+        while time.time() < end and self.status()["files_failed"] < 1:
+            time.sleep(0.3)
+        self.stop_app()
+        mock_xtream.MockHandler.requests = []
+        self.start_app()
+        self.wait_sizes(6)
+        time.sleep(2)
+        st = self.status()
+        self.assertEqual((st["files_failed"], st["files_waiting"]), (1, 0))
+        # the dead link is not asked for again right after the restart
+        self.assertFalse([p for m, p, r in mock_xtream.MockHandler.requests if p.endswith("/4.mp4")])
+
     def test_sizes_survive_id_change(self):
         self.wait_sizes(6)
         self.stop_app()  # saves state

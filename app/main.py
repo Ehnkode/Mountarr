@@ -45,7 +45,7 @@ from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "Mountarr"
-VERSION = "1.2.1"
+VERSION = "1.2.2"
 REPO = "Ehnkode/Mountarr"
 
 
@@ -520,6 +520,9 @@ class State:
             self.series_info = d.get("series_info", {})
             self.sizes = d.get("sizes", {})
             self.last_catalog = d.get("last_catalog", 0.0)
+            # keep the back-off of titles that failed before, so a restart doesn't hammer dead links
+            self.failures = {k: v for k, v in d.get("failures", {}).items()
+                             if isinstance(v, list) and len(v) == 2}
             self.categories = d.get("categories", self.categories)
             log(f"State loaded: {len(self.movies)} movies, {len(self.series)} series, "
                 f"{sum(1 for k in self.sizes if not k.startswith('p:'))} known sizes")
@@ -527,7 +530,7 @@ class State:
             log("No saved state, starting fresh")
         except Exception as e:
             log("Could not load state:", e)
-        # retry everything that failed before and series without episodes
+        # series without episodes are fetched again
         empty = [k for k, v in self.series_info.items() if not v.get("eps")]
         for k in empty:
             del self.series_info[k]
@@ -1120,8 +1123,7 @@ def probe_loop(idx):
         fails_in_row = 0 if size else fails_in_row + 1
         if fails_in_row >= 10:  # many failures in a row -> upstream is struggling, back off
             fails_in_row = 0
-            S.mark_down(None, message="10 size lookups in a row failed, pausing lookups for 60s "
-                                      "(normal right after start, when old failures are retried)")
+            S.mark_down(None, message="10 size lookups in a row failed, pausing lookups for 60s")
         time.sleep(C.probe_delay)
 
 
@@ -1701,7 +1703,8 @@ def status():
             "update_available": bool(latest) and version_tuple(latest) > version_tuple(VERSION),
             "last_catalog_refresh": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(S.last_catalog))
             if S.last_catalog else None,
-            "last_error": S.last_error,
+            "last_error": "" if S.last_error.startswith(("Upstream unreachable", "10 size lookups"))
+            and time.time() > S.down_until + 5 else S.last_error,
             "mode": C.mode, "ui_password_set": bool(C.ui_password), "probed_total": S.probed_total,
             "strm_enabled": C.strm_enabled,
         }
