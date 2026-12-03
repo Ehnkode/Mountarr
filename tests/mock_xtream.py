@@ -3,6 +3,7 @@
 Behaviour switches (class attributes on MockHandler):
   head_supported   - answer HEAD with Content-Length (else 405, forcing the Range fallback)
   broken_ids       - stream ids that always return 503
+  busy_ids         - stream ids that return 429 (source at its connection limit)
   stall_on_abort   - after a client aborts a transfer, block all requests for N seconds
                      (mimics Dispatcharr keeping a session hanging)
   id_offset        - added to every stream id (simulates upstream re-creating its VOD entries)
@@ -25,6 +26,7 @@ class MockHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     head_supported = False
     broken_ids = set()
+    busy_ids = set()
     stall_on_abort = 0
     id_offset = 0
     stalled_until = 0.0
@@ -107,8 +109,9 @@ class MockHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        if int(m.group(2)) - MockHandler.id_offset in MockHandler.broken_ids:
-            self.send_response(503)
+        sid = int(m.group(2)) - MockHandler.id_offset
+        if sid in MockHandler.broken_ids or sid in MockHandler.busy_ids:
+            self.send_response(429 if sid in MockHandler.busy_ids else 503)
             self.send_header("Content-Length", "0")
             self.end_headers()
             return

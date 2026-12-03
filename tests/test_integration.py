@@ -37,6 +37,7 @@ class AppCase(unittest.TestCase):
     def setUp(self):
         H = mock_xtream.MockHandler
         H.head_supported, H.broken_ids, H.stall_on_abort, H.id_offset = False, set(), 0, 0
+        H.busy_ids = set()
         H.stalled_until, H.requests, H.posts = 0.0, [], []
         self.mock = mock_xtream.start()
         self.data = tempfile.mkdtemp()
@@ -189,6 +190,17 @@ class TestResilience(AppCase):
         time.sleep(3)
         st = self.status()
         self.assertEqual(st["files_failed"], 0)
+
+    def test_busy_source_is_not_a_failed_title(self):
+        mock_xtream.MockHandler.busy_ids = {4}
+        logs = lambda: " ".join(l["t"] for l in json.loads(get(self.url("api/logs"))[2])["lines"])
+        end = time.time() + 30
+        while time.time() < end and "Source busy (HTTP 429)" not in logs():
+            time.sleep(0.3)
+        self.assertIn("Source busy (HTTP 429)", logs())
+        st = self.status()
+        self.assertEqual(st["files_failed"], 0)
+        self.assertGreaterEqual(st["files_waiting"], 1)  # still queued, tried again later
 
     def test_failures_survive_restart(self):
         mock_xtream.MockHandler.broken_ids = {4}

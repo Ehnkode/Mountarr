@@ -47,7 +47,7 @@ from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "Mountarr"
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 REPO = "Ehnkode/Mountarr"
 
 
@@ -385,6 +385,18 @@ class UpstreamDown(Exception):
     """Upstream refuses connections / cannot be resolved."""
 
 
+class UpstreamBusy(UpstreamDown):
+    """Upstream answers "too many requests": it is at its connection limit, not the title's fault."""
+
+    def __init__(self, code):
+        super().__init__(f"HTTP {code}")
+        self.code = code
+
+
+BUSY_CODES = (429,)  # 503 etc. can also mean a dead link, so those still count against the title
+BUSY_MSG = "Source busy"
+
+
 def unreachable(e):
     r = getattr(e, "reason", e)
     return isinstance(r, (ConnectionRefusedError, socket.gaierror)) or isinstance(e, ConnectionRefusedError)
@@ -433,6 +445,8 @@ def probe_size(url):
         # HTTP errors / timeouts usually affect only this title -> count as failure,
         # never block the whole queue on one broken file.
         dlog("Range GET failed:", type(e).__name__)
+        if isinstance(e, urllib.error.HTTPError) and e.code in BUSY_CODES:
+            raise UpstreamBusy(e.code)
         if unreachable(e):
             raise UpstreamDown(str(e))
     return None
@@ -697,7 +711,7 @@ class State:
                     self.sizes[key] = size
                     self.failures.pop(key, None)
                     self.dirty_tree = self.dirty_state = True
-                if self.last_error.startswith(("Upstream unreachable", "10 size lookups")):
+                if self.last_error.startswith(("Upstream unreachable", "10 size lookups", BUSY_MSG)):
                     self.last_error = ""
             else:
                 last = self.failures.get(key, [0, 0])
@@ -1260,10 +1274,17 @@ def probe_loop(idx):
         try:
             size = probe_size(f["url"])
         except UpstreamDown as e:
+            busy = isinstance(e, UpstreamBusy)
             with S.lock:
                 S.in_flight.discard(f["key"])
-                S.pending.appendleft(f)
-            S.mark_down(e)
+                if busy:  # source at its limit: try this title again later, don't blame it
+                    S.pending.append(f)
+                else:
+                    S.pending.appendleft(f)
+            if busy:
+                S.mark_down(e, message=f"{BUSY_MSG} (HTTP {e.code}), pausing size lookups for 60s")
+            else:
+                S.mark_down(e)
             continue
         finally:
             S.slots.release_probe()
@@ -1529,6 +1550,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             r, last = fetch(start)
         except urllib.error.HTTPError as e:
+            if e.code in BUSY_CODES and time.time() > S.down_until:  # free connections for playback
+                S.mark_down(e, message=f"{BUSY_MSG} during playback (HTTP {e.code}), pausing size lookups for 60s")
             return self.send_simple(e.code)
         except Exception as e:
             log("Upstream error:", type(e).__name__, e)
@@ -1851,7 +1874,7 @@ def status():
             "update_available": bool(latest) and version_tuple(latest) > version_tuple(VERSION),
             "last_catalog_refresh": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(S.last_catalog))
             if S.last_catalog else None,
-            "last_error": "" if S.last_error.startswith(("Upstream unreachable", "10 size lookups"))
+            "last_error": "" if S.last_error.startswith(("Upstream unreachable", "10 size lookups", BUSY_MSG))
             and time.time() > S.down_until + 5 else S.last_error,
             "mode": C.mode, "ui_password_set": bool(C.ui_password), "probed_total": S.probed_total,
             "strm_enabled": C.strm_enabled,
