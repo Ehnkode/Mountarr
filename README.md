@@ -77,8 +77,6 @@ If Mountarr finds a working mount from the host it leaves it alone.
 2. In your Plex (or Jellyfin/Emby) container, add a path: container `/mountarr`, host `/mnt/addons/mountarr`, access mode **Read Only – Slave**.
 3. Create libraries for `/mountarr/vod/Movies` and `/mountarr/vod/TV Shows`, or add these folders to existing libraries.
 
-Upgrading from the mount scripts: delete both user scripts and add `--cap-add SYS_ADMIN --device /dev/fuse` to *Extra Parameters* (Unraid keeps your old settings on updates).
-
 ## Plex
 
 - Turn off *Scan my library automatically* and *Run a partial scan when changes are detected* for the Mountarr libraries, because FUSE mounts send no change events. Use Mountarr's partial scans instead: set `PLEX_URL`, `PLEX_TOKEN` and `PLEX_LIBRARY_PATH` (the mount path as Plex sees it, e.g. `/mountarr/vod`). Library IDs are detected automatically.

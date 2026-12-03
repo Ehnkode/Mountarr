@@ -516,13 +516,12 @@ $('#show-failed').addEventListener('click', () => { $('#f-filter').value = 'fail
 
 // ---------- dashboard ----------
 let lastP = null, lastT = null, rate = null, railsTop = false;
-const MOUNT_TIP = 'Mountarr can now mount the file tree itself, no rclone plugin or user scripts needed. See "Unraid" in the README on GitHub.';
-const dismissed = new Set(JSON.parse(sessionStorage.getItem('mountarr-dismissed') || '[]')
-  .concat(JSON.parse(localStorage.getItem('mountarr-dismissed') || '[]')));
+const MOUNT_TIP = 'Mountarr can now mount the file tree itself, without rclone plugin or user scripts: delete the mount scripts, '
+  + 'add --cap-add SYS_ADMIN --device /dev/fuse under Extra Parameters and a path /mountarr → /mnt/addons/mountarr (Read/Write – Shared).';
+const dismissed = new Set(JSON.parse(sessionStorage.getItem('mountarr-dismissed') || '[]'));
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-dismiss]'); if (!b) return;
   dismissed.add(b.dataset.dismiss); sessionStorage.setItem('mountarr-dismissed', JSON.stringify([...dismissed]));
-  if (b.dataset.dismiss === MOUNT_TIP) localStorage.setItem('mountarr-dismissed', JSON.stringify([MOUNT_TIP]));
   b.closest('.alert').remove();
 });
 const size = b => { const u = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']; let i = 0; b = b || 0; while (b >= 1000 && i < 5) { b /= 1000; i++; } return (i > 2 ? b.toFixed(1) : Math.round(b)) + ' ' + u[i]; };
