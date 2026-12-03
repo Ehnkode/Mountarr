@@ -516,10 +516,13 @@ $('#show-failed').addEventListener('click', () => { $('#f-filter').value = 'fail
 
 // ---------- dashboard ----------
 let lastP = null, lastT = null, rate = null, railsTop = false;
-const dismissed = new Set(JSON.parse(sessionStorage.getItem('mountarr-dismissed') || '[]'));
+const MOUNT_TIP = 'Mountarr can now mount the file tree itself, no rclone plugin or user scripts needed. See "Unraid" in the README on GitHub.';
+const dismissed = new Set(JSON.parse(sessionStorage.getItem('mountarr-dismissed') || '[]')
+  .concat(JSON.parse(localStorage.getItem('mountarr-dismissed') || '[]')));
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-dismiss]'); if (!b) return;
   dismissed.add(b.dataset.dismiss); sessionStorage.setItem('mountarr-dismissed', JSON.stringify([...dismissed]));
+  if (b.dataset.dismiss === MOUNT_TIP) localStorage.setItem('mountarr-dismissed', JSON.stringify([MOUNT_TIP]));
   b.closest('.alert').remove();
 });
 const size = b => { const u = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']; let i = 0; b = b || 0; while (b >= 1000 && i < 5) { b /= 1000; i++; } return (i > 2 ? b.toFixed(1) : Math.round(b)) + ' ' + u[i]; };
@@ -578,6 +581,7 @@ async function refresh() {
     + (s.plex_pending_folders !== null ? ` · ${fmt(s.plex_pending_folders)} folders waiting for a ${s.scan_targets.join(' + ')} scan` : ' · no media server connected');
   const msgs = [];
   if (s.last_error) msgs.push([paused ? 'info' : 'bad', s.last_error]);
+  if (s.mount && s.mount.mode === 'script') msgs.push(['info', MOUNT_TIP]);
   if (s.mount && s.mount.ok === false) msgs.push(['bad', `Mount not working: ${s.mount.error || 'starting'}`]);
   if (!s.ui_password_set) msgs.push(['', 'No UI_PASSWORD set – anyone on your network can open this page and change settings.']);
   if (s.update_available) msgs.push(['info', `Mountarr ${s.latest_version} is available (you run ${s.version}). Update the container to get it.`]);
