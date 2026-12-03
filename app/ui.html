@@ -36,8 +36,8 @@
   .side-foot .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--ok); margin-right: 6px; box-shadow: 0 0 0 3px var(--ok-soft); }
   .side-foot .dot.warn { background: var(--warn); box-shadow: 0 0 0 3px var(--warn-soft); }
   .side-foot .dot.bad { background: var(--bad); box-shadow: 0 0 0 3px var(--bad-soft); }
-  main { margin-left: var(--side); padding: 28px 36px 60px; max-width: 1500px; }
-  section { display: none; animation: fade .25s ease; } section.active { display: block; }
+  main { margin-left: var(--side); padding: 28px 36px 60px; }
+  section { max-width: 1760px; margin: 0 auto; display: none; animation: fade .25s ease; } section.active { display: block; }
   @keyframes fade { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
   .page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 22px; flex-wrap: wrap; }
   .page-head h2 { margin: 0; font-size: 24px; font-weight: 700; letter-spacing: -.2px; }
@@ -578,6 +578,7 @@ async function refresh() {
     + (s.plex_pending_folders !== null ? ` · ${fmt(s.plex_pending_folders)} folders waiting for a ${s.scan_targets.join(' + ')} scan` : ' · no media server connected');
   const msgs = [];
   if (s.last_error) msgs.push([paused ? 'info' : 'bad', s.last_error]);
+  if (s.mount && s.mount.ok === false) msgs.push(['bad', `Mount not working: ${s.mount.error || 'starting'}`]);
   if (!s.ui_password_set) msgs.push(['', 'No UI_PASSWORD set – anyone on your network can open this page and change settings.']);
   if (s.update_available) msgs.push(['info', `Mountarr ${s.latest_version} is available (you run ${s.version}). Update the container to get it.`]);
   $('#alerts').innerHTML = msgs.filter(m => !dismissed.has(m[1])).map(m => `<div class="alert ${m[0]}"><svg class="i"><use href="#i-alert"/></svg>`
@@ -681,7 +682,7 @@ function drawLogs() {
   const box = $('#logbox'), atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 30;
   const f = $('#log-q').value.toLowerCase();
   box.innerHTML = logLines.filter(l => !f || l.toLowerCase().includes(f)).map(l => {
-    const cls = /fail|error|could not|unreachable/i.test(l) ? 'e' : /warn|pausing|update available/i.test(l) ? 'w' : '';
+    const cls = /^.{19,21}Progress:/.test(l) ? '' : /fail|error|could not|unreachable/i.test(l) ? 'e' : /warn|pausing|update available/i.test(l) ? 'w' : '';
     return `<div class="${cls}"><span class="ts">${esc(l.slice(0, 19))}</span>${esc(l.slice(19))}</div>`;
   }).join('') || '<div class="ts">No messages yet.</div>';
   if (atEnd) box.scrollTop = box.scrollHeight;
@@ -722,7 +723,9 @@ async function loadSettings() {
   const r = d._readonly;
 
   $('#ro2').innerHTML = [['Version', r.version], ['Data folder', r.data_dir], ['UI password', r.ui_password_set ? 'set' : 'not set (UI_PASSWORD)'],
-    ['File tree token', r.auth_token_set ? 'set' : 'not set (AUTH_TOKEN)']].map(([k, v]) => `<span>${esc(k)}</span><span>${esc(v)}</span>`).join('');
+    ['File tree token', r.auth_token_set ? 'set' : 'not set (AUTH_TOKEN)'],
+    ['Mount', !r.mount || r.mount.mode === 'script' ? 'mount script on the host'
+      : `${r.mount.mode}, ${r.mount.path}` + (r.mount.ok ? ' ✓' : ' – not working')]].map(([k, v]) => `<span>${esc(k)}</span><span>${esc(v)}</span>`).join('');
 }
 $('#sform').addEventListener('input', () => { $('#savebar').classList.add('show'); $('#savemsg').textContent = 'Unsaved changes'; });
 $('#discard').addEventListener('click', () => setLoaded && fillSettings(setLoaded));

@@ -48,7 +48,7 @@ class AppCase(unittest.TestCase):
                    XTREAM_USER="user", XTREAM_PASS="p@ss", PORT=str(self.port),
                    DATA_DIR=self.data, PROBE_DELAY_SECONDS="0", SERIES_INFO_DELAY_SECONDS="0",
                    CONNECTION_LIMIT="3", PROBE_WORKERS="2", CHUNK_MB="1",
-                   NAME_STRIP_REGEX=r"^(?:DE|EN)\s*-\s*", UPDATE_CHECK="false")
+                   NAME_STRIP_REGEX=r"^(?:DE|EN)\s*-\s*", UPDATE_CHECK="false", BUILTIN_MOUNT="false")
         env.update(self.env)
         env.update(extra)
         self.proc = subprocess.Popen([sys.executable, "-I", APP], env=env,
@@ -390,8 +390,6 @@ class TestStrm(AppCase):
         self.assertTrue(any(k.startswith("Movies/The Movie") for k in self.strm_files()))
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class TestJellyfin(AppCase):
@@ -418,3 +416,74 @@ class TestJellyfin(AppCase):
         self.assertTrue(all(p.startswith("/vod/") for p in paths))
         self.assertIn("/vod/Movies/Other Film (2019)", paths)
         self.assertEqual(self.status()["scan_targets"], ["Jellyfin/Emby"])
+
+
+def _mounted(path):
+    with open("/proc/self/mountinfo") as f:
+        return any(line.split()[4] == path for line in f)
+
+
+@unittest.skipUnless(os.path.exists("/dev/fuse") and shutil.which("rclone") and os.geteuid() == 0,
+                     "needs root, /dev/fuse and rclone")
+class TestBuiltinMount(AppCase):
+    def setUp(self):
+        self.mnt = tempfile.mkdtemp()
+        self.vod = os.path.join(self.mnt, "vod")
+        self.env = {"BUILTIN_MOUNT": "true", "MOUNT_DIR": self.mnt}
+        super().setUp()
+
+    def tearDown(self):
+        super().tearDown()
+        subprocess.run(["fusermount3", "-uz", self.vod], stderr=subprocess.DEVNULL)
+        shutil.rmtree(self.mnt, ignore_errors=True)
+
+    def wait(self, cond, timeout=30):
+        end = time.time() + timeout
+        while time.time() < end:
+            try:
+                if cond():
+                    return True
+            except OSError:
+                pass
+            time.sleep(0.3)
+        self.fail("timed out")
+
+    def test_mounts_serves_files_and_unmounts(self):
+        self.wait(lambda: _mounted(self.vod))
+        self.wait_sizes(2)
+        self.stop_app()  # rclone caches listings for 10 min: start fresh now that sizes are known
+        self.assertFalse(_mounted(self.vod))
+        self.start_app()
+        self.wait(lambda: _mounted(self.vod))
+        f = os.path.join(self.vod, "Movies", "Other Film (2019)", "Other Film (2019).mp4")
+        self.wait(lambda: os.path.getsize(f) == mock_xtream.SIZE, 60)
+        with open(f, "rb") as fh:
+            fh.seek(1000)
+            self.assertEqual(fh.read(5000), mock_xtream.DATA[1000:6000])
+        self.wait(lambda: json.loads(get(self.url("api/status"))[2])["mount"]["ok"])
+        self.assertEqual(json.loads(get(self.url("api/status"))[2])["mount"]["mode"], "built-in")
+
+    def test_remounts_when_rclone_dies(self):
+        self.wait(lambda: _mounted(self.vod))
+        subprocess.run(["pkill", "-f", "rclone mount :http: " + self.vod])
+        time.sleep(1)
+        self.wait(lambda: _mounted(self.vod) and os.listdir(self.vod), 60)
+
+    def test_leaves_an_outside_mount_alone(self):
+        self.stop_app()
+        os.makedirs(self.vod, exist_ok=True)
+        ext = subprocess.Popen(["rclone", "mount", ":memory:", self.vod], stderr=subprocess.DEVNULL)
+        try:
+            self.wait(lambda: _mounted(self.vod))
+            self.start_app()
+            self.wait(lambda: json.loads(get(self.url("api/status"))[2])["mount"]["mode"] == "external")
+            self.stop_app()
+            self.assertTrue(_mounted(self.vod))  # not ours, so not unmounted
+            self.start_app()
+        finally:
+            ext.terminate()
+            ext.wait(5)
+
+
+if __name__ == "__main__":
+    unittest.main()

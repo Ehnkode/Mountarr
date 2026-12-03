@@ -6,6 +6,9 @@ services:
     restart: unless-stopped
     ports:
       - "8899:8899"
+    cap_add: [SYS_ADMIN]                     # built-in mount
+    devices: [/dev/fuse]
+    security_opt: [apparmor:unconfined]
     environment:
       XTREAM_URL: http://192.168.1.10:9191   # Dispatcharr or any Xtream Codes server
       XTREAM_USER: changeme
@@ -17,4 +20,5 @@ services:
       # STRM_ENABLED: "true"                 # .strm files for Jellyfin / Emby / Kodi
     volumes:
       - ./data:/data
+      - /mnt/mountarr:/mountarr:rshared      # file tree in /mnt/mountarr/vod; map into Plex with :ro,rslave
       # - /path/to/strm:/strm

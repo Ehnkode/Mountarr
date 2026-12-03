@@ -31,8 +31,10 @@ import hmac
 import json
 import os
 import re
+import shutil
 import signal
 import socket
+import subprocess
 import threading
 import time
 import unicodedata
@@ -45,7 +47,7 @@ from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "Mountarr"
-VERSION = "1.2.2"
+VERSION = "1.3.0"
 REPO = "Ehnkode/Mountarr"
 
 
@@ -78,6 +80,9 @@ class Config:
         self.port = int(_env("PORT", "8899"))
         self.data_dir = _env("DATA_DIR", "/data")
         self.auth_token = _env("AUTH_TOKEN", "")
+        # built-in rclone mount: used when MOUNT_DIR is mapped and /dev/fuse is available
+        self.mount_dir = _env("MOUNT_DIR", "/mountarr").rstrip("/") or "/mountarr"
+        self.builtin_mount = _env_bool("BUILTIN_MOUNT", True)
 
         self.movies_dir = _env("MOVIES_DIR_NAME", "Movies")
         self.series_dir = _env("SERIES_DIR_NAME", "TV Shows")
@@ -810,6 +815,143 @@ def fetch_series_info(s):
 
 
 # --------------------------------------------------------------------------- #
+# Built-in mount: rclone inside the container, no host script needed.
+# Needs /dev/fuse, SYS_ADMIN and MOUNT_DIR mapped with shared propagation.
+# --------------------------------------------------------------------------- #
+class Mount:
+    def __init__(self):
+        self.proc = None
+        self.state = "off"       # off | starting | mounted | error | external
+        self.error = ""
+        self.stopping = False
+        self.since = 0.0
+
+    @property
+    def point(self):
+        return C.mount_dir + "/vod"
+
+    def available(self):
+        return (C.builtin_mount and os.path.isdir(C.mount_dir) and os.path.exists("/dev/fuse")
+                and bool(shutil.which("rclone")))
+
+    def _mounted(self):
+        try:
+            with open("/proc/self/mountinfo") as f:
+                return any(line.split()[4] == self.point for line in f)
+        except OSError:
+            return False
+
+    def _alive(self):
+        """True if something is mounted there and answers (a dead FUSE mount raises ENOTCONN)."""
+        try:
+            os.listdir(self.point)
+            return True
+        except OSError:
+            return False
+
+    def _unmount(self):
+        for cmd in (["fusermount3", "-uz"], ["fusermount", "-uz"], ["umount", "-l"]):
+            if shutil.which(cmd[0]):
+                subprocess.run(cmd + [self.point], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                if not self._mounted():
+                    return
+
+    def _pipe(self, proc):
+        for raw in proc.stderr:
+            line = raw.decode(errors="replace").strip()
+            if line:
+                log("rclone:", line)
+
+    def _start(self):
+        if self._mounted():
+            if self._alive() and self.proc is None:
+                # mounted by a host script: leave it alone
+                if self.state != "external":
+                    log(f"Mount: {self.point} is already mounted from outside, built-in mount stays off")
+                self.state = "external"
+                return
+            log("Mount: removing a stale mount at", self.point)
+            self._unmount()
+        os.makedirs(self.point, exist_ok=True)
+        url = f"http://127.0.0.1:{C.port}/" + (f"{urllib.parse.quote(C.auth_token)}/" if C.auth_token else "")
+        env = dict(os.environ, RCLONE_HTTP_URL=url, RCLONE_CONFIG="/dev/null")
+        cmd = ["rclone", "mount", ":http:", self.point,
+               "--read-only", "--allow-other", "--uid", "99", "--gid", "100", "--umask", "002",
+               "--dir-cache-time", "10m", "--attr-timeout", "10m", "--poll-interval", "0",
+               "--vfs-cache-mode", "off", "--buffer-size", "2M",
+               "--vfs-read-chunk-size", "32M", "--vfs-read-chunk-size-limit", "512M",
+               "--checkers", "4", "--transfers", "2",
+               "--timeout", "1m", "--contimeout", "15s", "--low-level-retries", "3",
+               "--log-level", "NOTICE"]
+        self.state, self.error = "starting", ""
+        self.proc = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        threading.Thread(target=self._pipe, args=(self.proc,), daemon=True).start()
+        for _ in range(40):
+            if self.proc.poll() is not None:
+                break
+            if self._mounted():
+                self.state, self.since = "mounted", time.time()
+                log(f"Mount: file tree mounted at {self.point}")
+                return
+            time.sleep(0.5)
+        self.state = "error"
+        self.error = "rclone did not mount (see log)" if self.proc.poll() is None else \
+            f"rclone exited with code {self.proc.returncode} (see log)"
+        log("Mount:", self.error)
+        if self.proc.poll() is None:
+            self.proc.terminate()
+        self.proc = None
+
+    def loop(self):
+        delay = 10
+        time.sleep(2)  # let the web server come up first
+        while not self.stopping:
+            try:
+                if self.state == "mounted" and (self.proc is None or self.proc.poll() is not None):
+                    code = self.proc.returncode if self.proc else "?"
+                    log(f"Mount: rclone stopped (code {code}), mounting again")
+                    self.proc, self.state = None, "error"
+                    self.error = f"rclone stopped (code {code})"
+                    self._unmount()
+                if self.state in ("off", "error", "external"):
+                    self._start()
+                    delay = 10 if self.state in ("mounted", "external") else min(delay * 2, 300)
+                elif self.state == "mounted" and not self._alive():
+                    log("Mount: the mount stopped answering, mounting again")
+                    if self.proc and self.proc.poll() is None:
+                        self.proc.terminate()
+                    self.proc, self.state = None, "error"
+                    self._unmount()
+                    delay = 10
+            except Exception as e:
+                self.state, self.error = "error", f"{type(e).__name__}: {e}"
+                log("Mount failed:", self.error)
+            time.sleep(delay if self.state != "mounted" else 15)
+
+    def stop(self):
+        self.stopping = True
+        if self.proc and self.proc.poll() is None:
+            self._unmount()
+            self.proc.terminate()
+            try:
+                self.proc.wait(5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+            log("Mount: unmounted", self.point)
+
+    def info(self):
+        if not self.available() and self.state == "off":
+            return {"mode": "script", "path": None, "ok": None, "error": ""}
+        return {"mode": "external" if self.state == "external" else "built-in", "path": self.point,
+                "ok": True if self.state in ("mounted", "external") else None if self.state in ("off", "starting")
+                else False, "error": self.error}
+
+
+M = Mount()
+
+
+# --------------------------------------------------------------------------- #
 # .strm export (Jellyfin / Emby / Kodi)
 # --------------------------------------------------------------------------- #
 _strm_lock = threading.Lock()
@@ -1030,16 +1172,18 @@ def version_tuple(v):
 def maintenance_loop():
     last_save = time.time()
     last_rebuild = 0.0
-    last_report, last_probed = time.time(), 0
+    last_report, last_probed, last_line = time.time(), 0, None
     while True:
         try:
             if time.time() - last_report >= 600:
                 st = status()
                 rate = (S.probed_total - last_probed) / ((time.time() - last_report) / 60)
                 left = st["files_total"] - st["files_with_size"] - st["files_failed"]
-                log(f"Progress: {st['files_visible']} of {st['files_total']} files ready, {left} waiting, "
-                    f"{st['files_failed']} failed, {rate:.0f} lookups/min, {st['active_streams']} streaming")
-                last_report, last_probed = time.time(), S.probed_total
+                counts = (st["files_visible"], st["files_total"], left, st["files_failed"])
+                if counts != last_line or S.probed_total != last_probed:  # only when something changed
+                    log(f"Progress: {st['files_visible']} of {st['files_total']} files ready, {left} waiting, "
+                        f"{st['files_failed']} unreachable, {rate:.0f} lookups/min, {st['active_streams']} streaming")
+                last_report, last_probed, last_line = time.time(), S.probed_total, counts
             if time.time() - S.last_catalog > C.catalog_refresh_h * 3600:
                 try:
                     refresh_catalog()
@@ -1482,7 +1626,7 @@ def api_get(name, q):
     if name == "settings":
         d = C.editable()
         d["_readonly"] = {"auth_token_set": bool(C.auth_token), "ui_password_set": bool(C.ui_password),
-                          "data_dir": C.data_dir, "version": VERSION}
+                          "data_dir": C.data_dir, "version": VERSION, "mount": M.info()}
         return d
     if name == "categories":
         out = {}
@@ -1707,6 +1851,7 @@ def status():
             and time.time() > S.down_until + 5 else S.last_error,
             "mode": C.mode, "ui_password_set": bool(C.ui_password), "probed_total": S.probed_total,
             "strm_enabled": C.strm_enabled,
+            "mount": M.info(),
         }
 
 
@@ -1724,6 +1869,10 @@ def main():
     def stop(*_):
         log("Shutting down, saving state ...")
         try:
+            M.stop()
+        except Exception as e:
+            log("Mount: unmount failed:", e)
+        try:
             S.save()
         finally:
             os._exit(0)
@@ -1737,6 +1886,11 @@ def main():
     ensure_workers()
     srv = ThreadingHTTPServer((C.bind, C.port), Handler)
     srv.daemon_threads = True
+    if M.available():
+        threading.Thread(target=M.loop, daemon=True).start()
+    elif C.builtin_mount and os.path.isdir(C.mount_dir):
+        log(f"Mount: {C.mount_dir} is mapped but /dev/fuse is missing, "
+            "add --device /dev/fuse --cap-add SYS_ADMIN for the built-in mount")
     log(f"{APP_NAME} {VERSION} listening on {C.bind}:{C.port} -> {C.xtream_url} "
         f"(connections: {C.connection_limit}, probe workers: {C.probe_workers}"
         f"{', Plex integration on' if C.plex_enabled else ''}"

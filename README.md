@@ -6,7 +6,9 @@
 
 <p align="center">Mount the movies and series of an Xtream Codes source, such as <a href="https://github.com/Dispatcharr/Dispatcharr">Dispatcharr</a>, as a real folder tree with real file sizes. Plex, Jellyfin and Emby scan it like files on disk, and nothing is downloaded.</p>
 
-<p align="center"><img src="docs/screenshot-dashboard.png" width="49%" alt="Dashboard"> <img src="docs/screenshot-movies.png" width="49%" alt="Movie browser"></p>
+<p align="center"><img src="docs/screenshot-dashboard.jpg" width="100%" alt="Dashboard"></p>
+<p align="center"><img src="docs/screenshot-movies.jpg" width="49%" alt="Movie browser"> <img src="docs/screenshot-series.jpg" width="49%" alt="Series browser"></p>
+<p align="center"><sub>Screenshots use a demo catalog of public-domain classics with generated poster art.</sub></p>
 
 ---
 
@@ -18,7 +20,7 @@ Media servers want files. An Xtream VOD catalog is a list of stream URLs. The us
 - **Download / cache tools** fill your disk.
 - **Plain HTTP mounts** fail because Xtream servers don't list folders, and many don't answer `HEAD` requests with a size. Without a size, Plex marks the file as unavailable.
 
-Mountarr is a small HTTP server that sits between your source and rclone. It turns the catalog into a browsable folder tree with Plex-friendly names, works out the real size of every file in the background, and passes playback through with careful connection handling. You mount it with `rclone mount` and add the folder to your library like any other.
+Mountarr is a small HTTP server that sits between your source and rclone. It turns the catalog into a browsable folder tree with Plex-friendly names, works out the real size of every file in the background, and passes playback through with careful connection handling. It mounts that tree itself with rclone, so you only add the folder to your library like any other.
 
 ## Features
 
@@ -29,7 +31,8 @@ Mountarr is a small HTTP server that sits between your source and rclone. It tur
 - **.strm export** for Jellyfin, Emby and Kodi, from the same selection.
 - **Automatic scans:** optional. New folders are sent to Plex as targeted partial scans, and reported to Jellyfin or Emby, so you don't need full library scans.
 - **Logs and update notice in the UI:** the latest log lines right in the browser (credentials hidden) and a notice when a new version is out.
-- **Small:** one Python file and the standard library, with no dependencies. The image is about 50 MB.
+- **Built-in mount:** rclone runs inside the container. No host scripts, it unmounts cleanly on stop and repairs a dead mount by itself.
+- **Small:** one Python file and the standard library, plus rclone for the mount.
 
 ## Quick start (Docker)
 
@@ -42,6 +45,9 @@ services:
     restart: unless-stopped
     ports:
       - "8899:8899"
+    cap_add: [SYS_ADMIN]                # for the built-in mount
+    devices: [/dev/fuse]
+    security_opt: [apparmor:unconfined]
     environment:
       XTREAM_URL: http://192.168.1.10:9191
       XTREAM_USER: changeme
@@ -50,36 +56,37 @@ services:
       CONNECTION_LIMIT: "2"
     volumes:
       - ./data:/data
+      - /mnt/mountarr:/mountarr:rshared  # the file tree appears in /mnt/mountarr/vod on the host
 ```
 
 Open `http://<host>:8899/ui`. The first catalog load takes a minute, and then sizes start coming in. Large catalogs take a while to probe completely (100k+ files can take a day or more), but titles appear in the tree as soon as their own size is known.
 
-Then mount the tree on the host:
+Map `/mnt/mountarr` into your media server container with **rslave** propagation (`/mnt/mountarr:/mountarr:ro,rslave`) and add `/mountarr/vod/Movies` and `/mountarr/vod/TV Shows` as libraries. The media server can be started before or after Mountarr.
+
+<details><summary>Mounting on the host instead (old way)</summary>
+
+Leave out `cap_add`, `devices`, `security_opt` and the `/mountarr` volume, install rclone on the host and run [`scripts/mount.sh`](scripts/mount.sh) at boot:
 
 ```bash
 MOUNTARR_URL=http://127.0.0.1:8899 BASE=/mnt/mountarr ./scripts/mount.sh
 ```
-
-Map `/mnt/mountarr` into your media server container with **rslave** propagation (`/mnt/mountarr:/mountarr:ro,rslave`) and add `/mountarr/vod/Movies` and `/mountarr/vod/TV Shows` as libraries.
+If Mountarr finds a working mount from the host it leaves it alone.
+</details>
 
 ## Unraid
 
-1. Install the **rclone** plugin (Apps → "rclone") and the **User Scripts** plugin.
-2. Install **Mountarr** from Community Applications (Apps → search "Mountarr") and fill in the Xtream URL, user, password and a web UI password.
-3. Create two user scripts:
-   - `mountarr-mount` with the contents of [`scripts/mount.sh`](scripts/mount.sh), scheduled **At Startup of Array**. Run it in the background once now.
-   - `mountarr-unmount` with [`scripts/unmount.sh`](scripts/unmount.sh), scheduled **At Stopping of Array**. This matters: a mount left behind keeps the array busy.
-4. In your Plex (or Jellyfin/Emby) container, add a path: container `/mountarr`, host `/mnt/addons/mountarr`, access mode **Read Only – Slave**.
-5. Create libraries for `/mountarr/vod/Movies` and `/mountarr/vod/TV Shows`, or add these folders to existing libraries.
+1. Install **Mountarr** from Community Applications (Apps → search "Mountarr") and fill in the Xtream URL, user, password and a web UI password. The template already sets up the mount: the file tree appears in `/mnt/addons/mountarr/vod`.
+2. In your Plex (or Jellyfin/Emby) container, add a path: container `/mountarr`, host `/mnt/addons/mountarr`, access mode **Read Only – Slave**.
+3. Create libraries for `/mountarr/vod/Movies` and `/mountarr/vod/TV Shows`, or add these folders to existing libraries.
 
-Tip: set `MEDIA_CONTAINER=plex` at the top of the mount script. If Plex started before the mount, the script then restarts it once.
+No rclone plugin or user scripts are needed. If you used the mount scripts before, delete both user scripts, reboot (or stop the old mount with `fusermount -uz /mnt/addons/mountarr/vod`) and update the Mountarr container: the new template entries are added on update. Then make sure the container has the *Mount folder* path (access mode **Read/Write – Shared**) and `--cap-add SYS_ADMIN --device /dev/fuse` under *Extra Parameters*.
 
 ## Plex
 
 - Turn off *Scan my library automatically* and *Run a partial scan when changes are detected* for the Mountarr libraries, because FUSE mounts send no change events. Use Mountarr's partial scans instead: set `PLEX_URL`, `PLEX_TOKEN` and `PLEX_LIBRARY_PATH` (the mount path as Plex sees it, e.g. `/mountarr/vod`). Library IDs are detected automatically.
 - Turn off *Empty trash automatically after every scan* (Settings → Library). If the mount is ever unavailable during a scan, Plex would otherwise drop those titles from the library instead of just greying them out. Empty the trash by hand now and then, when Mountarr shows "All done".
 - Turn off *Generate video preview thumbnails*, *intro/credits detection* and *chapter thumbnails* for these libraries. Each of those reads whole files over your source.
-- `PLEX_SCAN_DELAY_MINUTES` (default 15) must be longer than rclone's `--dir-cache-time` (10 min in the script).
+- `PLEX_SCAN_DELAY_MINUTES` (default 15) must be longer than rclone's `--dir-cache-time` (10 min).
 
 ## Jellyfin / Emby / Kodi
 
@@ -118,12 +125,14 @@ Everything except the paths and passwords can also be changed in the web UI. Sav
 | `AUTO_SCAN` | `true` | `false` = only scan when you press the button in the UI (Plex and Jellyfin/Emby; `PLEX_AUTO_SCAN` still works) |
 | `PLEX_SCAN_INTERVAL_MINUTES` / `PLEX_SCAN_DELAY_MINUTES` | `30` / `15` | Scan pacing |
 | `STRM_ENABLED`, `STRM_DIR`, `STRM_BASE_URL` | `false`, `/strm`, | .strm export |
+| `BUILTIN_MOUNT` | `true` | Mount the tree inside the container when `/mountarr` is mapped and `/dev/fuse` is available |
+| `MOUNT_DIR` | `/mountarr` | Container folder for the built-in mount (the tree goes to `<MOUNT_DIR>/vod`) |
 | `UPDATE_CHECK` | `true` | Ask GitHub twice a day for the latest version number and show a notice in the UI |
 
 ## How it works
 
 ```
-Plex / Jellyfin ──read──▶ rclone mount ──HTTP──▶ Mountarr ──ranges──▶ Xtream source
+Plex / Jellyfin ──read──▶ rclone mount (in Mountarr) ──HTTP──▶ Mountarr ──ranges──▶ Xtream source
                                                     │
                                      catalog, sizes, selection (/data)
 ```
