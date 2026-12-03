@@ -1173,6 +1173,7 @@ def maintenance_loop():
     last_save = time.time()
     last_rebuild = 0.0
     last_report, last_probed, last_line = time.time(), 0, None
+    catalog_fails = 0
     while True:
         try:
             if time.time() - last_report >= 600:
@@ -1190,7 +1191,10 @@ def maintenance_loop():
                 except Exception as e:
                     S.last_error = f"Catalog: {type(e).__name__}: {e}"
                     log("Catalog refresh failed, keeping previous catalog:", S.last_error)
-                    S.last_catalog = time.time() - C.catalog_refresh_h * 3600 + 600  # retry in 10 min
+                    catalog_fails += 1  # source often still starting after a reboot: retry soon, then every 10 min
+                    S.last_catalog = time.time() - C.catalog_refresh_h * 3600 + (60 if catalog_fails <= 5 else 600)
+                else:
+                    catalog_fails = 0
             since = time.time() - last_rebuild
             if S.dirty_tree and (since > 30 or not S.pending or (S.structure_changed and since > 10)):
                 S.rebuild()
