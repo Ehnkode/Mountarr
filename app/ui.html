@@ -189,6 +189,13 @@
     background: rgba(30,34,43,.95); border: 1px solid var(--accent); backdrop-filter: blur(10px); box-shadow: 0 10px 30px rgba(0,0,0,.45); }
   .savebar.show { display: flex; } .savebar span { flex: 1; color: #fed7aa; }
 
+  dialog.guide { background: var(--panel); color: var(--text); border: 1px solid var(--line2); border-radius: 16px; padding: 26px 28px; max-width: 620px; width: calc(100% - 32px); box-shadow: 0 20px 60px rgba(0,0,0,.6); }
+  dialog.guide::backdrop { background: rgba(0,0,0,.6); }
+  dialog.guide h3 { margin: 0 0 16px; font-size: 18px; }
+  dialog.guide ol { margin: 0 0 20px; padding-left: 20px; display: grid; gap: 12px; line-height: 1.5; }
+  dialog.guide code { background: var(--panel2); border: 1px solid var(--line2); border-radius: 6px; padding: 1px 6px; font-size: 12.5px; white-space: nowrap; }
+  dialog.guide .small { color: var(--muted); }
+  .alert .btn.sm { margin-left: 4px; }
   #toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%) translateY(20px); background: var(--panel2); border: 1px solid var(--line2); padding: 11px 18px; border-radius: 12px; opacity: 0; transition: .25s; pointer-events: none; z-index: 10; box-shadow: 0 10px 30px rgba(0,0,0,.5); }
   #toast.show { opacity: 1; transform: translateX(-50%); }
   .more { display: flex; justify-content: center; margin-top: 26px; }
@@ -429,6 +436,18 @@
     </div>
   </section>
 </main>
+<dialog class="guide" id="mount-guide">
+  <h3>Switch to the built-in mount</h3>
+  <ol>
+    <li>In <b>User Scripts</b>, delete the Mountarr mount and unmount scripts.</li>
+    <li>Stop the old mount once in the Unraid terminal: <code>fusermount -uz /mnt/addons/mountarr/vod</code> (or simply reboot). Use your own folder if it differs.</li>
+    <li><b>Docker → Mountarr → Edit</b>, switch to <i>Advanced View</i> and add to <b>Extra Parameters</b>: <code>--cap-add SYS_ADMIN --device /dev/fuse</code></li>
+    <li><b>Add another Path</b>: container path <code>/mountarr</code>, host path the folder Plex already uses (e.g. <code>/mnt/addons/mountarr</code>), access mode <b>Read/Write – Shared</b>. Then <b>Apply</b>.</li>
+    <li>Done. Settings → General shows <i>Mount: built-in ✓</i>. Plex keeps its path, nothing to change there.</li>
+  </ol>
+  <p class="small">Docker Compose: see the quick start in the README on GitHub.</p>
+  <div style="text-align:right"><button class="btn primary" type="button" onclick="this.closest('dialog').close()">Got it</button></div>
+</dialog>
 <div id="toast"></div>
 
 <script>
@@ -516,8 +535,7 @@ $('#show-failed').addEventListener('click', () => { $('#f-filter').value = 'fail
 
 // ---------- dashboard ----------
 let lastP = null, lastT = null, rate = null, railsTop = false;
-const MOUNT_TIP = 'Mountarr can now mount the file tree itself, without rclone plugin or user scripts: delete the mount scripts, '
-  + 'add --cap-add SYS_ADMIN --device /dev/fuse under Extra Parameters and a path /mountarr → /mnt/addons/mountarr (Read/Write – Shared).';
+const MOUNT_TIP = 'Mountarr can now mount the file tree itself, no rclone plugin or user scripts needed.';
 const dismissed = new Set(JSON.parse(sessionStorage.getItem('mountarr-dismissed') || '[]'));
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-dismiss]'); if (!b) return;
@@ -580,12 +598,12 @@ async function refresh() {
     + (s.plex_pending_folders !== null ? ` · ${fmt(s.plex_pending_folders)} folders waiting for a ${s.scan_targets.join(' + ')} scan` : ' · no media server connected');
   const msgs = [];
   if (s.last_error) msgs.push([paused ? 'info' : 'bad', s.last_error]);
-  if (s.mount && s.mount.mode === 'script') msgs.push(['info', MOUNT_TIP]);
+  if (s.mount && s.mount.mode === 'script') msgs.push(['info', MOUNT_TIP, '<button class="btn sm" type="button" onclick="document.getElementById(\'mount-guide\').showModal()">How to switch</button>']);
   if (s.mount && s.mount.ok === false) msgs.push(['bad', `Mount not working: ${s.mount.error || 'starting'}`]);
   if (!s.ui_password_set) msgs.push(['', 'No UI_PASSWORD set – anyone on your network can open this page and change settings.']);
   if (s.update_available) msgs.push(['info', `Mountarr ${s.latest_version} is available (you run ${s.version}). Update the container to get it.`]);
   $('#alerts').innerHTML = msgs.filter(m => !dismissed.has(m[1])).map(m => `<div class="alert ${m[0]}"><svg class="i"><use href="#i-alert"/></svg>`
-    + `<span class="m">${esc(m[1])}</span><button class="x" type="button" title="Hide until the next visit" data-dismiss="${esc(m[1])}">×</button></div>`).join('');
+    + `<span class="m">${esc(m[1])}</span>${m[2] || ''}<button class="x" type="button" title="Hide until the next visit" data-dismiss="${esc(m[1])}">×</button></div>`).join('');
   const dot = $('#hdot'), txt = $('#htext');
   if (s.last_error && !paused) { dot.className = 'dot bad'; txt.textContent = 'Problem – see dashboard'; }
   else if (paused) { dot.className = 'dot warn'; txt.textContent = 'Paused for a moment'; }
