@@ -6,8 +6,7 @@
 
 <p align="center">Mount the movies and series of an Xtream Codes source, such as <a href="https://github.com/Dispatcharr/Dispatcharr">Dispatcharr</a>, as a real folder tree with real file sizes. Plex, Jellyfin and Emby scan it like files on disk, and nothing is downloaded.</p>
 
-<p align="center"><img src="docs/screenshot-dashboard.jpg" width="100%" alt="Dashboard"></p>
-<p align="center"><img src="docs/screenshot-movies.jpg" width="49%" alt="Movie browser"> <img src="docs/screenshot-series.jpg" width="49%" alt="Series browser"></p>
+<p align="center"><img src="docs/screenshot-dashboard.jpg" width="49%" alt="Dashboard"> <img src="docs/screenshot-movies.jpg" width="49%" alt="Movie browser"></p>
 <p align="center"><sub>Screenshots use a demo catalog of public-domain classics with generated poster art.</sub></p>
 
 ---
