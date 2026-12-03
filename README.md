@@ -7,7 +7,6 @@
 <p align="center">Mount the movies and series of an Xtream Codes source, such as <a href="https://github.com/Dispatcharr/Dispatcharr">Dispatcharr</a>, as a real folder tree with real file sizes. Plex, Jellyfin and Emby scan it like files on disk, and nothing is downloaded.</p>
 
 <p align="center"><img src="docs/screenshot-dashboard.jpg" width="49%" alt="Dashboard"> <img src="docs/screenshot-movies.jpg" width="49%" alt="Movie browser"></p>
-<p align="center"><sub>Screenshots use a demo catalog of public-domain classics with generated poster art.</sub></p>
 
 ---
 
@@ -78,7 +77,7 @@ If Mountarr finds a working mount from the host it leaves it alone.
 2. In your Plex (or Jellyfin/Emby) container, add a path: container `/mountarr`, host `/mnt/addons/mountarr`, access mode **Read Only – Slave**.
 3. Create libraries for `/mountarr/vod/Movies` and `/mountarr/vod/TV Shows`, or add these folders to existing libraries.
 
-No rclone plugin or user scripts are needed. If you used the mount scripts before, delete both user scripts, reboot (or stop the old mount with `fusermount -uz /mnt/addons/mountarr/vod`) and update the Mountarr container: the new template entries are added on update. Then make sure the container has the *Mount folder* path (access mode **Read/Write – Shared**) and `--cap-add SYS_ADMIN --device /dev/fuse` under *Extra Parameters*.
+Upgrading from the mount scripts: delete both user scripts and add `--cap-add SYS_ADMIN --device /dev/fuse` to *Extra Parameters* (Unraid keeps your old settings on updates).
 
 ## Plex
 
