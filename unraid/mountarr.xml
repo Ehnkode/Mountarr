@@ -26,6 +26,7 @@ Mounts the tree itself: map /mnt/addons/mountarr into Plex as /mountarr (Read On
 - The mount is removed cleanly on stop and repaired by itself if it ever stops answering
 - Wide screens: the page is centered
 - Log: the progress line only appears when something changes
+- A failed catalog load (e.g. source still starting after a reboot) is retried after 1 minute
 - Titles that failed keep their retry pause across restarts (no burst of lookups for dead links after an update)
 - The "short break" notice disappears once the pause is over
 
@@ -49,7 +50,7 @@ Mounts the tree itself: map /mnt/addons/mountarr into Plex as /mountarr (Read On
 ### 1.0.0
 - First release: real file tree with real sizes, web UI with posters, library rules, .strm export, Plex partial scans
 </Changes>
-  <ExtraParams>--init --cap-add SYS_ADMIN --device /dev/fuse --security-opt apparmor=unconfined</ExtraParams>
+  <ExtraParams>--init --cap-add SYS_ADMIN --device /dev/fuse</ExtraParams>
   <Config Name="Web UI / file tree port" Target="8899" Default="8899" Mode="tcp" Description="Web UI at /ui." Type="Port" Display="always" Required="true" Mask="false">8899</Config>
   <Config Name="Xtream URL" Target="XTREAM_URL" Default="http://192.168.1.10:9191" Description="Dispatcharr or any Xtream Codes server, without trailing slash." Type="Variable" Display="always" Required="true" Mask="false"></Config>
   <Config Name="Xtream user" Target="XTREAM_USER" Default="" Description="Xtream user name (Dispatcharr: a user with XC password)." Type="Variable" Display="always" Required="true" Mask="false"></Config>
