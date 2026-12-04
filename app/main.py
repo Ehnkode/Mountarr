@@ -726,11 +726,13 @@ class Activity:
                                   "bytes": 0, "cached": cached}
             return self.seq
 
-    def update(self, aid, kind=None, add=0, cached=None):
+    def update(self, aid, kind=None, add=0, cached=None, at=None):
         with self.lock:
             a = self.now.get(aid)
             if a:
                 a["bytes"] += add
+                if at is not None:
+                    a["at"] = at
                 if kind:
                     a["kind"] = kind
                 if cached is not None:
@@ -746,7 +748,8 @@ class Activity:
                 a["kind"] = "scan"  # a short read past the cached start: a scanner, not a viewer
             last = self.recent[0] if self.recent else None
             if last and last["path"] == a["path"] and last["kind"] == a["kind"] and a["end"] - last["end"] < 30:
-                last.update(end=a["end"], bytes=last["bytes"] + a["bytes"], cached=last["cached"] and a["cached"])
+                last.update(end=a["end"], bytes=last["bytes"] + a["bytes"], cached=last["cached"] and a["cached"],
+                            at=min(last.get("at", 0), a.get("at", 0)))
                 return  # one scanner reading start and end of the same file: one line
             self.recent.appendleft(a)
 
@@ -766,7 +769,7 @@ class Activity:
             if a["kind"] == "play" and not done and t - a["start"] < 5:
                 label = "Reading"  # too early to tell playback from a scanner
             return {"kind": a["kind"], "label": label, "title": self.title(a["path"]),
-                    "path": a["path"], "bytes": a["bytes"], "cached": a["cached"],
+                    "path": a["path"], "bytes": a["bytes"], "cached": a["cached"], "at": a.get("at"),
                     "seconds": round((a["end"] if done else t) - a["start"], 1),
                     "ago": round(t - a["end"]) if done else None}
         # several playback pieces of one file are one line
@@ -2163,6 +2166,9 @@ class Handler(BaseHTTPRequestHandler):
         self.aid = ACT.start("play", f)
         try:
             size = S.sizes.get(f["key"])
+            m = re.match(r"bytes=(\d+)-", self.headers.get("Range") or "")
+            if size:  # where in the file the read starts, for the activity view
+                ACT.update(self.aid, at=min(100, int(m.group(1)) * 100 // size) if m else 0)
             if C.chunk_size > 0 and size and HC.limit and HC.loaded:
                 start, end, partial = self.parse_range(size)
                 if start >= size or start > end:
