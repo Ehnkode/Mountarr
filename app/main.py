@@ -274,7 +274,8 @@ SECURITY_HEADERS = {
 FIRST_PIECE = 512 * 1024  # first upstream piece of every read, doubled until CHUNK_MB
 STREAM_WAIT = 10  # seconds a read may wait for a free upstream connection
 CACHE_HEAD = 4 * 1024 * 1024  # what media analysis reads at the start (plus rclone read-ahead)
-CACHE_TAIL = 2 * 1024 * 1024  # MP4 index / MKV cues at the end of the file
+CACHE_TAIL = 2 * 1024 * 1024  # MP4 index / MKV cues at the end of the file (at least this much)
+CACHE_TAIL_MAX = 16 * 1024 * 1024  # reads starting this close to the end are cached too
 MIN_VALID_SIZE = 1024 * 1024  # anything below 1 MB is treated as an error page / placeholder
 
 MIME = {
@@ -549,12 +550,15 @@ class HeaderCache:
 
     @staticmethod
     def region(size, start):
-        """(part, first byte, end byte exclusive) of the cached part that holds `start`, else None."""
+        """(part, first byte, end byte exclusive) of the cached part that would hold `start`,
+        else None. The end part grows to wherever the scanner starts reading (up to CACHE_TAIL_MAX),
+        so its first byte is only a minimum here."""
         head = min(CACHE_HEAD, size)
         if start < head:
             return "h", 0, head
-        if size > head and start >= max(size - CACHE_TAIL, head):
-            return "t", max(size - CACHE_TAIL, head), size
+        if size > head and start >= max(size - CACHE_TAIL_MAX, head):
+            first = min(start - start % (1024 * 1024), size - CACHE_TAIL)
+            return "t", max(first, head), size
         return None
 
     @staticmethod
@@ -1759,10 +1763,15 @@ class Handler(BaseHTTPRequestHandler):
         part, first, stop = reg
         name = HC.name(f, size, part)
         data = HC.get(name)
-        if data is None or len(data) != stop - first:
-            data = self.fetch_part(f, name, first, stop)
+        for _ in range(3):
+            if data is not None and (len(data) == stop if part == "h" else size - len(data) <= start):
+                break
+            data = self.fetch_part(f, name, first, stop)  # missing, or end part too short: (re)load
             if data is None:
                 return
+        else:
+            return self.send_simple(503)
+        first = stop - len(data)
         last = min(end, stop - 1)
         self.send_response(206 if partial else 200)
         self.send_header("Content-Length", str(end - start + 1))

@@ -186,6 +186,12 @@ class TestStreaming(AppCase):
             self.assertEqual(get(self.url(self.F), {"Range": "bytes=0-99999"})[2], D[:100000])
             self.assertEqual(get(self.url(self.F), {"Range": f"bytes={N - 50000}-"})[2], D[N - 50000:N])
         self.assertEqual(movie_gets(), ["bytes=0-4194303", f"bytes={N - 2097152}-{N - 1}"])
+        # a scanner reading further from the end grows the end part once
+        H.requests = []
+        for _ in range(2):
+            self.assertEqual(get(self.url(self.F), {"Range": f"bytes={N - 6000000}-"})[2], D[N - 6000000:N])
+        first = (N - 6000000) // 1048576 * 1048576
+        self.assertEqual(movie_gets(), [f"bytes={first}-{N - 1}"])
         # a read past the cached start continues from the source
         self.assertEqual(get(self.url(self.F), {"Range": "bytes=4000000-6999999"})[2], D[4000000:7000000])
         # the cache survives a restart
