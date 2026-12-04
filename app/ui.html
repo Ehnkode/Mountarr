@@ -49,6 +49,20 @@
   .grid { display: grid; gap: 16px; }
   .g4 { grid-template-columns: repeat(4, 1fr); } .g2 { grid-template-columns: 1fr 1fr; }
   .mt { margin-top: 16px; } .mt2 { margin-top: 28px; }
+  .act-list { display: flex; flex-direction: column; }
+  .act-row { display: grid; grid-template-columns: 112px minmax(0, 1fr) auto; gap: 14px; align-items: center; padding: 9px 0; border-top: 1px solid var(--line); }
+  .act-row:first-child { border-top: 0; }
+  .act-row.old { opacity: .55; }
+  .act-kind { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 600; color: var(--muted); }
+  .act-kind i { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); flex: none; }
+  .act-row.live .act-kind i { animation: pulse 1.4s ease-in-out infinite; }
+  .k-play i { background: var(--ok); } .k-scan i { background: var(--accent); } .k-prefetch i { background: #60a5fa; } .k-probe i { background: var(--dim); }
+  .act-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .act-meta { color: var(--muted); font-size: 12px; white-space: nowrap; text-align: right; }
+  .act-meta .src { color: var(--ok); } .act-meta .src.up { color: var(--muted); }
+  .act-empty { color: var(--muted); padding: 6px 0; }
+  .act-head { font-size: 12px; color: var(--muted); text-transform: none; letter-spacing: 0; font-weight: 500; }
+  @keyframes pulse { 50% { opacity: .35; } }
   .muted { color: var(--muted); } .small { font-size: 12px; }
   .alert { display: flex; gap: 10px; align-items: center; padding: 12px 16px; border-radius: 12px; margin-bottom: 14px; background: var(--warn-soft); color: #fde68a; border: 1px solid rgba(251,191,36,.25); }
   .alert.bad { background: var(--bad-soft); color: #fecaca; border-color: rgba(248,113,113,.25); }
@@ -288,6 +302,7 @@
       <div class="card stat"><h3>Unreachable <button class="linkbtn" id="show-failed" type="button">Show titles</button></h3><div class="big" id="s-failed">–</div><div class="sub" id="s-failed2">retried automatically later</div>
         <div class="acts" id="failed-acts"><button class="btn sm" data-act="retry_failed"><svg class="i"><use href="#i-retry"/></svg>Retry all now</button></div></div>
     </div>
+    <div class="card mt2"><h3><span>Activity</span><span class="act-head" id="act-head"></span></h3><div class="act-list" id="act-list"></div></div>
     <div class="card mt2"><h3>Recently added movies <button class="btn small" data-goto="movie">Browse all</button></h3><div class="rail" id="rail-movie"></div></div>
     <div class="card mt" id="top-card" hidden><h3>Top rated movies <button class="btn small" data-goto="movie">Browse all</button></h3><div class="rail" id="rail-top"></div></div>
     <div class="card mt"><h3>Recently updated series <button class="btn small" data-goto="series">Browse all</button></h3><div class="rail" id="rail-series"></div></div>
@@ -346,6 +361,7 @@
         <button type="button" data-pane="conn">Connections</button>
         <button type="button" data-pane="lib">Folders &amp; naming</button>
         <button type="button" data-pane="ms">Media servers</button>
+        <button type="button" data-pane="wl">Watchlist</button>
         <button type="button" data-pane="strm">.strm export</button>
         <button type="button" data-pane="gen">General</button>
       </div>
@@ -387,6 +403,7 @@
           <div class="field"><label>Strip title prefix (regex)</label><input type="text" name="name_strip_regex" placeholder="^(?:DE|EN|MULTI)\s*[-|:]\s*">
             <span class="hint">Removes provider prefixes like "DE - " from titles.</span></div>
           <div class="field inline"><label>Add {tmdb-…} to folder names<span class="hint">Helps Plex and Jellyfin match the right movie.</span></label><label class="switch"><input type="checkbox" name="add_tmdb_tag"><i></i></label></div>
+          <div class="field inline"><label>Merge versions<span class="hint">The same movie in several versions (language, 4K) becomes one movie with versions. Moves files, so the media server rescans them.</span></label><label class="switch"><input type="checkbox" name="merge_versions"><i></i></label></div>
         </div>
 
         <div class="pane" data-pane="ms">
@@ -417,6 +434,21 @@
             <div class="field"><label>Mount path inside Jellyfin/Emby</label><input type="text" name="jellyfin_library_path" placeholder="/mountarr/vod">
               <span class="hint">Lets Mountarr report just the new folders. Empty: the whole library is refreshed instead. API keys are under Dashboard → API Keys.</span></div>
           </details>
+        </div>
+
+        <div class="pane" data-pane="wl">
+          <h3>Watchlist</h3>
+          <p class="hint" style="margin:0 0 12px">With "Only what I pick", titles on these lists show up by themselves and go away when you take them off the list. Checked every 30 minutes.</p>
+          <div class="field inline"><label>Plex watchlist<span class="hint">Uses the Plex token from Media servers.</span></label>
+            <label class="switch"><input type="checkbox" name="watchlist_plex"><i></i></label></div>
+          <div class="row2">
+            <div class="field"><label>Trakt list</label><input type="text" name="trakt_list" placeholder="username or trakt.tv list link">
+              <span class="hint">Must be public. A user name alone means that user's watchlist.</span></div>
+            <div class="field"><label>Trakt client ID</label><input type="password" name="trakt_client_id" autocomplete="new-password">
+              <span class="hint">From trakt.tv/oauth/applications (create an app, any redirect URL).</span></div>
+          </div>
+          <div class="field inline"><label>Status<span class="hint" id="wl-state"></span></label>
+            <button type="button" class="btn" id="wl-now">Check now</button></div>
         </div>
 
         <div class="pane" data-pane="strm">
@@ -743,10 +775,20 @@ function fillSettings(d) {
   on('#st-jf', d.jellyfin_url && d.jellyfin_api_key);
   $('#savebar').classList.remove('show');
 }
+function wlState(d) {
+  const wl = d._readonly.watchlist || {};
+  const wlc = Object.entries(wl.count || {}).map(([k, v]) => `${k === 'plex' ? 'Plex' : 'Trakt'}: ${typeof v === 'number' ? v + ' titles' : v}`);
+  $('#wl-state').textContent = !wl.on ? 'Off' : wlc.length ? wlc.join(' · ') + (d.mode !== 'selected' ? ' (only used with "Only what I pick")' : '') : 'Checking …';
+}
+$('#wl-now').addEventListener('click', async () => {
+  await api('action', {action: 'watchlist'}); toast('Checking watchlist');
+  setTimeout(async () => wlState(await api('settings')), 4000);
+});
 async function loadSettings() {
   const d = await api('settings'); setLoaded = d; fillSettings(d);
   const r = d._readonly;
 
+  wlState(d);
   const hc = r.header_cache;
   $('#hc-need').textContent = hc && hc.full_size ? ` Whole library: about ${Math.ceil(hc.full_size / 1e9).toLocaleString('en-US')} GB.` : '';
   $('#ro2').innerHTML = [['Version', r.version], ['Data folder', r.data_dir], ['UI password', r.ui_password_set ? 'set' : 'not set (UI_PASSWORD)'],
@@ -774,7 +816,28 @@ $('#sform').addEventListener('submit', async ev => {
 });
 
 // ---------- start ----------
+async function loadActivity() {
+  let a;
+  try { a = await api('activity'); } catch (e) { return; }
+  const mb = b => b >= 1e6 ? (b / 1e6).toFixed(b >= 1e7 ? 0 : 1) + ' MB' : b ? Math.max(1, Math.round(b / 1e3)) + ' KB' : '';
+  const secs = n => n < 60 ? Math.round(n) + ' s' : Math.round(n / 60) + ' min';
+  const row = (r, live) => {
+    const src = r.kind === 'probe' ? '' : r.kind === 'prefetch' ? 'into cache'
+      : r.cached ? '<span class="src">from cache</span>' : '<span class="src up">from source</span>';
+    const parts = [src, mb(r.bytes), live ? secs(r.seconds) : secs(r.ago) + ' ago'].filter(Boolean).join(' · ');
+    return `<div class="act-row ${live ? 'live' : 'old'}"><span class="act-kind k-${r.kind}"><i></i>${esc(r.label)}</span>`
+      + `<span class="act-title" title="${esc(r.path)}">${esc(r.title)}</span><span class="act-meta">${parts}</span></div>`;
+  };
+  const live = new Set(a.now.map(r => r.kind + r.path));
+  const rows = a.now.map(r => row(r, true)).concat(a.recent.filter(r => !live.has(r.kind + r.path)).map(r => row(r, false)));
+  $('#act-list').innerHTML = rows.length ? rows.join('') : '<div class="act-empty">Nothing is being read right now.</div>';
+  const c = a.cache || {};
+  $('#act-head').textContent = !c.enabled ? 'Header cache off'
+    : (c.hit_rate != null ? `Header cache: ${Math.round(c.hit_rate * 100)}% from cache` : 'Header cache ready')
+      + (a.prefetch_paused ? ' · prefetch paused' : '');
+}
 refresh(); setInterval(refresh, 5000);
+loadActivity(); setInterval(() => { if (tab === 'dash' && !document.hidden) loadActivity(); }, 2000);
 show(['dash', 'movie', 'series', 'cats', 'logs', 'set'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'dash');
 </script>
 </body>

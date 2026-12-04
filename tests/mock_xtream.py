@@ -98,6 +98,25 @@ class MockHandler(BaseHTTPRequestHandler):
             if not head:
                 self.wfile.write(PNG)
             return
+        if u.path == "/library/sections/watchlist/all":  # fake Plex watchlist
+            if self.headers.get("X-Plex-Token") != "plextok":
+                self.send_response(401)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            return self._json({"MediaContainer": {"totalSize": 2, "Metadata": [
+                {"type": "movie", "title": "Something Else", "year": 2019, "ratingKey": "a1"},
+                {"type": "show", "title": "My Show", "year": 2018, "ratingKey": "b2",
+                 "Guid": [{"id": "imdb://tt1"}, {"id": "tmdb://999"}]}]}})
+        if u.path == "/library/metadata/a1":
+            return self._json({"MediaContainer": {"Metadata": [{"Guid": [{"id": "tmdb://555"}]}]}})
+        if u.path == "/users/bob/watchlist":  # fake Trakt list
+            if self.headers.get("trakt-api-key") != "cid":
+                self.send_response(403)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            return self._json([{"type": "movie", "movie": {"title": "Other: Film?", "year": 2019, "ids": {"tmdb": None}}}])
         if u.path == "/player_api.php":
             return self._api(dict(urllib.parse.parse_qsl(u.query)))
         while time.time() < MockHandler.stalled_until:

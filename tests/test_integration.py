@@ -365,6 +365,35 @@ class TestWebUI(AppCase):
         self.api("titles", {"key": key, "action": "exclude"})
         self.wait_for(lambda: "Other%20Film" not in self.movies_listing() and "The%20Movie" in self.movies_listing())
 
+    def test_merge_versions(self):
+        self.wait_sizes(6)
+        r = self.api("settings", {"merge_versions": True})
+        self.assertTrue(r["warnings"])
+        folder = "Movies/The%20Movie%20(2020)%20%7Btmdb-123%7D/"
+        self.wait_for(lambda: "Version%203" in get(self.url(folder))[2].decode())
+        listing = get(self.url(folder))[2].decode()
+        self.assertIn("The%20Movie%20%282020%29.mkv", listing)
+        self.assertIn("The%20Movie%20%282020%29%20-%20Version%203.mkv", listing)
+
+    def test_watchlist(self):
+        self.wait_sizes(6)
+        self.stop_app()
+        mock = f"http://127.0.0.1:{self.mock.server_port}"
+        self.start_app(WATCHLIST_PLEX_API=mock, TRAKT_API=mock, PLEX_TOKEN="plextok", WATCHLIST_PLEX="true",
+                       TRAKT_CLIENT_ID="cid", TRAKT_LIST="https://trakt.tv/users/bob/watchlist")
+        self.api("settings", {"mode": "selected"})
+        self.wait_for(lambda: "The%20Movie" not in self.movies_listing())
+        self.wait_for(lambda: "Other%20Film" in self.movies_listing())
+        self.assertNotIn("Broken", self.movies_listing())
+        self.assertIn("My%20Show", get(self.url("TV%20Shows/"))[2].decode())  # matched by TMDB id
+        wl = self.api("settings")["_readonly"]["watchlist"]
+        self.assertEqual(wl["count"], {"plex": 2, "trakt": 1})
+        self.assertEqual(self.api("settings")["trakt_client_id"], "********")
+        # a token Plex refuses keeps what was there and says why
+        self.api("settings", {"plex_token": "wrong"})
+        self.wait_for(lambda: self.api("settings")["_readonly"]["watchlist"]["count"].get("plex") == "token not accepted")
+        self.assertIn("Other%20Film", self.movies_listing())
+
     def test_settings_roundtrip_and_secrets(self):
         s = self.api("settings")
         self.assertEqual(s["password"], "********")
