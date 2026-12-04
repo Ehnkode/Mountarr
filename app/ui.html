@@ -468,6 +468,8 @@
           <h3>General</h3>
           <div class="field inline"><label>Check for updates<span class="hint">Asks GitHub twice a day for the latest version number. Nothing about you or your library is sent.</span></label>
             <label class="switch"><input type="checkbox" name="update_check"><i></i></label></div>
+          <div class="field inline"><label>Detailed log<span class="hint">Also logs every read with its position and how much came from the source.</span></label>
+            <label class="switch"><input type="checkbox" name="debug"><i></i></label></div>
           <div class="divider"></div>
           <div class="kv" id="ro2"></div>
         </div>
@@ -828,10 +830,17 @@ async function loadActivity() {
   const mb = b => b >= 1e6 ? (b / 1e6).toFixed(b >= 1e7 ? 0 : 1) + ' MB' : b ? Math.max(1, Math.round(b / 1e3)) + ' KB' : '';
   const secs = n => n < 60 ? Math.round(n) + ' s' : Math.round(n / 60) + ' min';
   const row = (r, live) => {
-    const src = r.kind === 'probe' ? '' : r.kind === 'prefetch' ? 'into cache'
-      : r.cached ? '<span class="src">from cache</span>' : '<span class="src up">from source</span>';
-    const at = r.kind === 'probe' || r.kind === 'prefetch' || r.at == null ? '' : 'at ' + r.at + '%';
-    const parts = [src, at, mb(r.bytes), live ? secs(r.seconds) : secs(r.ago) + ' ago'].filter(Boolean).join(' · ');
+    // where the reads started: "start", "end", "+3 MB", "end −8 MB" or a percentage in the middle
+    const where = o => o < 512e3 ? 'start' : o < 200e6 ? '+' + mb(o) : r.size - o < 512e3 ? 'end'
+      : r.size - o < 200e6 ? 'end −' + mb(r.size - o) : Math.round(o * 100 / r.size) + '%';
+    const at = r.kind === 'probe' || r.kind === 'prefetch' || !r.size || !(r.ats || []).length ? ''
+      : 'read at ' + [...new Set(r.ats.map(where))].join(', ');
+    const fromSrc = Math.min(r.src || 0, r.bytes);
+    const src = r.kind === 'probe' ? '' : r.kind === 'prefetch' ? ['into cache', mb(r.bytes)].filter(Boolean).join(' · ')
+      : !fromSrc ? `<span class="src">${mb(r.bytes)} from cache</span>`
+      : fromSrc >= r.bytes * 0.98 ? `<span class="src up">${mb(r.bytes)} from source</span>`
+      : `<span class="src">${mb(r.bytes - fromSrc)} from cache</span> + <span class="src up">${mb(fromSrc)} from source</span>`;
+    const parts = [at, r.bytes || r.kind === 'prefetch' ? src : '', live ? secs(r.seconds) : secs(r.ago) + ' ago'].filter(Boolean).join(' · ');
     return `<div class="act-row ${live ? 'live' : 'old'}"><span class="act-kind k-${r.kind}"><i></i>${esc(r.label)}</span>`
       + `<span class="act-title" title="${esc(r.path)}">${esc(r.title)}</span><span class="act-meta">${parts}</span></div>`;
   };

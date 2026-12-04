@@ -159,7 +159,7 @@ class Config:
         "movies_dir": ("movies_dir", str, None), "series_dir": ("series_dir", str, None),
         "enable_movies": ("enable_movies", bool, None), "enable_series": ("enable_series", bool, None),
         "name_strip_regex": ("name_strip_regex", str, None), "add_tmdb_tag": ("add_tmdb_tag", bool, None),
-        "merge_versions": ("merge_versions", bool, None),
+        "merge_versions": ("merge_versions", bool, None), "debug": ("debug", bool, None),
         "watchlist_plex": ("watchlist_plex", bool, None), "trakt_client_id": ("trakt_client_id", str, None),
         "trakt_list": ("trakt_list", str, None),
         "catalog_refresh_hours": ("catalog_refresh_h", float, None),
@@ -723,16 +723,19 @@ class Activity:
         with self.lock:
             self.seq += 1
             self.now[self.seq] = {"kind": kind, "path": f.get("path", ""), "start": time.time(),
-                                  "bytes": 0, "cached": cached}
+                                  "bytes": 0, "src": 0, "cached": cached}
             return self.seq
 
-    def update(self, aid, kind=None, add=0, cached=None, at=None):
+    def update(self, aid, kind=None, add=0, cached=None, at=None, src=0):
+        """add: bytes sent to the reader; src: of those, bytes that came from the source."""
         with self.lock:
             a = self.now.get(aid)
             if a:
                 a["bytes"] += add
+                a["src"] += src
                 if at is not None:
-                    a["at"] = at
+                    a["at"], a["size"] = at
+                    a["ats"] = [a["at"]]
                 if kind:
                     a["kind"] = kind
                 if cached is not None:
@@ -744,12 +747,16 @@ class Activity:
             if not a:
                 return
             a["end"] = time.time()
+            if a["kind"] in ("play", "scan") and "at" in a:
+                at, size = a["at"], a.get("size") or 0
+                dlog(f"Read {self.title(a['path'])}: from byte {at:,} of {size:,}, {a['bytes']:,} bytes sent, "
+                     f"{a['src']:,} from the source, {a['end'] - a['start']:.1f}s")
             if a["kind"] == "play" and a["end"] - a["start"] < 5 and a["bytes"] < 32 * 1024 * 1024:
                 a["kind"] = "scan"  # a short read past the cached start: a scanner, not a viewer
             last = self.recent[0] if self.recent else None
             if last and last["path"] == a["path"] and last["kind"] == a["kind"] and a["end"] - last["end"] < 30:
-                last.update(end=a["end"], bytes=last["bytes"] + a["bytes"], cached=last["cached"] and a["cached"],
-                            at=min(last.get("at", 0), a.get("at", 0)))
+                last.update(end=a["end"], bytes=last["bytes"] + a["bytes"], src=last["src"] + a["src"],
+                            cached=last["cached"] and a["cached"], ats=last.get("ats", []) + a.get("ats", []))
                 return  # one scanner reading start and end of the same file: one line
             self.recent.appendleft(a)
 
@@ -769,7 +776,8 @@ class Activity:
             if a["kind"] == "play" and not done and t - a["start"] < 5:
                 label = "Reading"  # too early to tell playback from a scanner
             return {"kind": a["kind"], "label": label, "title": self.title(a["path"]),
-                    "path": a["path"], "bytes": a["bytes"], "cached": a["cached"], "at": a.get("at"),
+                    "path": a["path"], "bytes": a["bytes"], "src": a.get("src", 0), "cached": a["cached"],
+                    "ats": sorted(set(a.get("ats", [])))[:6], "size": a.get("size"),
                     "seconds": round((a["end"] if done else t) - a["start"], 1),
                     "ago": round(t - a["end"]) if done else None}
         # several playback pieces of one file are one line
@@ -2168,7 +2176,7 @@ class Handler(BaseHTTPRequestHandler):
             size = S.sizes.get(f["key"])
             m = re.match(r"bytes=(\d+)-", self.headers.get("Range") or "")
             if size:  # where in the file the read starts, for the activity view
-                ACT.update(self.aid, at=min(100, int(m.group(1)) * 100 // size) if m else 0)
+                ACT.update(self.aid, at=(int(m.group(1)) if m else 0, size))
             if C.chunk_size > 0 and size and HC.limit and HC.loaded:
                 start, end, partial = self.parse_range(size)
                 if start >= size or start > end:
@@ -2253,6 +2261,8 @@ class Handler(BaseHTTPRequestHandler):
                 data = self.fetch_part(f, name, 0, min(HC.head, stop))
                 if data is None:
                     return
+                ACT.update(self.aid, src=len(data))
+            pre = len(data)
             while start >= len(data) and len(data) < stop:
                 data = self.grow_head(f, name, data, stop)
                 if data is None:
@@ -2266,6 +2276,7 @@ class Handler(BaseHTTPRequestHandler):
                 data = self.fetch_part(f, name, first, stop)  # missing, or end part too short: (re)load
                 if data is None:
                     return
+                ACT.update(self.aid, src=len(data))
             else:
                 return self.send_simple(503)
             first = stop - len(data)
@@ -2275,7 +2286,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
         self.file_headers(f)
         self.end_headers()
-        pos, grown = start, False
+        pos, grown = start, part == "h" and len(data) > pre
+        if grown:
+            ACT.update(self.aid, src=len(data) - pre)
         while True:
             last = min(end, first + len(data) - 1)
             try:
@@ -2290,6 +2303,7 @@ class Handler(BaseHTTPRequestHandler):
             more = self.grow_head(f, name, data, stop)
             if more is None:
                 break
+            ACT.update(self.aid, src=len(more) - len(data))
             data, grown = more, True
         if part == "h":
             # a scanner stops after the header, a player keeps reading: prefetch only for scanners
@@ -2374,7 +2388,7 @@ class Handler(BaseHTTPRequestHandler):
                     if not chunk:
                         break
                     pos += len(chunk)
-                    ACT.update(self.aid, add=len(chunk))
+                    ACT.update(self.aid, add=len(chunk), src=len(chunk))
                     if client_ok:
                         try:
                             self.wfile.write(chunk)
