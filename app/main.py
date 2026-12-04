@@ -525,7 +525,7 @@ class HeaderCache:
 
     @property
     def limit(self):
-        return int(max(0.0, C.header_cache_gb) * 1024 ** 3)
+        return int(max(0.0, C.header_cache_gb) * 1e9)
 
     def load(self):
         try:
@@ -542,7 +542,7 @@ class HeaderCache:
                 self.total = sum(v[0] for v in idx.values())
                 self.loaded = True
             if idx:
-                log(f"Header cache: {len(idx)} parts, {self.total / 1024 ** 3:.1f} GB")
+                log(f"Header cache: {len(idx)} parts, {self.total / 1e9:.1f} GB")
             self.trim()
         except OSError as e:
             log("Header cache unavailable:", e)
@@ -627,8 +627,11 @@ class HeaderCache:
     def info(self):
         with self.lock:
             n = self.hits + self.misses
-            return {"enabled": bool(self.limit), "files": len(self.index), "bytes": self.total,
-                    "limit": self.limit, "hit_rate": round(self.hits / n, 3) if n else None}
+            out = {"enabled": bool(self.limit), "files": len(self.index), "bytes": self.total,
+                   "limit": self.limit, "hit_rate": round(self.hits / n, 3) if n else None}
+        # what the whole library would take: every start, and the end for about half the files
+        out["full_size"] = len(S.visible) * (CACHE_HEAD + CACHE_TAIL // 2)
+        return out
 
 
 HC = HeaderCache()
