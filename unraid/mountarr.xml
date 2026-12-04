@@ -23,6 +23,8 @@ Mounts the tree itself: map /mnt/addons/mountarr into Plex as /mountarr (Read On
   <Changes>
 ### 1.4.0
 - Header cache: the start and end of every file are kept on disk (Settings, Connections, default 20 GB). A library scan now needs about one request to the source per file instead of three to five, and a rescan needs none
+- Prefetch: while Plex analyses one file, the start and end of the next ones are loaded over idle connections (Settings, Connections). In tests a first scan took less than half the time of 1.3.0
+- New titles: the size lookup fetches the start of the file right away, so the first scan doesn't need it again
 - Stopping Plex or Docker no longer hangs while the source is overloaded: reads wait at most 10 seconds for a free connection and rclone no longer retries three times
 - Many failed size lookups in a row count as an overloaded source: the titles are retried later instead of being marked unreachable
 - The log no longer shows a long error when a client drops its connection

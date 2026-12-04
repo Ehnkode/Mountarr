@@ -374,6 +374,8 @@
             <span class="unit"><input type="number" step="1" min="0" name="chunk_mb"><em>MB</em></span></div>
           <div class="field inline"><label>Header cache<span class="hint">Keeps the start and end of every file, so library scans need almost no connections. 0 turns it off.<b id="hc-need" style="font-weight:600"></b></span></label>
             <span class="unit"><input type="number" step="1" min="0" name="header_cache_gb"><em>GB</em></span></div>
+          <div class="field inline"><label>Prefetch<span class="hint">While the media server analyses one file, the start and end of the next ones are loaded over idle connections.</span></label>
+            <label class="switch"><input type="checkbox" name="prefetch"><i></i></label></div>
         </div>
 
         <div class="pane" data-pane="lib">

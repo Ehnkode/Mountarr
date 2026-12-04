@@ -111,6 +111,7 @@ class Config:
         self.probe_delay = float(_env("PROBE_DELAY_SECONDS", "0.5"))
         self.chunk_size = int(float(_env("CHUNK_MB", "8")) * 1024 * 1024)  # 0 = plain passthrough
         self.header_cache_gb = float(_env("HEADER_CACHE_GB", "20"))  # start/end of each file on disk, 0 = off
+        self.prefetch = _env_bool("PREFETCH", True)  # load the next files' start/end while a scanner works
         self.upstream_timeout = float(_env("UPSTREAM_TIMEOUT_SECONDS", "30"))
         self.save_interval = float(_env("SAVE_INTERVAL_SECONDS", "300"))
 
@@ -158,6 +159,7 @@ class Config:
         "probe_delay_seconds": ("probe_delay", float, None),
         "chunk_mb": ("chunk_size", float, 1024 * 1024),
         "header_cache_gb": ("header_cache_gb", float, None),
+        "prefetch": ("prefetch", bool, None),
         "plex_url": ("plex_url", str, None), "plex_token": ("plex_token", str, None),
         "plex_library_path": ("plex_library_path", str, None),
         "plex_section_movies": ("plex_section_movies", str, None),
@@ -431,9 +433,27 @@ def creds_path():
     return f"{urllib.parse.quote(C.user, safe='')}/{urllib.parse.quote(C.password, safe='')}"
 
 
-def probe_size(url):
+def probe_size(url, keep_head=None):
     """Real size via HEAD, fallback GET Range 0-0. None = not determinable for this file.
+    With keep_head(size) -> cache part name, the start of the file is fetched right away and
+    kept in the header cache: the media server's first read then costs nothing.
     Raises UpstreamDown only when the upstream itself is unreachable."""
+    if keep_head:
+        try:
+            with upstream_request(url, "GET", {"Range": f"bytes=0-{CACHE_HEAD - 1}"}) as r:
+                m = re.search(r"/(\d+)\s*$", r.headers.get("Content-Range", ""))
+                if r.status == 206 and m and int(m.group(1)) >= MIN_VALID_SIZE:
+                    size = int(m.group(1))
+                    data = r.read(CACHE_HEAD + 1)
+                    if len(data) == min(CACHE_HEAD, size):
+                        HC.put(keep_head(size), data)
+                    return size
+        except Exception as e:
+            dlog("Range GET failed:", type(e).__name__)
+            if isinstance(e, urllib.error.HTTPError) and e.code in BUSY_CODES:
+                raise UpstreamBusy(e.code)
+            if unreachable(e):
+                raise UpstreamDown(str(e))
     try:
         with upstream_request(url, "HEAD") as r:
             cl = r.headers.get("Content-Length")
@@ -641,6 +661,142 @@ class HeaderCache:
 HC = HeaderCache()
 
 
+class NoSlot(Exception):
+    pass
+
+
+def load_part(f, name, first, stop, turn):
+    """Bytes first..stop-1 of a file in one upstream request, stored in the header cache.
+    `turn(f)` is a context manager that yields a truthy value once a connection slot is ours.
+    Concurrent loaders of the same part wait for the first one. None = bad upstream answer."""
+    while True:
+        with HC.lock:
+            ev = HC.inflight.get(name)
+            if ev is None:
+                ev = HC.inflight[name] = threading.Event()
+                break
+        ev.wait(60)
+        data = HC.get(name)
+        if data is not None and len(data) >= stop - first:
+            return data
+    try:
+        with turn(f) as ok:
+            if not ok:
+                raise NoSlot()
+            with upstream_request(f["url"], "GET", {"Range": f"bytes={first}-{stop - 1}"}) as r:
+                if r.status != 206:
+                    log("Upstream error: range request ignored (status", r.status, ")")
+                    return None
+                data = r.read(stop - first + 1)
+            if len(data) != stop - first:
+                return None
+            HC.put(name, data)
+            return data
+    finally:
+        with HC.lock:
+            HC.inflight.pop(name, None)
+        ev.set()
+
+
+class Prefetcher:
+    """Library scanners read file after file in listing order. While one file is analysed,
+    load the start and end of the next ones over idle connections, so the scanner finds them
+    in the cache. Pauses itself when the prefetched parts don't get used."""
+    AHEAD = 6
+
+    def __init__(self):
+        self.cv = threading.Condition()
+        self.queue = deque()
+        self.last = None
+        self.fetched = deque(maxlen=40)  # (name, time) of prefetched head parts
+        self.used = set()
+        self.paused_until = 0.0
+        self.tail = CACHE_TAIL  # learned: how far from the end scanners start reading
+        self.loading = None  # head part being prefetched right now
+
+    def saw(self, path, name, hit):
+        """A reader asked for the start of `path` (cache part `name`)."""
+        if name == self.loading or (hit and name in {n for n, _ in self.fetched}):
+            self.used.add(name)
+        if path == self.last:
+            return
+        self.last = path
+        with S.lock:
+            i = S.order_idx.get(path)
+            nxt = S.order[i + 1:i + 1 + self.AHEAD] if i is not None else []
+        with self.cv:
+            self.queue = deque(nxt)  # the scanner's newest position wins
+            self.cv.notify()
+
+    def saw_tail(self, size, start):
+        need = size - start
+        if need > self.tail:
+            self.tail = min(CACHE_TAIL_MAX, need + (-need) % (1024 * 1024))
+
+    def useful(self):
+        old = [n for n, t in self.fetched if time.time() - t > 120]  # had time to be used
+        if len(old) < 20:
+            return True
+        return sum(n in self.used for n in old) >= len(old) // 4
+
+    @contextlib.contextmanager
+    def turn(self, f):
+        got = S.slots.try_acquire_probe()
+        try:
+            yield got
+        finally:
+            if got:
+                S.slots.release_probe()
+
+    def loop(self):
+        while True:
+            with self.cv:
+                while not self.queue:
+                    self.cv.wait()
+                path = self.queue.popleft()
+            if not C.prefetch or not HC.limit or not HC.loaded or time.time() < max(S.down_until, self.paused_until):
+                continue
+            if not self.useful():
+                log("Prefetch: the scanner doesn't read in listing order, pausing prefetch for 30 minutes")
+                self.paused_until = time.time() + 1800
+                self.fetched.clear()
+                self.used.clear()
+                continue
+            with S.lock:
+                f = S.files.get(path)
+                size = S.sizes.get(f["key"]) if f else None
+            if not size:
+                continue
+            parts = [HC.region(size, 0)]
+            if size > CACHE_HEAD:
+                parts.append(HC.region(size, max(size - self.tail, CACHE_HEAD)))
+            for part, first, stop in parts:
+                name = HC.name(f, size, part)
+                with HC.lock:
+                    have = HC.index.get(name)
+                if have and have[0] >= stop - first:
+                    continue
+                for _ in range(20):  # wait up to 10 s for an idle connection
+                    try:
+                        self.loading = name if part == "h" else None
+                        load_part(f, name, first, stop, self.turn)
+                        if part == "h":
+                            self.fetched.append((name, time.time()))
+                        break
+                    except NoSlot:
+                        time.sleep(0.5)
+                    except Exception as e:
+                        dlog("Prefetch failed:", type(e).__name__)
+                        if isinstance(e, urllib.error.HTTPError) and e.code in BUSY_CODES:
+                            S.mark_down(e, message=f"{BUSY_MSG} (HTTP {e.code}), pausing size lookups for 60s")
+                        break
+                    finally:
+                        self.loading = None
+
+
+PF = Prefetcher()
+
+
 # --------------------------------------------------------------------------- #
 # State
 # --------------------------------------------------------------------------- #
@@ -660,6 +816,8 @@ class State:
         self.files = {}         # path -> {key,url,mtime}
         self.tree = {"": {}}    # dir -> {name: is_dir}
         self.visible = set()    # listed file paths
+        self.order = []         # visible paths in listing order (for prefetching)
+        self.order_idx = {}     # path -> index in order
         self.pending = deque()  # files waiting for a size probe
         self.in_flight = set()
         self.dirty_state = False
@@ -814,6 +972,7 @@ class State:
             if on:
                 tree[""].setdefault(top, True)
                 tree.setdefault(top, {})
+        order = sorted(visible, key=lambda p: [x.lower() for x in p.split("/")])
 
         with self.lock:
             if C.scan_enabled and not initial:
@@ -821,6 +980,8 @@ class State:
                     parts = p.split("/")
                     self.plex_new.setdefault("/".join(parts[:2]), now)  # movie / show folder
             self.files, self.tree, self.visible, self.pending = files, tree, visible, pending
+            self.order = order
+            self.order_idx = {p: i for i, p in enumerate(order)}
             self.dirty_tree = self.structure_changed = False
         if C.strm_enabled:
             strm_schedule(files)
@@ -1421,8 +1582,12 @@ def probe_loop(idx):
                 S.pending.appendleft(f)
             time.sleep(1)
             continue
+        # new titles (queue short, cache not full): fetch the start right away
+        keep = None
+        if HC.limit and HC.loaded and len(S.pending) < 500 and HC.total < HC.limit:
+            keep = lambda n, g=f: HC.name(g, n, "h")  # noqa: E731
         try:
-            size = probe_size(f["url"])
+            size = probe_size(f["url"], keep)
         except UpstreamDown as e:
             busy = isinstance(e, UpstreamBusy)
             with S.lock:
@@ -1615,7 +1780,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_simple(404, "text/plain", b"not found\n", head)
         if head:
             return self.send_file_head(f)
-        return self.stream_file(f)
+        return self.stream_file(f, path)
 
     def send_listing(self, path, children, head):
         rows = []
@@ -1682,7 +1847,7 @@ class Handler(BaseHTTPRequestHandler):
                 if rec in S.streams:
                     S.streams.remove(rec)
 
-    def stream_file(self, f):
+    def stream_file(self, f, path=None):
         try:
             size = S.sizes.get(f["key"])
             if C.chunk_size > 0 and size and HC.limit and HC.loaded:
@@ -1691,7 +1856,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_simple(416, extra={"Content-Range": f"bytes */{size}"})
                 reg = HC.region(size, start)
                 if reg:
-                    return self.stream_cached(f, size, start, end, partial, reg)
+                    return self.stream_cached(f, size, start, end, partial, reg, path)
             with self.upstream_turn(f) as rec:
                 if rec is None:
                     return self.send_simple(503)
@@ -1712,43 +1877,18 @@ class Handler(BaseHTTPRequestHandler):
         return self.send_simple(502)
 
     def fetch_part(self, f, name, first, stop):
-        """Load bytes first..stop-1 in one upstream request and keep them in the header cache.
-        Concurrent readers of the same part wait for the first one."""
-        while True:
-            with HC.lock:
-                ev = HC.inflight.get(name)
-                if ev is None:
-                    ev = HC.inflight[name] = threading.Event()
-                    break
-            ev.wait(60)
-            data = HC.get(name)
-            if data is not None:
-                return data
+        """Load a cache part for this reader (one upstream request), sends an error on failure."""
         try:
-            with self.upstream_turn(f) as rec:
-                if rec is None:
-                    self.send_simple(503)
-                    return None
-                try:
-                    r = upstream_request(f["url"], "GET", {"Range": f"bytes={first}-{stop - 1}"})
-                except Exception as e:
-                    self.upstream_error(e)
-                    return None
-                with r:
-                    if r.status != 206:
-                        log("Upstream error: range request ignored (status", r.status, ")")
-                        self.send_simple(502)
-                        return None
-                    data = r.read(stop - first + 1)
-                if len(data) != stop - first:
-                    self.send_simple(502)
-                    return None
-                HC.put(name, data)
-                return data
-        finally:
-            with HC.lock:
-                HC.inflight.pop(name, None)
-            ev.set()
+            data = load_part(f, name, first, stop, self.upstream_turn)
+        except NoSlot:
+            self.send_simple(503)
+            return None
+        except Exception as e:
+            self.upstream_error(e)
+            return None
+        if data is None:
+            self.send_simple(502)
+        return data
 
     def client_gone(self, wait):
         """True when the client closed the connection within `wait` seconds. A scanner closes
@@ -1759,10 +1899,14 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             return True
 
-    def stream_cached(self, f, size, start, end, partial, reg):
+    def stream_cached(self, f, size, start, end, partial, reg, path):
         part, first, stop = reg
         name = HC.name(f, size, part)
         data = HC.get(name)
+        if part == "h":
+            PF.saw(path, name, data is not None)
+        else:
+            PF.saw_tail(size, start)
         for _ in range(3):
             if data is not None and (len(data) == stop if part == "h" else size - len(data) <= start):
                 break
@@ -2207,6 +2351,7 @@ def main():
     signal.signal(signal.SIGINT, stop)
 
     threading.Thread(target=HC.load, daemon=True).start()
+    threading.Thread(target=PF.loop, daemon=True).start()
     threading.Thread(target=maintenance_loop, daemon=True).start()
     threading.Thread(target=series_loop, daemon=True).start()
     threading.Thread(target=update_loop, daemon=True).start()

@@ -178,14 +178,15 @@ class TestStreaming(AppCase):
         self.wait_sizes(6)
         H, D, N = mock_xtream.MockHandler, mock_xtream.DATA, mock_xtream.SIZE
 
-        def movie_gets():
-            return [r for m, p, r in H.requests if m == "GET" and "/movie/" in p]
+        def movie_gets():  # requests for this file only (prefetch loads the next ones)
+            return [r for m, p, r in H.requests if m == "GET" and p.endswith("/2.mp4")]
 
         H.requests = []
         for _ in range(2):
             self.assertEqual(get(self.url(self.F), {"Range": "bytes=0-99999"})[2], D[:100000])
             self.assertEqual(get(self.url(self.F), {"Range": f"bytes={N - 50000}-"})[2], D[N - 50000:N])
-        self.assertEqual(movie_gets(), ["bytes=0-4194303", f"bytes={N - 2097152}-{N - 1}"])
+        # the start came with the size lookup, only the end is fetched
+        self.assertEqual(movie_gets(), [f"bytes={N - 2097152}-{N - 1}"])
         # a scanner reading further from the end grows the end part once
         H.requests = []
         for _ in range(2):
@@ -204,7 +205,7 @@ class TestStreaming(AppCase):
         self.assertEqual(movie_gets(), [])
         hc = self.status()["header_cache"]
         self.assertTrue(hc["enabled"])
-        self.assertEqual(hc["files"], 2)
+        self.assertGreaterEqual(hc["files"], 2)
 
     def test_auth_token(self):
         self.stop_app()
