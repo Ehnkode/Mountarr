@@ -38,7 +38,7 @@ RCLONE_HTTP_URL="${MOUNTARR_URL%/}/" rclone mount :http: "$MOUNT" \
   --buffer-size 2M \
   --vfs-read-chunk-size 32M --vfs-read-chunk-size-limit 512M \
   --checkers 4 --transfers 2 \
-  --timeout 1m --contimeout 15s --low-level-retries 3 \
+  --timeout 1m --contimeout 15s --low-level-retries 1 \
   --log-file "$LOG" --log-level NOTICE \
   --daemon
 

@@ -27,14 +27,18 @@ Key ideas
   * One upstream connection per file: when a player/scanner seeks, the older
     connection to the same file is closed instead of queued.
 """
+import contextlib
+import hashlib
 import hmac
 import json
 import os
 import re
+import select
 import shutil
 import signal
 import socket
 import subprocess
+import sys
 import threading
 import time
 import unicodedata
@@ -47,7 +51,7 @@ from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "Mountarr"
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 REPO = "Ehnkode/Mountarr"
 
 
@@ -106,6 +110,8 @@ class Config:
             self.probe_workers = min(self.probe_workers, self.connection_limit - 1)
         self.probe_delay = float(_env("PROBE_DELAY_SECONDS", "0.5"))
         self.chunk_size = int(float(_env("CHUNK_MB", "8")) * 1024 * 1024)  # 0 = plain passthrough
+        self.header_cache_gb = float(_env("HEADER_CACHE_GB", "20"))  # start/end of each file on disk, 0 = off
+        self.prefetch = _env_bool("PREFETCH", True)  # load the next files' start/end while a scanner works
         self.upstream_timeout = float(_env("UPSTREAM_TIMEOUT_SECONDS", "30"))
         self.save_interval = float(_env("SAVE_INTERVAL_SECONDS", "300"))
 
@@ -152,6 +158,8 @@ class Config:
         "connection_limit": ("connection_limit", int, None), "probe_workers": ("probe_workers", int, None),
         "probe_delay_seconds": ("probe_delay", float, None),
         "chunk_mb": ("chunk_size", float, 1024 * 1024),
+        "header_cache_gb": ("header_cache_gb", float, None),
+        "prefetch": ("prefetch", bool, None),
         "plex_url": ("plex_url", str, None), "plex_token": ("plex_token", str, None),
         "plex_library_path": ("plex_library_path", str, None),
         "plex_section_movies": ("plex_section_movies", str, None),
@@ -266,6 +274,10 @@ SECURITY_HEADERS = {
                                "style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'",
 }
 FIRST_PIECE = 512 * 1024  # first upstream piece of every read, doubled until CHUNK_MB
+STREAM_WAIT = 10  # seconds a read may wait for a free upstream connection
+CACHE_HEAD = 4 * 1024 * 1024  # what media analysis reads at the start (plus rclone read-ahead)
+CACHE_TAIL = 2 * 1024 * 1024  # MP4 index / MKV cues at the end of the file (at least this much)
+CACHE_TAIL_MAX = 16 * 1024 * 1024  # reads starting this close to the end are cached too
 MIN_VALID_SIZE = 1024 * 1024  # anything below 1 MB is treated as an error page / placeholder
 
 MIME = {
@@ -385,6 +397,18 @@ class UpstreamDown(Exception):
     """Upstream refuses connections / cannot be resolved."""
 
 
+class UpstreamBusy(UpstreamDown):
+    """Upstream answers "too many requests": it is at its connection limit, not the title's fault."""
+
+    def __init__(self, code):
+        super().__init__(f"HTTP {code}")
+        self.code = code
+
+
+BUSY_CODES = (429,)  # 503 etc. can also mean a dead link, so those still count against the title
+BUSY_MSG = "Source busy"
+
+
 def unreachable(e):
     r = getattr(e, "reason", e)
     return isinstance(r, (ConnectionRefusedError, socket.gaierror)) or isinstance(e, ConnectionRefusedError)
@@ -409,9 +433,27 @@ def creds_path():
     return f"{urllib.parse.quote(C.user, safe='')}/{urllib.parse.quote(C.password, safe='')}"
 
 
-def probe_size(url):
+def probe_size(url, keep_head=None):
     """Real size via HEAD, fallback GET Range 0-0. None = not determinable for this file.
+    With keep_head(size) -> cache part name, the start of the file is fetched right away and
+    kept in the header cache: the media server's first read then costs nothing.
     Raises UpstreamDown only when the upstream itself is unreachable."""
+    if keep_head:
+        try:
+            with upstream_request(url, "GET", {"Range": f"bytes=0-{CACHE_HEAD - 1}"}) as r:
+                m = re.search(r"/(\d+)\s*$", r.headers.get("Content-Range", ""))
+                if r.status == 206 and m and int(m.group(1)) >= MIN_VALID_SIZE:
+                    size = int(m.group(1))
+                    data = r.read(CACHE_HEAD + 1)
+                    if len(data) == min(CACHE_HEAD, size):
+                        HC.put(keep_head(size), data)
+                    return size
+        except Exception as e:
+            dlog("Range GET failed:", type(e).__name__)
+            if isinstance(e, urllib.error.HTTPError) and e.code in BUSY_CODES:
+                raise UpstreamBusy(e.code)
+            if unreachable(e):
+                raise UpstreamDown(str(e))
     try:
         with upstream_request(url, "HEAD") as r:
             cl = r.headers.get("Content-Length")
@@ -433,6 +475,8 @@ def probe_size(url):
         # HTTP errors / timeouts usually affect only this title -> count as failure,
         # never block the whole queue on one broken file.
         dlog("Range GET failed:", type(e).__name__)
+        if isinstance(e, urllib.error.HTTPError) and e.code in BUSY_CODES:
+            raise UpstreamBusy(e.code)
         if unreachable(e):
             raise UpstreamDown(str(e))
     return None
@@ -481,6 +525,297 @@ class Slots:
 
 
 # --------------------------------------------------------------------------- #
+# Header cache
+# --------------------------------------------------------------------------- #
+class HeaderCache:
+    """Keeps the start and the end of every file on disk. Media analysis (Plex, Jellyfin, Emby)
+    only reads these parts, so a scan costs one upstream request per file and a rescan none.
+    Least recently used parts are dropped when the size limit is reached."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.index = {}  # name -> [bytes, last use]
+        self.total = 0
+        self.hits = self.misses = 0
+        self.loaded = False
+        self.inflight = {}  # name -> Event, one upstream fetch per part
+
+    @property
+    def dir(self):
+        return os.path.join(C.data_dir, "cache")
+
+    @property
+    def limit(self):
+        return int(max(0.0, C.header_cache_gb) * 1e9)
+
+    def load(self):
+        try:
+            os.makedirs(self.dir, exist_ok=True)
+            idx = {}
+            for e in os.scandir(self.dir):
+                if e.name.endswith(".part") and e.is_file():
+                    st = e.stat()
+                    idx[e.name] = [st.st_size, st.st_mtime]
+                elif e.name.endswith(".tmp"):
+                    os.remove(e.path)
+            with self.lock:
+                self.index = idx
+                self.total = sum(v[0] for v in idx.values())
+                self.loaded = True
+            if idx:
+                log(f"Header cache: {len(idx)} parts, {self.total / 1e9:.1f} GB")
+            self.trim()
+        except OSError as e:
+            log("Header cache unavailable:", e)
+
+    @staticmethod
+    def region(size, start):
+        """(part, first byte, end byte exclusive) of the cached part that would hold `start`,
+        else None. The end part grows to wherever the scanner starts reading (up to CACHE_TAIL_MAX),
+        so its first byte is only a minimum here."""
+        head = min(CACHE_HEAD, size)
+        if start < head:
+            return "h", 0, head
+        if size > head and start >= max(size - CACHE_TAIL_MAX, head):
+            first = min(start - start % (1024 * 1024), size - CACHE_TAIL)
+            return "t", max(first, head), size
+        return None
+
+    @staticmethod
+    def name(f, size, part):
+        h = hashlib.sha1(f["url"].split("/", 3)[-1].encode()).hexdigest()[:20]
+        return f"{h}-{size}-{part}.part"
+
+    def get(self, name):
+        if not self.loaded or not self.limit:
+            return None
+        with self.lock:
+            if name not in self.index:
+                self.misses += 1
+                return None
+        try:
+            with open(os.path.join(self.dir, name), "rb") as fh:
+                data = fh.read()
+        except OSError:
+            with self.lock:
+                v = self.index.pop(name, None)
+                self.total -= v[0] if v else 0
+            return None
+        now = time.time()
+        with self.lock:
+            self.hits += 1
+            if name in self.index:
+                self.index[name][1] = now
+        try:
+            os.utime(os.path.join(self.dir, name), (now, now))  # keeps the LRU order across restarts
+        except OSError:
+            pass
+        return data
+
+    def put(self, name, data):
+        if not self.loaded or not self.limit:
+            return
+        path = os.path.join(self.dir, name)
+        try:
+            with open(path + ".tmp", "wb") as fh:
+                fh.write(data)
+            os.replace(path + ".tmp", path)
+        except OSError as e:
+            dlog("Header cache write failed:", e)
+            return
+        with self.lock:
+            old = self.index.get(name)
+            self.total += len(data) - (old[0] if old else 0)
+            self.index[name] = [len(data), time.time()]
+        if self.total > self.limit:
+            self.trim()
+
+    def trim(self):
+        with self.lock:
+            if self.total <= self.limit:
+                return
+            goal = self.limit * 0.9
+            drop = []
+            for name, (n, _) in sorted(self.index.items(), key=lambda kv: kv[1][1]):
+                if self.total <= goal:
+                    break
+                drop.append(name)
+                self.total -= n
+                del self.index[name]
+        for name in drop:
+            try:
+                os.remove(os.path.join(self.dir, name))
+            except OSError:
+                pass
+
+    def info(self):
+        with self.lock:
+            n = self.hits + self.misses
+            out = {"enabled": bool(self.limit), "files": len(self.index), "bytes": self.total,
+                   "limit": self.limit, "hit_rate": round(self.hits / n, 3) if n else None}
+        # what the whole library would take: every start, and the end for about half the files
+        out["full_size"] = len(S.visible) * (CACHE_HEAD + CACHE_TAIL // 2)
+        return out
+
+
+HC = HeaderCache()
+
+
+class NoSlot(Exception):
+    pass
+
+
+def load_part(f, name, first, stop, turn):
+    """Bytes first..stop-1 of a file in one upstream request, stored in the header cache.
+    `turn(f)` is a context manager that yields a truthy value once a connection slot is ours.
+    Concurrent loaders of the same part wait for the first one. None = bad upstream answer."""
+    while True:
+        with HC.lock:
+            ev = HC.inflight.get(name)
+            if ev is None:
+                ev = HC.inflight[name] = threading.Event()
+                break
+        ev.wait(60)
+        data = HC.get(name)
+        if data is not None and len(data) >= stop - first:
+            return data
+    try:
+        with turn(f) as ok:
+            if not ok:
+                raise NoSlot()
+            with upstream_request(f["url"], "GET", {"Range": f"bytes={first}-{stop - 1}"}) as r:
+                if r.status != 206:
+                    log("Upstream error: range request ignored (status", r.status, ")")
+                    return None
+                data = r.read(stop - first + 1)
+            if len(data) != stop - first:
+                return None
+            HC.put(name, data)
+            return data
+    finally:
+        with HC.lock:
+            HC.inflight.pop(name, None)
+        ev.set()
+
+
+class Prefetcher:
+    """Library scanners read file after file in listing order. While one file is analysed,
+    load the start and end of the next ones over idle connections, so the scanner finds them
+    in the cache. Pauses itself when the prefetched parts don't get used."""
+    AHEAD = 6
+
+    def __init__(self):
+        self.cv = threading.Condition()
+        self.queue = deque()
+        self.last = None
+        self.fetched = deque(maxlen=40)  # (name, time) of prefetched head parts
+        self.used = set()
+        self.paused_until = 0.0
+        self.tail = CACHE_TAIL  # learned: how far from the end scanners start reading
+        self.loading = None  # head part being prefetched right now
+        self.last_t = 0.0
+
+    def saw(self, path, name, hit):
+        """A reader asked for the start of `path` (cache part `name`)."""
+        if name == self.loading or (hit and name in {n for n, _ in self.fetched}):
+            self.used.add(name)
+        if path == self.last:
+            return
+        # a scanner moves from file to file; a single header read (a player opening one
+        # title) doesn't start prefetching
+        now = time.time()
+        scanning = self.last is not None and now - self.last_t < 60
+        self.last, self.last_t = path, now
+        if not scanning:
+            return
+        with S.lock:
+            i = S.order_idx.get(path)
+            nxt = S.order[i + 1:i + 1 + self.AHEAD] if i is not None else []
+        with self.cv:
+            self.queue = deque(nxt)  # the scanner's newest position wins
+            self.cv.notify()
+
+    def stop(self):
+        """Playback started: drop what was queued."""
+        self.last = None
+        with self.cv:
+            self.queue.clear()
+
+    def saw_tail(self, size, start):
+        need = size - start
+        if need > self.tail:
+            self.tail = min(CACHE_TAIL_MAX, need + (-need) % (1024 * 1024))
+
+    def useful(self):
+        old = [n for n, t in self.fetched if time.time() - t > 120]  # had time to be used
+        if len(old) < 20:
+            return True
+        return sum(n in self.used for n in old) >= len(old) // 4
+
+    @contextlib.contextmanager
+    def turn(self, f):
+        got = S.slots.try_acquire_probe()
+        try:
+            yield got
+        finally:
+            if got:
+                S.slots.release_probe()
+
+    def loop(self):
+        while True:
+            with self.cv:
+                while not self.queue:
+                    self.cv.wait()
+                path = self.queue.popleft()
+            if not C.prefetch or not HC.limit or not HC.loaded or time.time() < max(S.down_until, self.paused_until):
+                continue
+            with S.lock:
+                playing = any(x.get("chunked") and not x["cancel"] for x in S.streams)
+            if playing:  # someone is watching: leave the source alone
+                self.stop()
+                continue
+            if not self.useful():
+                log("Prefetch: the scanner doesn't read in listing order, pausing prefetch for 30 minutes")
+                self.paused_until = time.time() + 1800
+                self.fetched.clear()
+                self.used.clear()
+                continue
+            with S.lock:
+                f = S.files.get(path)
+                size = S.sizes.get(f["key"]) if f else None
+            if not size:
+                continue
+            parts = [HC.region(size, 0)]
+            if size > CACHE_HEAD:
+                parts.append(HC.region(size, max(size - self.tail, CACHE_HEAD)))
+            for part, first, stop in parts:
+                name = HC.name(f, size, part)
+                with HC.lock:
+                    have = HC.index.get(name)
+                if have and have[0] >= stop - first:
+                    continue
+                for _ in range(20):  # wait up to 10 s for an idle connection
+                    try:
+                        self.loading = name if part == "h" else None
+                        load_part(f, name, first, stop, self.turn)
+                        if part == "h":
+                            self.fetched.append((name, time.time()))
+                        break
+                    except NoSlot:
+                        time.sleep(0.5)
+                    except Exception as e:
+                        dlog("Prefetch failed:", type(e).__name__)
+                        if isinstance(e, urllib.error.HTTPError) and e.code in BUSY_CODES:
+                            S.mark_down(e, message=f"{BUSY_MSG} (HTTP {e.code}), pausing size lookups for 60s")
+                        break
+                    finally:
+                        self.loading = None
+
+
+PF = Prefetcher()
+
+
+# --------------------------------------------------------------------------- #
 # State
 # --------------------------------------------------------------------------- #
 class State:
@@ -499,6 +834,8 @@ class State:
         self.files = {}         # path -> {key,url,mtime}
         self.tree = {"": {}}    # dir -> {name: is_dir}
         self.visible = set()    # listed file paths
+        self.order = []         # visible paths in listing order (for prefetching)
+        self.order_idx = {}     # path -> index in order
         self.pending = deque()  # files waiting for a size probe
         self.in_flight = set()
         self.dirty_state = False
@@ -653,6 +990,7 @@ class State:
             if on:
                 tree[""].setdefault(top, True)
                 tree.setdefault(top, {})
+        order = sorted(visible, key=lambda p: [x.lower() for x in p.split("/")])
 
         with self.lock:
             if C.scan_enabled and not initial:
@@ -660,6 +998,8 @@ class State:
                     parts = p.split("/")
                     self.plex_new.setdefault("/".join(parts[:2]), now)  # movie / show folder
             self.files, self.tree, self.visible, self.pending = files, tree, visible, pending
+            self.order = order
+            self.order_idx = {p: i for i, p in enumerate(order)}
             self.dirty_tree = self.structure_changed = False
         if C.strm_enabled:
             strm_schedule(files)
@@ -697,7 +1037,7 @@ class State:
                     self.sizes[key] = size
                     self.failures.pop(key, None)
                     self.dirty_tree = self.dirty_state = True
-                if self.last_error.startswith(("Upstream unreachable", "10 size lookups")):
+                if self.last_error.startswith(("Upstream unreachable", "10 size lookups", BUSY_MSG)):
                     self.last_error = ""
             else:
                 last = self.failures.get(key, [0, 0])
@@ -881,7 +1221,7 @@ class Mount:
                "--vfs-cache-mode", "off", "--buffer-size", "2M",
                "--vfs-read-chunk-size", "32M", "--vfs-read-chunk-size-limit", "512M",
                "--checkers", "4", "--transfers", "2",
-               "--timeout", "1m", "--contimeout", "15s", "--low-level-retries", "3",
+               "--timeout", "1m", "--contimeout", "15s", "--low-level-retries", "1",
                "--log-level", "NOTICE"]
         self.state, self.error = "starting", ""
         self.proc = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL,
@@ -1240,8 +1580,11 @@ def ensure_workers():
         t.start()
 
 
+_spared = set()  # titles already given a second chance after an overload pause
+
+
 def probe_loop(idx):
-    fails_in_row = 0
+    streak = []  # (file, failure entry before) of the current run of failed lookups
     while True:
         if idx >= C.probe_workers:  # reduced in the UI
             time.sleep(5)
@@ -1257,27 +1600,66 @@ def probe_loop(idx):
                 S.pending.appendleft(f)
             time.sleep(1)
             continue
+        # new titles (queue short, cache not full): fetch the start right away
+        keep = None
+        if HC.limit and HC.loaded and len(S.pending) < 500 and HC.total < HC.limit:
+            keep = lambda n, g=f: HC.name(g, n, "h")  # noqa: E731
         try:
-            size = probe_size(f["url"])
+            size = probe_size(f["url"], keep)
         except UpstreamDown as e:
+            busy = isinstance(e, UpstreamBusy)
             with S.lock:
                 S.in_flight.discard(f["key"])
-                S.pending.appendleft(f)
-            S.mark_down(e)
+                if busy:  # source at its limit: try this title again later, don't blame it
+                    S.pending.append(f)
+                else:
+                    S.pending.appendleft(f)
+            if busy:
+                S.mark_down(e, message=f"{BUSY_MSG} (HTTP {e.code}), pausing size lookups for 60s")
+            else:
+                S.mark_down(e)
             continue
         finally:
             S.slots.release_probe()
+        if size:
+            streak.clear()
+        else:
+            with S.lock:
+                prev = S.failures.get(f["key"])
+            streak.append((f, list(prev) if prev else None))
         S.record_size(f["key"], size)
-        fails_in_row = 0 if size else fails_in_row + 1
-        if fails_in_row >= 10:  # many failures in a row -> upstream is struggling, back off
-            fails_in_row = 0
-            S.mark_down(None, message="10 size lookups in a row failed, pausing lookups for 60s")
+        if len(streak) >= 10:
+            # many failures in a row: the source is struggling, not these titles. Undo the
+            # failures, queue the titles again and back off.
+            with S.lock:
+                for g, prev in streak:
+                    if g["key"] in _spared:  # failed again after a pause: really broken
+                        continue
+                    _spared.add(g["key"])
+                    if prev:
+                        S.failures[g["key"]] = prev
+                    else:
+                        S.failures.pop(g["key"], None)
+                    if g["key"] not in S.sizes:
+                        S.pending.append(g)
+                S.dirty_state = True
+            streak.clear()
+            S.mark_down(None, message="10 size lookups in a row failed, source overloaded? Pausing lookups for 60s, "
+                                      "the titles will be retried")
         time.sleep(C.probe_delay)
 
 
 # --------------------------------------------------------------------------- #
 # HTTP server
 # --------------------------------------------------------------------------- #
+class Server(ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        e = sys.exc_info()[1]
+        if isinstance(e, (ConnectionError, TimeoutError)):  # client went away, nothing to report
+            return
+        log("Request failed:", type(e).__name__, e)
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = f"{APP_NAME}/{VERSION}"
     protocol_version = "HTTP/1.1"
@@ -1416,7 +1798,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_simple(404, "text/plain", b"not found\n", head)
         if head:
             return self.send_file_head(f)
-        return self.stream_file(f)
+        return self.stream_file(f, path)
 
     def send_listing(self, path, children, head):
         rows = []
@@ -1453,42 +1835,131 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     # ----- streaming -----
-    def stream_file(self, f):
-        rec = {"cancel": False, "key": f["key"], "resp": None}
+    @contextlib.contextmanager
+    def upstream_turn(self, f):
+        """One upstream connection per file and a slot from the shared budget.
+        Yields the stream record, or None when no slot became free."""
+        rec = {"cancel": False, "key": f["key"], "resp": None, "sock": self.connection}
         with S.lock:
             for x in S.streams:  # one connection per file: newer request replaces older one
                 if x["key"] == f["key"] and not x["cancel"]:
                     x["cancel"] = True
-                    abort_passthrough(x)
+                    abort_stream(x)
             S.streams.append(rec)
         got_slot = False
         try:
-            deadline = time.time() + 45
+            # short wait: a reader blocked here can't be killed (Plex stop, docker stop),
+            # so answer 503 soon and let the player retry
+            deadline = time.time() + STREAM_WAIT
             while time.time() < deadline:
                 with S.lock:
                     if not any(x["key"] == rec["key"] for x in S.streams if x is not rec):
                         break
                 time.sleep(0.05)
             got_slot = S.slots.acquire_stream(max(1, deadline - time.time()))
-            if not got_slot:
-                return self.send_simple(503)
-            if rec["cancel"]:
-                self.close_connection = True
-                return
-            size = S.sizes.get(f["key"])
-            if C.chunk_size > 0 and size:
-                rec["chunked"] = True
-                return self.stream_chunked(f, size, rec)
-            return self.stream_passthrough(f, rec)
-        except Exception as e:
-            dlog("Stream aborted:", type(e).__name__)
-            self.close_connection = True
+            yield rec if got_slot and not rec["cancel"] else None
         finally:
             if got_slot:
                 S.slots.release_stream()
             with S.lock:
                 if rec in S.streams:
                     S.streams.remove(rec)
+
+    def stream_file(self, f, path=None):
+        try:
+            size = S.sizes.get(f["key"])
+            if C.chunk_size > 0 and size and HC.limit and HC.loaded:
+                start, end, partial = self.parse_range(size)
+                if start >= size or start > end:
+                    return self.send_simple(416, extra={"Content-Range": f"bytes */{size}"})
+                reg = HC.region(size, start)
+                if reg:
+                    return self.stream_cached(f, size, start, end, partial, reg, path)
+            with self.upstream_turn(f) as rec:
+                if rec is None:
+                    return self.send_simple(503)
+                if C.chunk_size > 0 and size:
+                    rec["chunked"] = True
+                    return self.stream_chunked(f, size, rec)
+                return self.stream_passthrough(f, rec)
+        except Exception as e:
+            dlog("Stream aborted:", type(e).__name__)
+            self.close_connection = True
+
+    def upstream_error(self, e):
+        if isinstance(e, urllib.error.HTTPError):
+            if e.code in BUSY_CODES and time.time() > S.down_until:  # free connections for playback
+                S.mark_down(e, message=f"{BUSY_MSG} during playback (HTTP {e.code}), pausing size lookups for 60s")
+            return self.send_simple(e.code)
+        log("Upstream error:", type(e).__name__, e)
+        return self.send_simple(502)
+
+    def fetch_part(self, f, name, first, stop):
+        """Load a cache part for this reader (one upstream request), sends an error on failure."""
+        try:
+            data = load_part(f, name, first, stop, self.upstream_turn)
+        except NoSlot:
+            self.send_simple(503)
+            return None
+        except Exception as e:
+            self.upstream_error(e)
+            return None
+        if data is None:
+            self.send_simple(502)
+        return data
+
+    def client_gone(self, wait):
+        """True when the client closed the connection within `wait` seconds. A scanner closes
+        right after reading the header, so its read-ahead never reaches the source."""
+        try:
+            ready, _, _ = select.select([self.connection], [], [], wait)
+            return bool(ready) and self.connection.recv(1, socket.MSG_PEEK) == b""
+        except OSError:
+            return True
+
+    def stream_cached(self, f, size, start, end, partial, reg, path):
+        part, first, stop = reg
+        name = HC.name(f, size, part)
+        data = HC.get(name)
+        hit = data is not None
+        if part == "t":
+            PF.saw_tail(size, start)
+        for _ in range(3):
+            if data is not None and (len(data) == stop if part == "h" else size - len(data) <= start):
+                break
+            data = self.fetch_part(f, name, first, stop)  # missing, or end part too short: (re)load
+            if data is None:
+                return
+        else:
+            return self.send_simple(503)
+        first = stop - len(data)
+        last = min(end, stop - 1)
+        self.send_response(206 if partial else 200)
+        self.send_header("Content-Length", str(end - start + 1))
+        if partial:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.file_headers(f)
+        self.end_headers()
+        try:
+            self.wfile.write(data[start - first:last - first + 1])
+            done = last >= end or self.client_gone(0.5)
+        except OSError:
+            self.close_connection = done = True
+        if part == "h":
+            # a scanner stops after the header, a player keeps reading: prefetch only for scanners
+            if done:
+                PF.saw(path, name, hit)
+            else:
+                PF.stop()
+        if done:
+            return
+        # the reader wants more than the cached part (playback): continue from the source
+        with self.upstream_turn(f) as rec:
+            if rec is None:
+                self.close_connection = True
+                return
+            rec["chunked"] = True
+            self.stream_chunked(f, size, rec, last + 1, end)
 
     def parse_range(self, size):
         rng = self.headers.get("Range")
@@ -1506,12 +1977,16 @@ class Handler(BaseHTTPRequestHandler):
                 end = min(int(m.group(2)), size - 1)
         return start, end, True
 
-    def stream_chunked(self, f, size, rec):
+    def stream_chunked(self, f, size, rec, cont_start=None, cont_end=None):
         """Split the client range into small upstream range requests that are always read to
-        the end, so the upstream never sees an aborted transfer."""
-        start, end, partial = self.parse_range(size)
-        if start >= size or start > end:
-            return self.send_simple(416, extra={"Content-Range": f"bytes */{size}"})
+        the end, so the upstream never sees an aborted transfer. With cont_start the response
+        headers are already out (continuation after cached bytes)."""
+        if cont_start is not None:
+            start, end, partial = cont_start, cont_end, True
+        else:
+            start, end, partial = self.parse_range(size)
+            if start >= size or start > end:
+                return self.send_simple(416, extra={"Content-Range": f"bytes */{size}"})
 
         # pieces grow from 512 KB up to CHUNK_MB: a scanner that only reads the file header
         # (Plex/Jellyfin media analysis) then costs well under a megabyte instead of a full piece
@@ -1528,18 +2003,20 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             r, last = fetch(start)
-        except urllib.error.HTTPError as e:
-            return self.send_simple(e.code)
         except Exception as e:
-            log("Upstream error:", type(e).__name__, e)
-            return self.send_simple(502)
+            if cont_start is not None:
+                dlog("Continuation failed:", type(e).__name__)
+                self.close_connection = True
+                return
+            return self.upstream_error(e)
 
-        self.send_response(206 if partial else 200)
-        self.send_header("Content-Length", str(end - start + 1))
-        if partial:
-            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
-        self.file_headers(f)
-        self.end_headers()
+        if cont_start is None:
+            self.send_response(206 if partial else 200)
+            self.send_header("Content-Length", str(end - start + 1))
+            if partial:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            self.file_headers(f)
+            self.end_headers()
 
         pos, client_ok = start, True
         while True:
@@ -1630,7 +2107,8 @@ def api_get(name, q):
     if name == "settings":
         d = C.editable()
         d["_readonly"] = {"auth_token_set": bool(C.auth_token), "ui_password_set": bool(C.ui_password),
-                          "data_dir": C.data_dir, "version": VERSION, "mount": M.info()}
+                          "data_dir": C.data_dir, "version": VERSION, "mount": M.info(),
+                          "header_cache": HC.info()}
         return d
     if name == "categories":
         out = {}
@@ -1731,6 +2209,8 @@ def api_post(name, body):
         _mark_changed(catalog=bool(changed & {"xtream_url", "user", "password", "enable_movies", "enable_series"}))
         if "strm_enabled" in changed or "strm_dir" in changed:
             _strm_state["written"] = None
+        if "header_cache_gb" in changed:
+            threading.Thread(target=HC.trim, daemon=True).start()
         return {"changed": sorted(changed), "warnings": warn}
     if name == "categories":
         kind = "series" if body.get("kind") == "series" else "movie"
@@ -1805,9 +2285,17 @@ def retry_title(key):
     return len(keys)
 
 
-def abort_passthrough(rec):
+def abort_stream(rec):
+    """Unblock a replaced stream: passthrough drops its upstream socket, chunked streams drop
+    the client socket so a blocked write fails and the current piece is drained to the end."""
+    if rec.get("chunked"):
+        try:
+            rec["sock"].shutdown(socket.SHUT_RDWR)
+        except Exception:
+            pass
+        return
     r = rec.get("resp")
-    if r is None or rec.get("chunked"):
+    if r is None:
         return
     try:
         r.fp.raw._sock.shutdown(socket.SHUT_RDWR)
@@ -1851,11 +2339,12 @@ def status():
             "update_available": bool(latest) and version_tuple(latest) > version_tuple(VERSION),
             "last_catalog_refresh": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(S.last_catalog))
             if S.last_catalog else None,
-            "last_error": "" if S.last_error.startswith(("Upstream unreachable", "10 size lookups"))
+            "last_error": "" if S.last_error.startswith(("Upstream unreachable", "10 size lookups", BUSY_MSG))
             and time.time() > S.down_until + 5 else S.last_error,
             "mode": C.mode, "ui_password_set": bool(C.ui_password), "probed_total": S.probed_total,
             "strm_enabled": C.strm_enabled,
             "mount": M.info(),
+            "header_cache": HC.info(),
         }
 
 
@@ -1884,11 +2373,13 @@ def main():
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
 
+    threading.Thread(target=HC.load, daemon=True).start()
+    threading.Thread(target=PF.loop, daemon=True).start()
     threading.Thread(target=maintenance_loop, daemon=True).start()
     threading.Thread(target=series_loop, daemon=True).start()
     threading.Thread(target=update_loop, daemon=True).start()
     ensure_workers()
-    srv = ThreadingHTTPServer((C.bind, C.port), Handler)
+    srv = Server((C.bind, C.port), Handler)
     srv.daemon_threads = True
     if M.available():
         threading.Thread(target=M.loop, daemon=True).start()

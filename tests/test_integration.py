@@ -37,6 +37,7 @@ class AppCase(unittest.TestCase):
     def setUp(self):
         H = mock_xtream.MockHandler
         H.head_supported, H.broken_ids, H.stall_on_abort, H.id_offset = False, set(), 0, 0
+        H.busy_ids = set()
         H.stalled_until, H.requests, H.posts = 0.0, [], []
         self.mock = mock_xtream.start()
         self.data = tempfile.mkdtemp()
@@ -156,7 +157,7 @@ class TestStreaming(AppCase):
     def test_header_read_fetches_little(self):
         """A scanner reading only the file header must not pull a full piece from upstream."""
         self.stop_app()
-        self.start_app(CHUNK_MB="8")
+        self.start_app(CHUNK_MB="8", HEADER_CACHE_GB="0")
         self.wait_sizes(6)
         mock_xtream.MockHandler.requests = []
         s = socket.create_connection(("127.0.0.1", self.port))
@@ -171,6 +172,40 @@ class TestStreaming(AppCase):
         # a long read still works and grows the pieces
         code, _, body = get(self.url(self.F), {"Range": "bytes=0-9999999"})
         self.assertEqual(body, mock_xtream.DATA[:10_000_000])
+
+    def test_header_cache(self):
+        """Media analysis reads start and end from the source once, a rescan not at all."""
+        self.wait_sizes(6)
+        H, D, N = mock_xtream.MockHandler, mock_xtream.DATA, mock_xtream.SIZE
+
+        def movie_gets():  # requests for this file only (prefetch loads the next ones)
+            return [r for m, p, r in H.requests if m == "GET" and p.endswith("/2.mp4")]
+
+        H.requests = []
+        for _ in range(2):
+            self.assertEqual(get(self.url(self.F), {"Range": "bytes=0-99999"})[2], D[:100000])
+            self.assertEqual(get(self.url(self.F), {"Range": f"bytes={N - 50000}-"})[2], D[N - 50000:N])
+        # the start came with the size lookup, only the end is fetched
+        self.assertEqual(movie_gets(), [f"bytes={N - 2097152}-{N - 1}"])
+        # a scanner reading further from the end grows the end part once
+        H.requests = []
+        for _ in range(2):
+            self.assertEqual(get(self.url(self.F), {"Range": f"bytes={N - 6000000}-"})[2], D[N - 6000000:N])
+        first = (N - 6000000) // 1048576 * 1048576
+        self.assertEqual(movie_gets(), [f"bytes={first}-{N - 1}"])
+        # a read past the cached start continues from the source
+        self.assertEqual(get(self.url(self.F), {"Range": "bytes=4000000-6999999"})[2], D[4000000:7000000])
+        # the cache survives a restart
+        self.stop_app()
+        self.start_app()
+        self.wait_sizes(6)
+        time.sleep(0.5)
+        H.requests = []
+        self.assertEqual(get(self.url(self.F), {"Range": "bytes=0-99999"})[2], D[:100000])
+        self.assertEqual(movie_gets(), [])
+        hc = self.status()["header_cache"]
+        self.assertTrue(hc["enabled"])
+        self.assertGreaterEqual(hc["files"], 2)
 
     def test_auth_token(self):
         self.stop_app()
@@ -189,6 +224,17 @@ class TestResilience(AppCase):
         time.sleep(3)
         st = self.status()
         self.assertEqual(st["files_failed"], 0)
+
+    def test_busy_source_is_not_a_failed_title(self):
+        mock_xtream.MockHandler.busy_ids = {4}
+        logs = lambda: " ".join(l["t"] for l in json.loads(get(self.url("api/logs"))[2])["lines"])
+        end = time.time() + 30
+        while time.time() < end and "Source busy (HTTP 429)" not in logs():
+            time.sleep(0.3)
+        self.assertIn("Source busy (HTTP 429)", logs())
+        st = self.status()
+        self.assertEqual(st["files_failed"], 0)
+        self.assertGreaterEqual(st["files_waiting"], 1)  # still queued, tried again later
 
     def test_failures_survive_restart(self):
         mock_xtream.MockHandler.broken_ids = {4}
