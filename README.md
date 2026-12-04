@@ -12,29 +12,19 @@
 
 ## Why
 
-Media servers want files. An Xtream VOD catalog is a list of stream URLs. The usual workarounds each give something up:
-
-- **.strm files** work in Jellyfin, Emby and Kodi, but Plex can't play them.
-- **Download / cache tools** fill your disk.
-- **Plain HTTP mounts** fail because Xtream servers don't list folders, and many don't answer `HEAD` requests with a size. Without a size, Plex marks the file as unavailable.
-
-Mountarr is a small container that sits between your source and your media server. It turns the catalog into a folder tree with Plex-friendly names, works out the real size of every file in the background, mounts the tree with its built-in rclone and passes playback through with careful connection handling. You only add the folder to your library like any other.
+Media servers want files, an Xtream VOD catalog is a list of stream URLs. `.strm` files don't play in Plex, download tools fill your disk, and plain HTTP mounts fail because Xtream servers neither list folders nor report sizes. Mountarr sits in between: it builds a folder tree with Plex-friendly names, finds the real size of every file and mounts the tree with its built-in rclone.
 
 ## Features
 
-- **Real file tree:** `Movies/Title (Year) {tmdb-123}/Title (Year).mkv` and `TV Shows/Show (Year)/Season 01/Show (Year) - s01e02.mkv`. Duplicates are kept apart and provider prefixes such as `DE - ` can be stripped.
-- **Built-in mount:** rclone runs inside the container. No host scripts, it unmounts cleanly on stop and repairs a dead mount by itself.
-- **Real sizes:** each file is probed once (HEAD, falling back to a 1-byte range request) and cached. Titles only appear once their size is known, so the media server never sees a broken file. Sizes survive restarts and the nightly ID changes some sources do.
-- **Kind to your source:** a single connection limit covers playback and probing. Size lookups only use idle connections and always leave one free for playback. Reads are split into small, fully completed upstream ranges, so a seek or an aborted read never leaves a hung session behind. Failing titles back off for hours instead of being retried in a loop.
-- **Fast library scans:** the start and end of every file are kept in a header cache on disk. Media analysis in Plex, Jellyfin or Emby then costs about one request to your source per file, and a rescan none at all. While one file is analysed, the next ones are prefetched over idle connections.
-- **Versions:** optional. The same movie offered several times (languages, 4K) becomes one movie with several versions in Plex, Jellyfin and Emby.
-- **Plex collections:** turn VOD categories into Plex collections with one click, plus *On my watchlist*. Kept up to date every hour, and only collections Mountarr made are ever changed. [Rotatarr](https://github.com/Ehnkode/rotatarr) can rotate them on the home screen.
-- **Watchlist mode:** in *Only what I pick* mode, titles on your Plex watchlist or a public Trakt list show up by themselves.
-- **Web UI:** a dashboard with progress, ETA, recently added titles and a live view of what is read right now (playback, scans, prefetch), a poster browser for movies and series with include / exclude on hover, a filter for titles the source can't deliver with a retry button, *Everything* or *Only what I pick* mode, and category switches.
-- **.strm export** for Jellyfin, Emby and Kodi, from the same selection.
-- **Automatic scans:** optional. New folders are sent to Plex as targeted partial scans, and reported to Jellyfin or Emby, so you don't need full library scans.
-- **Logs and update notice in the UI:** the latest log lines right in the browser (credentials hidden) and a notice when a new version is out.
-- **Small:** one Python file using only the standard library, plus rclone for the mount.
+- **Real file tree** with Plex-friendly names (`Movies/Title (Year) {tmdb-123}/Title (Year).mkv`) and real sizes. Titles only appear once their size is known, so the media server never sees a broken file.
+- **Built-in mount:** rclone runs inside the container, unmounts cleanly and repairs itself.
+- **Kind to your source:** one connection limit for playback and lookups, one connection always free for playback, no hung sessions after seeks.
+- **Fast library scans:** the start and end of every file are kept in a header cache, so a scan needs about one request per file and a rescan none.
+- **Plex collections** from VOD categories with one click, plus *On my watchlist*. [Rotatarr](https://github.com/Ehnkode/rotatarr) can rotate them on the home screen.
+- **Watchlist mode:** titles on your Plex watchlist or a public Trakt list show up by themselves.
+- **Versions:** the same movie in several languages or in 4K becomes one movie with versions (optional).
+- **Web UI:** dashboard with live activity, poster browser, category rules, logs and update notice.
+- **Automatic scans** for Plex, Jellyfin and Emby, and a **.strm export** for Jellyfin, Emby and Kodi.
 
 ## Quick start (Docker)
 
@@ -103,6 +93,8 @@ Or turn on the **.strm export** (`STRM_ENABLED=true`, folder mapped to `/strm`).
 
 Everything except the paths and passwords can also be changed in the web UI. Saved UI settings (`/data/settings.json`) take precedence over environment variables.
 
+<details><summary>All environment variables</summary>
+
 | Variable | Default | Description |
 |---|---|---|
 | `XTREAM_URL` | `http://127.0.0.1:9191` | Xtream / Dispatcharr base URL |
@@ -135,25 +127,13 @@ Everything except the paths and passwords can also be changed in the web UI. Sav
 | `MOUNT_DIR` | `/mountarr` | Container folder for the built-in mount (the tree goes to `<MOUNT_DIR>/vod`) |
 | `UPDATE_CHECK` | `true` | Ask GitHub twice a day for the latest version number and show a notice in the UI |
 
-## How it works
-
-```
-Plex / Jellyfin ──read──▶ rclone mount (in Mountarr) ──HTTP──▶ Mountarr ──ranges──▶ Xtream source
-                                                    │
-                                     catalog, sizes, selection (/data)
-```
-
-1. **Catalog:** `player_api.php` provides movies, series and categories. Series episode lists load lazily in the background.
-2. **Sizes:** a background queue probes each file once. Titles you picked go first. Results are stored by stream ID and by path, so a source that re-numbers its streams doesn't trigger a re-probe.
-3. **Listing:** rclone's HTTP backend reads ordinary HTML directory listings. Only files with a known size are listed.
-4. **Header cache:** the first 1 to 4 MB (as far as scanners read, learned from the last files) and the end of a file (2 to 16 MB, as far as scanners actually read) are fetched in one request each and kept in `/data/cache`. Scanners read only these parts, so they are answered from disk. When a scanner reads a file, the next files in listing order are prefetched over idle connections; if the scanner doesn't use them, prefetching pauses. The least recently used parts are dropped when the cache is full.
-5. **Playback:** a client range is fetched as a series of closed upstream ranges (`CHUNK_MB`), each read to the end. When a new request for the same file arrives (a seek), the older one is cancelled. Connections above the limit wait for a free slot instead of failing.
+</details>
 
 ## Good to know
 
-- **Request volume:** finding out file sizes takes one small request per file. For a large catalog that's many requests spread over hours or days. Mountarr paces them (`PROBE_WORKERS`, `PROBE_DELAY_SECONDS`), but if your source limits requests, keep the defaults or slow them down.
-- **Connection limit:** set `CONNECTION_LIMIT` to the number of streams your source really has free for Mountarr. If other apps or people use the same account, go lower, otherwise the source answers with errors when everything is busy.
-- **Tested with Dispatcharr.** Other Xtream Codes servers should work the same way. If yours behaves differently, please open an issue with the log.
+- **Connection limit:** set `CONNECTION_LIMIT` to the streams your source really has free for Mountarr. With 3 or more, the next files are prefetched while Plex scans.
+- **Request volume:** each file's size is looked up once, paced over hours. If your source limits requests, keep the defaults.
+- **Tested with Dispatcharr.** Other Xtream Codes servers should work too, if not please open an issue with the log.
 - **Set `UI_PASSWORD`** if the port is reachable by anyone but you.
 
 ## Development
