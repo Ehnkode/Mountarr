@@ -776,7 +776,7 @@ class Activity:
         t = time.time()
         with self.lock:
             now = sorted(self.now.values(), key=lambda a: a["start"])
-            recent = [a for a in self.recent if t - a["end"] < 600]
+            recent = [a for a in self.recent if t - a["end"] < 120]  # older lines only clutter the view
 
         def row(a, done):
             label = self.LABEL.get(a["kind"], a["kind"])
