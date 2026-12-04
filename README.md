@@ -28,6 +28,7 @@ Mountarr is a small container that sits between your source and your media serve
 - **Kind to your source:** a single connection limit covers playback and probing. Size lookups only use idle connections and always leave one free for playback. Reads are split into small, fully completed upstream ranges, so a seek or an aborted read never leaves a hung session behind. Failing titles back off for hours instead of being retried in a loop.
 - **Fast library scans:** the start and end of every file are kept in a header cache on disk. Media analysis in Plex, Jellyfin or Emby then costs about one request to your source per file, and a rescan none at all. While one file is analysed, the next ones are prefetched over idle connections.
 - **Versions:** optional. The same movie offered several times (languages, 4K) becomes one movie with several versions in Plex, Jellyfin and Emby.
+- **Plex collections:** turn VOD categories into Plex collections with one click, plus *On my watchlist*. Kept up to date every hour, and only collections Mountarr made are ever changed. [Rotatarr](https://github.com/Ehnkode/rotatarr) can rotate them on the home screen.
 - **Watchlist mode:** in *Only what I pick* mode, titles on your Plex watchlist or a public Trakt list show up by themselves.
 - **Web UI:** a dashboard with progress, ETA, recently added titles and a live view of what is read right now (playback, scans, prefetch), a poster browser for movies and series with include / exclude on hover, a filter for titles the source can't deliver with a retry button, *Everything* or *Only what I pick* mode, and category switches.
 - **.strm export** for Jellyfin, Emby and Kodi, from the same selection.
@@ -114,6 +115,7 @@ Everything except the paths and passwords can also be changed in the web UI. Sav
 | `NAME_STRIP_REGEX` | | Regex removed from titles, e.g. `^(?:DE\|EN)\s*-\s*` |
 | `ADD_TMDB_TAG` | `true` | Append `{tmdb-ID}` to folder names when known |
 | `MERGE_VERSIONS` | `false` | Movies with the same TMDB ID go into one folder as versions (`Title (Year) - DE 4K.mkv`) |
+| `COLLECTION_WATCHLIST`, `COLLECTION_WATCHLIST_TITLE` | `false`, `On my watchlist` | Plex collection of the titles on your watchlists |
 | `WATCHLIST_PLEX` | `false` | Include titles from your Plex watchlist in *Only what I pick* mode (uses `PLEX_TOKEN`) |
 | `TRAKT_LIST`, `TRAKT_CLIENT_ID` | | A public Trakt list (user name, `user/list` or a trakt.tv link) used the same way; the client ID comes from trakt.tv/oauth/applications |
 | `CONNECTION_LIMIT` | `2` | Max parallel upstream connections (playback + probing) |

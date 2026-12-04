@@ -101,6 +101,10 @@ class Config:
         self.watchlist_plex = _env_bool("WATCHLIST_PLEX", False)  # uses PLEX_TOKEN
         self.trakt_client_id = _env("TRAKT_CLIENT_ID", "")
         self.trakt_list = _env("TRAKT_LIST", "")  # user, user/watchlist, user/<list> or a trakt.tv link
+        # Plex collections made by Mountarr
+        self.collection_categories = {"movie": [], "series": []}  # category ids that become a collection
+        self.collection_watchlist = _env_bool("COLLECTION_WATCHLIST", False)
+        self.collection_watchlist_title = _env("COLLECTION_WATCHLIST_TITLE", "On my watchlist")
         self.list_unknown_size = _env_bool("LIST_UNKNOWN_SIZE", False)
 
         self.catalog_refresh_h = float(_env("CATALOG_REFRESH_HOURS", "6"))
@@ -162,6 +166,9 @@ class Config:
         "merge_versions": ("merge_versions", bool, None), "debug": ("debug", bool, None),
         "watchlist_plex": ("watchlist_plex", bool, None), "trakt_client_id": ("trakt_client_id", str, None),
         "trakt_list": ("trakt_list", str, None),
+        "collection_categories": ("collection_categories", dict, None),
+        "collection_watchlist": ("collection_watchlist", bool, None),
+        "collection_watchlist_title": ("collection_watchlist_title", str, None),
         "catalog_refresh_hours": ("catalog_refresh_h", float, None),
         "connection_limit": ("connection_limit", int, None), "probe_workers": ("probe_workers", int, None),
         "probe_delay_seconds": ("probe_delay", float, None),
@@ -751,7 +758,7 @@ class Activity:
                 at, size = a["at"], a.get("size") or 0
                 dlog(f"Read {self.title(a['path'])}: from byte {at:,} of {size:,}, {a['bytes']:,} bytes sent, "
                      f"{a['src']:,} from the source, {a['end'] - a['start']:.1f}s")
-            if a["kind"] == "play" and a["end"] - a["start"] < 5 and a["bytes"] < 32 * 1024 * 1024:
+            if a["kind"] == "play" and a["bytes"] < 16 * 1024 * 1024:
                 a["kind"] = "scan"  # a short read past the cached start: a scanner, not a viewer
             last = self.recent[0] if self.recent else None
             if last and last["path"] == a["path"] and last["kind"] == a["kind"] and a["end"] - last["end"] < 30:
@@ -773,7 +780,7 @@ class Activity:
 
         def row(a, done):
             label = self.LABEL.get(a["kind"], a["kind"])
-            if a["kind"] == "play" and not done and t - a["start"] < 5:
+            if a["kind"] == "play" and not done and a["bytes"] < 16 * 1024 * 1024:
                 label = "Reading"  # too early to tell playback from a scanner
             return {"kind": a["kind"], "label": label, "title": self.title(a["path"]),
                     "path": a["path"], "bytes": a["bytes"], "src": a.get("src", 0), "cached": a["cached"],
@@ -1719,6 +1726,183 @@ def plex_sections():
     return found
 
 
+def plex_json(method, path, **params):
+    params["X-Plex-Token"] = C.plex_token
+    url = f"{C.plex_url}{path}?{urllib.parse.urlencode(params, safe=',:/')}"
+    req = urllib.request.Request(url, method=method, headers={
+        "Accept": "application/json", "X-Plex-Product": APP_NAME, "X-Plex-Client-Identifier": APP_NAME.lower()})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        raw = r.read()
+    return (json.loads(raw).get("MediaContainer") or {}) if raw.strip() else {}
+
+
+class Collections:
+    """Plex collections from VOD categories, plus "On my watchlist".
+    Mountarr only touches collections it created itself (remembered in /data/collections.json),
+    so tools such as Rotatarr or Kometa can show and rotate them like any other collection."""
+    EVERY = 3600
+    BATCH = 100  # item ids per request, keeps the URL short
+
+    def __init__(self):
+        self.mine = {}  # our id ("movie:12", "wl:series") -> {"key", "title", "sid"}
+        self.wake = threading.Event()
+        self.status = ""
+        self.last = 0.0
+
+    @property
+    def file(self):
+        return os.path.join(C.data_dir, "collections.json")
+
+    def load(self):
+        try:
+            with open(self.file, encoding="utf-8") as f:
+                self.mine = json.load(f)
+        except (OSError, ValueError):
+            self.mine = {}
+
+    def save(self):
+        tmp = self.file + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(self.mine, f)
+        os.replace(tmp, self.file)
+
+    @staticmethod
+    def enabled():
+        return bool(C.plex_url and C.plex_token and (
+            any(C.collection_categories.get(k) for k in ("movie", "series")) or C.collection_watchlist))
+
+    @staticmethod
+    def _plex_items(sid, kind):
+        """{tmdb id: ratingKey} and {title key: ratingKey} of one Plex library."""
+        by_tmdb, by_title, start = {}, {}, 0
+        while True:
+            mc = plex_json("GET", f"/library/sections/{sid}/all", type=1 if kind == "movie" else 2,
+                           includeGuids=1, **{"X-Plex-Container-Start": start, "X-Plex-Container-Size": 500})
+            items = mc.get("Metadata") or []
+            for it in items:
+                k = str(it.get("ratingKey"))
+                for g in it.get("Guid") or []:
+                    gid = str(g.get("id", ""))
+                    if gid.startswith("tmdb://"):
+                        by_tmdb[gid[7:]] = k
+                for t in {it.get("title"), it.get("originalTitle")} - {None, ""}:
+                    tt, yy = title_year(t, it.get("year"), None)
+                    by_title.setdefault(f"{kind[0]}:{base_name(tt, yy).lower()}", k)
+            start += len(items)
+            if not items or start >= int(mc.get("totalSize") or mc.get("size") or 0):
+                return by_tmdb, by_title
+
+    def wanted(self, kind, by_tmdb, by_title):
+        """Our collection id -> (title, set of Plex ratingKeys)."""
+        cats = {str(c) for c in C.collection_categories.get(kind, [])}
+        with S.lock:
+            items = list(S.movies if kind == "movie" else S.series)
+            names = dict(S.categories.get(kind, {}))
+        S._prepare_selection()
+        out = {}
+        for it in items:
+            if not S.selected(kind, it):
+                continue
+            t = str(it.get("tmdb") or "").strip()
+            key = by_tmdb.get(t) if t and t != "0" else None
+            key = key or by_title.get(S.title_key(kind, it))
+            if not key:
+                continue  # not in Plex yet: added on a later run
+            cat = str(it.get("cat"))
+            if cat in cats:
+                name = names.get(cat, cat)
+                if S.strip_re:
+                    name = S.strip_re.sub("", name).strip() or name
+                out.setdefault(f"{kind}:{cat}", (name, set()))[1].add(key)
+            if C.collection_watchlist and WL.has(kind, it):
+                out.setdefault(f"wl:{kind}", (C.collection_watchlist_title, set()))[1].add(key)
+        return out
+
+    def _uri(self, machine, keys):
+        return f"server://{machine}/com.plexapp.plugins.library/library/metadata/{','.join(keys)}"
+
+    def sync(self):
+        if not S.plex_sections:
+            S.plex_sections = plex_sections()
+        machine = plex_json("GET", "/").get("machineIdentifier")
+        if not machine:
+            raise RuntimeError("Plex did not report its machine id")
+        want_all = {}
+        for kind, top in (("movie", C.movies_dir), ("series", C.series_dir)):
+            sid = S.plex_sections.get(top)
+            if not sid:
+                continue
+            for cid, (title, keys) in self.wanted(kind, *self._plex_items(sid, kind)).items():
+                want_all[cid] = (title, keys, sid, kind)
+        made = 0
+        for cid, (title, keys, sid, kind) in want_all.items():
+            mine = self.mine.get(cid)
+            have = None
+            if mine:
+                try:
+                    have = {str(i["ratingKey"]) for i in
+                            plex_json("GET", f"/library/collections/{mine['key']}/children").get("Metadata") or []}
+                except urllib.error.HTTPError as e:
+                    if e.code != 404:
+                        raise
+                    mine = None  # deleted in Plex: make it again
+            if not mine:
+                keys_l = sorted(keys)
+                mc = plex_json("POST", "/library/collections", type=1 if kind == "movie" else 2, title=title,
+                               smart=0, sectionId=sid, uri=self._uri(machine, keys_l[:self.BATCH]))
+                key = str(((mc.get("Metadata") or [{}])[0]).get("ratingKey") or "")
+                if not key:
+                    continue
+                mine = self.mine[cid] = {"key": key, "title": title, "sid": sid}
+                have = set(keys_l[:self.BATCH])
+                made += 1
+                self.save()
+            add = sorted(keys - have)
+            for i in range(0, len(add), self.BATCH):
+                plex_json("PUT", f"/library/collections/{mine['key']}/items", uri=self._uri(machine, add[i:i + self.BATCH]))
+            for k in sorted(have - keys):
+                plex_json("DELETE", f"/library/collections/{mine['key']}/items/{k}")
+            if mine.get("title") != title:  # category renamed at the source, or a new title in the settings
+                plex_json("PUT", f"/library/sections/{sid}/all", type=18, id=mine["key"],
+                          **{"title.value": title, "title.locked": 1})
+                mine["title"] = title
+                self.save()
+        for cid in [c for c in self.mine if c not in want_all]:  # switched off, or nothing left in it
+            try:
+                plex_json("DELETE", f"/library/metadata/{self.mine[cid]['key']}")
+            except urllib.error.HTTPError as e:
+                if e.code != 404:
+                    raise
+            del self.mine[cid]
+            self.save()
+        self.status = f"{len(want_all)} collections"
+        if made:
+            log(f"Plex: {made} collections created, {len(want_all)} kept up to date")
+
+    def info(self):
+        return {"on": self.enabled(), "status": self.status, "last": self.last,
+                "collections": sorted(v["title"] for v in self.mine.values())}
+
+    def loop(self):
+        self.load()
+        self.wake.wait(60)  # let the catalog load first
+        self.wake.clear()
+        while True:
+            if self.enabled() or self.mine:
+                try:
+                    if C.plex_url and C.plex_token:
+                        self.sync()
+                        self.last = time.time()
+                except Exception as e:
+                    self.status = f"failed ({getattr(e, 'code', None) or type(e).__name__})"
+                    log("Plex collections:", self.status)
+            self.wake.wait(self.EVERY)
+            self.wake.clear()
+
+
+COL = Collections()
+
+
 def plex_scan(paths):
     if not S.plex_sections:
         S.plex_sections = plex_sections()
@@ -2476,7 +2660,7 @@ def api_get(name, q):
         d = C.editable()
         d["_readonly"] = {"auth_token_set": bool(C.auth_token), "ui_password_set": bool(C.ui_password),
                           "data_dir": C.data_dir, "version": VERSION, "mount": M.info(),
-                          "header_cache": HC.info(), "watchlist": WL.info()}
+                          "header_cache": HC.info(), "watchlist": WL.info(), "collections": COL.info()}
         return d
     if name == "categories":
         out = {}
@@ -2493,8 +2677,12 @@ def api_get(name, q):
                 else:
                     off = {str(x) for x in C.disabled_categories.get(kind, [])}
                     rows = [{"id": i, "name": names.get(i, i), "count": counts.get(i, 0), "on": i not in off} for i in ids]
+                coll = {str(x) for x in C.collection_categories.get(kind, [])}
+                for r in rows:
+                    r["coll"] = r["id"] in coll
                 out[kind] = sorted((r for r in rows if r["count"]), key=lambda r: r["name"].lower())
         out["mode"] = C.mode
+        out["plex"] = bool(C.plex_url and C.plex_token)
         return out
     if name == "logs":
         after = int(q.get("after", 0) or 0)
@@ -2579,12 +2767,21 @@ def api_post(name, body):
             _strm_state["written"] = None
         if changed & {"watchlist_plex", "trakt_client_id", "trakt_list", "plex_token"}:
             WL.wake.set()
+        if any(k.startswith("collection_") for k in changed) or changed & {"plex_url", "plex_token"}:
+            COL.wake.set()
         if "header_cache_gb" in changed:
             threading.Thread(target=HC.trim, daemon=True).start()
         return {"changed": sorted(changed), "warnings": warn}
     if name == "categories":
         kind = "series" if body.get("kind") == "series" else "movie"
         ids = {str(x) for x in body["ids"]} if isinstance(body.get("ids"), list) else {str(body.get("id"))}
+        if "collection" in body:  # make a Plex collection of these categories, or stop
+            lst = {str(x) for x in C.collection_categories.get(kind, [])}
+            lst = lst | ids if body["collection"] else lst - ids
+            C.collection_categories = dict(C.collection_categories, **{kind: sorted(lst)})
+            save_settings()
+            COL.wake.set()
+            return {"ok": True}
         on = bool(body.get("on"))
         if C.mode == "selected":
             lst = {str(x) for x in C.included_categories.get(kind, [])}
@@ -2618,6 +2815,8 @@ def api_post(name, body):
             _mark_changed(catalog=True)
         elif a == "watchlist":
             WL.wake.set()
+        elif a == "collections":
+            COL.wake.set()
         elif a == "retry_failed":
             with S.lock:
                 S.failures = {}
@@ -2748,6 +2947,7 @@ def main():
     threading.Thread(target=HC.load, daemon=True).start()
     threading.Thread(target=PF.loop, daemon=True).start()
     threading.Thread(target=WL.loop, daemon=True).start()
+    threading.Thread(target=COL.loop, daemon=True).start()
     threading.Thread(target=maintenance_loop, daemon=True).start()
     threading.Thread(target=series_loop, daemon=True).start()
     threading.Thread(target=update_loop, daemon=True).start()

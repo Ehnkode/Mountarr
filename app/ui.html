@@ -171,6 +171,9 @@
   .catrow .n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .catrow .c { color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; }
   .catrow.off .n { color: var(--muted); }
+  .coll { font: inherit; font-size: 11px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line2); background: transparent; color: var(--dim); cursor: pointer; white-space: nowrap; }
+  .coll:hover { color: var(--text); }
+  .coll.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 
   /* settings */
   .settings { display: grid; grid-template-columns: 200px minmax(0, 720px); gap: 24px; align-items: start; }
@@ -368,6 +371,7 @@
         <button type="button" data-pane="lib">Folders &amp; naming</button>
         <button type="button" data-pane="ms">Media servers</button>
         <button type="button" data-pane="wl">Watchlist</button>
+        <button type="button" data-pane="coll">Collections</button>
         <button type="button" data-pane="strm">.strm export</button>
         <button type="button" data-pane="gen">General</button>
       </div>
@@ -455,6 +459,18 @@
           </div>
           <div class="field inline"><label>Status<span class="hint" id="wl-state"></span></label>
             <button type="button" class="btn" id="wl-now">Check now</button></div>
+        </div>
+
+        <div class="pane" data-pane="coll">
+          <h3>Plex collections</h3>
+          <p class="hint" style="margin:0 0 12px">Mountarr creates these collections in your Plex libraries and keeps them up to date every hour. Turn categories into collections under Library rules. Rotatarr or Kometa can show and rotate them like any other collection.</p>
+          <div class="row2">
+            <div class="field inline"><label>Watchlist<span class="hint">Titles from your watchlists that are in your library.</span></label>
+              <label class="switch"><input type="checkbox" name="collection_watchlist"><i></i></label></div>
+            <div class="field"><label>Shown in Plex as</label><input type="text" name="collection_watchlist_title"></div>
+          </div>
+          <div class="field inline"><label>Status<span class="hint" id="col-state"></span></label>
+            <button type="button" class="btn" id="col-now">Update now</button></div>
         </div>
 
         <div class="pane" data-pane="strm">
@@ -639,7 +655,9 @@ async function refresh() {
   if (s.update_available) up.textContent = `Update available: v${s.latest_version} →`;
   $('#scan-btn').style.display = s.scan_targets && s.scan_targets.length ? '' : 'none';
   $('#d-meta').textContent = `Catalog loaded ${s.last_catalog_refresh || 'never'} · ${s.mode === 'selected' ? 'only picked titles' : 'everything'}`
-    + (s.plex_pending_folders !== null ? ` · ${fmt(s.plex_pending_folders)} folders waiting for a ${s.scan_targets.join(' + ')} scan` : ' · no media server connected');
+    + (s.plex_pending_folders === null ? ' · no media server connected'
+      : s.plex_pending_folders ? ` · ${fmt(s.plex_pending_folders)} new ${s.plex_pending_folders === 1 ? 'folder' : 'folders'} not sent to ${s.scan_targets.join(' + ')} yet`
+      : ` · ${s.scan_targets.join(' + ')} connected`);
   const msgs = [];
   if (s.last_error) msgs.push([paused ? 'info' : 'bad', s.last_error]);
   if (s.mount && s.mount.mode === 'script') msgs.push(['info', MOUNT_TIP, '<button class="btn sm" type="button" onclick="document.getElementById(\'mount-guide\').showModal()">How to switch</button>']);
@@ -720,10 +738,19 @@ function drawCats() {
   const f = $('#cat-q').value.toLowerCase();
   const rows = (catData[cKind] || []).filter(c => !f || c.name.toLowerCase().includes(f));
   $('#catlist').innerHTML = rows.map(c => `<label class="catrow ${c.on ? '' : 'off'}"><span class="n" title="${esc(c.name)}">${esc(c.name)}</span>
-      <span class="c">${fmt(c.count)}</span><span class="switch"><input type="checkbox" data-cat="${esc(c.id)}" ${c.on ? 'checked' : ''}><i></i></span></label>`).join('')
+      <span class="c">${fmt(c.count)}</span>${catData.plex ? `<button type="button" class="coll ${c.coll ? 'on' : ''}" data-coll="${esc(c.id)}" title="Make a Plex collection of this category">Collection</button>` : ''}<span class="switch"><input type="checkbox" data-cat="${esc(c.id)}" ${c.on ? 'checked' : ''}><i></i></span></label>`).join('')
     || '<div class="empty">No categories yet – the catalog is still loading.</div>';
 }
 $('#cat-q').addEventListener('input', drawCats);
+$('#catlist').addEventListener('click', async e => {
+  const b = e.target.closest('.coll'); if (!b) return;
+  e.preventDefault();
+  const on = !b.classList.contains('on');
+  await api('categories', {kind: cKind, id: b.dataset.coll, collection: on});
+  b.classList.toggle('on', on);
+  const c = catData[cKind].find(x => x.id === b.dataset.coll); if (c) c.coll = on;
+  toast(on ? 'Plex collection will be created' : 'Plex collection will be removed');
+});
 $('#catlist').addEventListener('change', async e => {
   const id = e.target.dataset.cat; if (id === undefined) return;
   await api('categories', {kind: cKind, id, on: e.target.checked});
@@ -783,6 +810,15 @@ function fillSettings(d) {
   on('#st-jf', d.jellyfin_url && d.jellyfin_api_key);
   $('#savebar').classList.remove('show');
 }
+function colState(d) {
+  const c = d._readonly.collections || {};
+  $('#col-state').textContent = !(d.plex_url && d.plex_token) ? 'Connect Plex under Media servers first'
+    : !c.on && !c.collections.length ? 'Off' : (c.status || 'Waiting for the first run') + (c.collections.length ? ': ' + c.collections.slice(0, 6).join(', ') + (c.collections.length > 6 ? ' …' : '') : '');
+}
+$('#col-now').addEventListener('click', async () => {
+  await api('action', {action: 'collections'}); toast('Updating Plex collections');
+  setTimeout(async () => colState(await api('settings')), 8000);
+});
 function wlState(d) {
   const wl = d._readonly.watchlist || {};
   const wlc = Object.entries(wl.count || {}).map(([k, v]) => `${k === 'plex' ? 'Plex' : 'Trakt'}: ${typeof v === 'number' ? v + ' titles' : v}`);
@@ -796,7 +832,7 @@ async function loadSettings() {
   const d = await api('settings'); setLoaded = d; fillSettings(d);
   const r = d._readonly;
 
-  wlState(d);
+  wlState(d); colState(d);
   const hc = r.header_cache;
   $('#hc-need').textContent = hc && hc.full_size ? ` Whole library: about ${Math.ceil(hc.full_size / 1e9).toLocaleString('en-US')} GB.` : '';
   $('#ro2').innerHTML = [['Version', r.version], ['Data folder', r.data_dir], ['UI password', r.ui_password_set ? 'set' : 'not set (UI_PASSWORD)'],
@@ -840,17 +876,18 @@ async function loadActivity() {
       : !fromSrc ? `<span class="src">${mb(r.bytes)} from cache</span>`
       : fromSrc >= r.bytes * 0.98 ? `<span class="src up">${mb(r.bytes)} from source</span>`
       : `<span class="src">${mb(r.bytes - fromSrc)} from cache</span> + <span class="src up">${mb(fromSrc)} from source</span>`;
-    const parts = [at, r.bytes || r.kind === 'prefetch' ? src : '', live ? secs(r.seconds) : secs(r.ago) + ' ago'].filter(Boolean).join(' · ');
-    return `<div class="act-row ${live ? 'live' : 'old'}"><span class="act-kind k-${r.kind}"><i></i>${esc(r.label)}</span>`
+    const parts = [r.bytes || r.kind === 'prefetch' ? src : '', live ? secs(r.seconds) : secs(r.ago) + ' ago'].filter(Boolean).join(' · ');
+    return `<div class="act-row ${live ? 'live' : 'old'}" title="${esc(at)}"><span class="act-kind k-${r.kind}"><i></i>${esc(r.label)}</span>`
       + `<span class="act-title" title="${esc(r.path)}">${esc(r.title)}</span><span class="act-meta">${parts}</span></div>`;
   };
   const live = new Set(a.now.map(r => r.kind + r.path));
   const rows = a.now.map(r => row(r, true)).concat(a.recent.filter(r => !live.has(r.kind + r.path)).map(r => row(r, false)));
   $('#act-list').innerHTML = rows.length ? rows.join('') : '<div class="act-empty">Nothing is being read right now.</div>';
   const c = a.cache || {};
+  const gb = c.bytes >= 1e9 ? (c.bytes / 1e9).toFixed(1) + ' GB' : Math.round((c.bytes || 0) / 1e6) + ' MB';
   $('#act-head').textContent = !c.enabled ? 'Header cache off'
-    : (c.hit_rate != null ? `Header cache: ${Math.round(c.hit_rate * 100)}% from cache` : 'Header cache ready')
-      + (a.prefetch_paused ? ' · prefetch paused' : '');
+    : `Header cache: ${fmt(c.files || 0)} files, ${gb}` + (a.prefetch_paused ? ' · prefetch paused' : '');
+  $('#act-head').title = c.enabled ? 'Start and end of these files are on disk. A file read for the first time comes from the source once, after that from the cache.' : '';
 }
 $('#act-card').classList.toggle('closed', localStorage.getItem('act-closed') === '1');
 $('#act-toggle').addEventListener('click', () => {

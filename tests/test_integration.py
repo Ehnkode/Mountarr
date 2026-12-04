@@ -39,6 +39,7 @@ class AppCase(unittest.TestCase):
         H.head_supported, H.broken_ids, H.stall_on_abort, H.id_offset = False, set(), 0, 0
         H.busy_ids = set()
         H.stalled_until, H.requests, H.posts = 0.0, [], []
+        H.colls, H.plex_calls = {}, []
         self.mock = mock_xtream.start()
         self.data = tempfile.mkdtemp()
         self.start_app()
@@ -393,6 +394,35 @@ class TestWebUI(AppCase):
         self.api("settings", {"plex_token": "wrong"})
         self.wait_for(lambda: self.api("settings")["_readonly"]["watchlist"]["count"].get("plex") == "token not accepted")
         self.assertIn("Other%20Film", self.movies_listing())
+
+    def test_plex_collections(self):
+        self.wait_sizes(6)
+        self.stop_app()
+        mock = f"http://127.0.0.1:{self.mock.server_port}"
+        self.start_app(PLEX_URL=mock, PLEX_TOKEN="plextok", PLEX_LIBRARY_PATH="/x",
+                       PLEX_SECTION_MOVIES="1", PLEX_SECTION_SERIES="2")
+        H = mock_xtream.MockHandler
+        cats = self.api("categories")
+        self.assertTrue(cats["plex"])
+        self.api("categories", {"kind": "movie", "id": "6", "collection": True})   # English: 2, 3, 4
+        self.api("categories", {"kind": "series", "id": "7", "collection": True})  # Shows
+        self.wait_for(lambda: len(H.colls) == 2)
+        by_title = {c["title"]: c for c in H.colls.values()}
+        self.assertEqual(by_title["English"]["items"], {"501", "502"})  # by TMDB id and by title
+        self.assertEqual(by_title["English"]["section"], "1")
+        self.assertEqual(by_title["Shows"]["items"], {"601"})
+        self.assertEqual([c["id"] for c in self.api("categories")["movie"] if c["coll"]], ["6"])
+        # a title taken out of the library leaves the collection
+        key = self.api("titles?kind=movie&q=other")["items"][0]["key"]
+        self.api("titles", {"key": key, "action": "exclude"})
+        self.api("action", {"action": "collections"})
+        self.wait_for(lambda: by_title["English"]["items"] == {"501"})
+        # switched off: only our collection is deleted
+        H.colls["1"] = {"title": "Someone else's", "items": {"501"}, "section": "1"}
+        self.api("categories", {"kind": "movie", "id": "6", "collection": False})
+        self.wait_for(lambda: "English" not in [c["title"] for c in H.colls.values()])
+        self.assertIn("1", H.colls)
+        self.assertEqual(self.api("settings")["_readonly"]["collections"]["collections"], ["Shows"])
 
     def test_settings_roundtrip_and_secrets(self):
         s = self.api("settings")

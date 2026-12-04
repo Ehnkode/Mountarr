@@ -32,6 +32,8 @@ class MockHandler(BaseHTTPRequestHandler):
     stalled_until = 0.0
     requests = []
     posts = []  # (path, X-Emby-Token, json body) - fake Jellyfin/Emby API
+    colls = {}  # fake Plex collections: ratingKey -> {"title", "items", "section"}
+    plex_calls = []
 
     def log_message(self, *a):
         pass
@@ -73,7 +75,61 @@ class MockHandler(BaseHTTPRequestHandler):
                 "2": [{"id": str(102 + o), "episode_num": 1, "season": 2, "container_extension": "mp4"}]}})
         return self._json([])
 
+    PLEX_ITEMS = {"1": [{"ratingKey": "501", "title": "The Movie", "year": 2020, "Guid": [{"id": "tmdb://123"}]},
+                        {"ratingKey": "502", "title": "Other Film", "year": 2019}],
+                  "2": [{"ratingKey": "601", "title": "My Show", "year": 2018, "Guid": [{"id": "tmdb://999"}]}]}
+
+    def _plex(self, method, u):
+        """Fake Plex Media Server, just the collection endpoints. True when handled."""
+        q = dict(urllib.parse.parse_qsl(u.query))
+        if q.get("X-Plex-Token") != "plextok" or not (u.path == "/" or u.path.startswith("/library/")):
+            return False
+        H, p = MockHandler, u.path
+        H.plex_calls.append((method, p, q))
+        keys = lambda: q["uri"].rsplit("/", 1)[-1].split(",")
+        m = re.match(r"/library/sections/(\d+)/all$", p)
+        if method == "GET" and p == "/":
+            return self._json({"MediaContainer": {"machineIdentifier": "mach1"}}) or True
+        if method == "GET" and m:
+            items = H.PLEX_ITEMS.get(m.group(1), [])
+            return self._json({"MediaContainer": {"totalSize": len(items), "Metadata": items}}) or True
+        if method == "POST" and p == "/library/collections":
+            k = str(900 + len(H.colls))
+            H.colls[k] = {"title": q["title"], "items": set(keys()), "section": q["sectionId"]}
+            return self._json({"MediaContainer": {"Metadata": [{"ratingKey": k}]}}) or True
+        m = re.match(r"/library/collections/(\d+)/(children|items)(?:/(\d+))?$", p)
+        if m and m.group(1) in H.colls:
+            c = H.colls[m.group(1)]
+            if method == "GET":
+                return self._json({"MediaContainer": {"Metadata": [{"ratingKey": i} for i in sorted(c["items"])]}}) or True
+            if method == "PUT":
+                c["items"] |= set(keys())
+            elif method == "DELETE":
+                c["items"].discard(m.group(3))
+        elif m:
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return True
+        m = re.match(r"/library/metadata/(\d+)$", p)
+        if m and method == "DELETE":
+            H.colls.pop(m.group(1), None)
+        elif method == "PUT" and p.endswith("/all") and q.get("id") in H.colls:
+            H.colls[q["id"]]["title"] = q.get("title.value")
+        self.send_response(200)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        return True
+
+    def do_PUT(self):
+        self._plex("PUT", urllib.parse.urlsplit(self.path))
+
+    def do_DELETE(self):
+        self._plex("DELETE", urllib.parse.urlsplit(self.path))
+
     def do_POST(self):
+        if self._plex("POST", urllib.parse.urlsplit(self.path)):
+            return
         n = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(n) if n else b""
         MockHandler.posts.append((self.path, self.headers.get("X-Emby-Token"), json.loads(raw) if raw else None))
@@ -97,6 +153,8 @@ class MockHandler(BaseHTTPRequestHandler):
             self.end_headers()
             if not head:
                 self.wfile.write(PNG)
+            return
+        if self.command == "GET" and u.path != "/library/sections/watchlist/all" and self._plex("GET", u):
             return
         if u.path == "/library/sections/watchlist/all":  # fake Plex watchlist
             if self.headers.get("X-Plex-Token") != "plextok":
