@@ -21,6 +21,15 @@ Mounts the tree itself: map /mnt/addons/mountarr into Plex as /mountarr (Read On
   <Icon>https://raw.githubusercontent.com/Ehnkode/Mountarr/main/docs/logo.png</Icon>
   <Requires>Nothing extra: rclone is built in. In Plex/Jellyfin/Emby add the path /mnt/addons/mountarr as /mountarr with access mode Read Only - Slave.</Requires>
   <Changes>
+### 1.5.0
+- Activity on the dashboard: shows live what is read right now (playback, library scan, prefetch, size lookup) and how much came from the header cache. Can be collapsed
+- Detailed log (Settings, General): logs every read with its position, for troubleshooting
+- Merge versions (Settings, Folders and naming): the same movie offered several times, e.g. in German and in 4K, becomes one movie with versions in Plex. Off by default because it moves files
+- Plex collections: one click under Library rules turns a VOD category into a Plex collection. Optional "On my watchlist" collection (Settings, Collections). Kept up to date every hour; Rotatarr can rotate them on the home screen
+- Watchlist mode (Settings, Watchlist): with "Only what I pick", titles on your Plex watchlist or a public Trakt list show up by themselves
+- Slow sources: the header cache starts with 1 MB per file and only fetches more when scanners really read further, so less data is loaded
+- Prefetch never takes the last free connection, so playback doesn't get "busy" errors while Plex scans
+
 ### 1.4.0
 - Header cache: the start and end of every file are kept on disk (Settings, Connections, default 20 GB). A library scan now needs about one request to the source per file instead of three to five, and a rescan needs none
 - Prefetch: while Plex analyses one file, the start and end of the next ones are loaded over idle connections (Settings, Connections). In tests a first scan took less than half the time of 1.3.0

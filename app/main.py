@@ -51,7 +51,7 @@ from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "Mountarr"
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 REPO = "Ehnkode/Mountarr"
 
 
@@ -96,6 +96,15 @@ class Config:
         self.series_categories = _env_ids("SERIES_CATEGORIES")
         self.name_strip_regex = _env("NAME_STRIP_REGEX", "")
         self.add_tmdb_tag = _env_bool("ADD_TMDB_TAG", True)
+        self.merge_versions = _env_bool("MERGE_VERSIONS", False)  # same TMDB id -> one folder, several versions
+        # watchlist mode: titles on these lists are included in mode "selected"
+        self.watchlist_plex = _env_bool("WATCHLIST_PLEX", False)  # uses PLEX_TOKEN
+        self.trakt_client_id = _env("TRAKT_CLIENT_ID", "")
+        self.trakt_list = _env("TRAKT_LIST", "")  # user, user/watchlist, user/<list> or a trakt.tv link
+        # Plex collections made by Mountarr
+        self.collection_categories = {"movie": [], "series": []}  # category ids that become a collection
+        self.collection_watchlist = _env_bool("COLLECTION_WATCHLIST", False)
+        self.collection_watchlist_title = _env("COLLECTION_WATCHLIST_TITLE", "On my watchlist")
         self.list_unknown_size = _env_bool("LIST_UNKNOWN_SIZE", False)
 
         self.catalog_refresh_h = float(_env("CATALOG_REFRESH_HOURS", "6"))
@@ -154,6 +163,12 @@ class Config:
         "movies_dir": ("movies_dir", str, None), "series_dir": ("series_dir", str, None),
         "enable_movies": ("enable_movies", bool, None), "enable_series": ("enable_series", bool, None),
         "name_strip_regex": ("name_strip_regex", str, None), "add_tmdb_tag": ("add_tmdb_tag", bool, None),
+        "merge_versions": ("merge_versions", bool, None), "debug": ("debug", bool, None),
+        "watchlist_plex": ("watchlist_plex", bool, None), "trakt_client_id": ("trakt_client_id", str, None),
+        "trakt_list": ("trakt_list", str, None),
+        "collection_categories": ("collection_categories", dict, None),
+        "collection_watchlist": ("collection_watchlist", bool, None),
+        "collection_watchlist_title": ("collection_watchlist_title", str, None),
         "catalog_refresh_hours": ("catalog_refresh_h", float, None),
         "connection_limit": ("connection_limit", int, None), "probe_workers": ("probe_workers", int, None),
         "probe_delay_seconds": ("probe_delay", float, None),
@@ -178,7 +193,7 @@ class Config:
         "excluded_titles": ("excluded_titles", list, None),
         "included_titles": ("included_titles", list, None),
     }
-    SECRET = {"password", "plex_token", "jellyfin_api_key"}
+    SECRET = {"password", "plex_token", "jellyfin_api_key", "trakt_client_id"}
 
     def apply(self, d):
         """Apply a (partial) settings dict. Returns the set of keys that changed."""
@@ -275,7 +290,8 @@ SECURITY_HEADERS = {
 }
 FIRST_PIECE = 512 * 1024  # first upstream piece of every read, doubled until CHUNK_MB
 STREAM_WAIT = 10  # seconds a read may wait for a free upstream connection
-CACHE_HEAD = 4 * 1024 * 1024  # what media analysis reads at the start (plus rclone read-ahead)
+CACHE_HEAD = 4 * 1024 * 1024  # most of the start that is kept (media analysis plus rclone read-ahead)
+CACHE_HEAD_FIRST = 1024 * 1024  # fetched at first; grows when scanners read further
 CACHE_TAIL = 2 * 1024 * 1024  # MP4 index / MKV cues at the end of the file (at least this much)
 CACHE_TAIL_MAX = 16 * 1024 * 1024  # reads starting this close to the end are cached too
 MIN_VALID_SIZE = 1024 * 1024  # anything below 1 MB is treated as an error page / placeholder
@@ -295,7 +311,7 @@ _CRED_PATH = re.compile(r"/(movie|series|live)/[^/\s]+/[^/\s]+/")
 
 def redact(line):
     line = _CRED_PATH.sub(r"/\1/***/***/", line)
-    for secret in (C.password, C.plex_token, C.jellyfin_api_key, C.auth_token, C.ui_password):
+    for secret in (C.password, C.plex_token, C.jellyfin_api_key, C.auth_token, C.ui_password, C.trakt_client_id):
         if secret and len(secret) >= 3:
             line = line.replace(secret, "***")
     return line
@@ -345,6 +361,31 @@ def title_year(name, year_field=None, strip_re=None):
 
 def base_name(title, year):
     return f"{title} ({year})" if year else title
+
+
+_VER_TOKENS = re.compile(r"(?<![A-Za-z0-9])(2160p|4k|uhd|1080p|720p|480p|hdr10\+?|hdr|dolby vision|dv|"
+                         r"hevc|x265|h\.?265|3d|multi|dual|omu|ov|german|deutsch|english)(?![A-Za-z0-9])", re.I)
+_VER_PREFIX = re.compile(r"^\s*[\[(]?([A-Za-z]{2,3})[\])]?\s*[-|:]\s+")
+
+_VER_NAMES = {"uhd": "4K", "2160p": "4K", "4k": "4K", "1080p": "1080p", "720p": "720p", "480p": "480p",
+              "h265": "HEVC", "h.265": "HEVC", "x265": "HEVC", "dolby vision": "DV", "multi": "Multi",
+              "dual": "Dual", "omu": "OmU", "ov": "OV", "german": "German", "deutsch": "German",
+              "english": "English", "3d": "3D"}
+
+
+def version_label(raw_name):
+    """Short label for one version of a movie, from what the provider put in its name:
+    'DE - Film (2020) 4K' -> 'DE 4K'. Empty when nothing tells the versions apart."""
+    raw = str(raw_name or "")
+    parts = []
+    m = _VER_PREFIX.match(raw)
+    if m:
+        parts.append(m.group(1).upper())
+    for t in _VER_TOKENS.findall(raw):
+        t = _VER_NAMES.get(t.lower(), t.upper())
+        if t not in parts:
+            parts.append(t)
+    return clean(" ".join(parts)) if parts else ""
 
 
 def tmdb_tag(item):
@@ -440,12 +481,12 @@ def probe_size(url, keep_head=None):
     Raises UpstreamDown only when the upstream itself is unreachable."""
     if keep_head:
         try:
-            with upstream_request(url, "GET", {"Range": f"bytes=0-{CACHE_HEAD - 1}"}) as r:
+            with upstream_request(url, "GET", {"Range": f"bytes=0-{HC.head - 1}"}) as r:
                 m = re.search(r"/(\d+)\s*$", r.headers.get("Content-Range", ""))
                 if r.status == 206 and m and int(m.group(1)) >= MIN_VALID_SIZE:
                     size = int(m.group(1))
-                    data = r.read(CACHE_HEAD + 1)
-                    if len(data) == min(CACHE_HEAD, size):
+                    data = r.read(HC.head + 1)
+                    if len(data) == min(HC.head, size):
                         HC.put(keep_head(size), data)
                     return size
         except Exception as e:
@@ -539,6 +580,7 @@ class HeaderCache:
         self.hits = self.misses = 0
         self.loaded = False
         self.inflight = {}  # name -> Event, one upstream fetch per part
+        self.head = CACHE_HEAD_FIRST  # learned: how much of the start scanners read
 
     @property
     def dir(self):
@@ -567,6 +609,18 @@ class HeaderCache:
             self.trim()
         except OSError as e:
             log("Header cache unavailable:", e)
+
+    def saw_head(self, grown):
+        """Learn the first fetch size: start bigger only when most scans need more."""
+        self.head_log = (getattr(self, "head_log", []) + [grown])[-20:]
+        if len(self.head_log) == 20:
+            share = sum(self.head_log) / 20
+            if share > 0.5:
+                self.head = min(CACHE_HEAD, self.head * 2)
+                self.head_log = []
+            elif share < 0.1 and self.head > CACHE_HEAD_FIRST:
+                self.head //= 2
+                self.head_log = []
 
     @staticmethod
     def region(size, start):
@@ -654,11 +708,96 @@ class HeaderCache:
             out = {"enabled": bool(self.limit), "files": len(self.index), "bytes": self.total,
                    "limit": self.limit, "hit_rate": round(self.hits / n, 3) if n else None}
         # what the whole library would take: every start, and the end for about half the files
-        out["full_size"] = len(S.visible) * (CACHE_HEAD + CACHE_TAIL // 2)
+        out["full_size"] = len(S.visible) * (self.head + CACHE_TAIL // 2)
         return out
 
 
 HC = HeaderCache()
+
+
+class Activity:
+    """What is being read right now, for the dashboard: playback, media scans, prefetch and
+    size lookups, plus the last few finished ones."""
+    LABEL = {"play": "Playing", "scan": "Media scan", "prefetch": "Prefetch", "probe": "Size lookup"}
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.now = {}
+        self.recent = deque(maxlen=12)
+        self.seq = 0
+
+    def start(self, kind, f, cached=False):
+        with self.lock:
+            self.seq += 1
+            self.now[self.seq] = {"kind": kind, "path": f.get("path", ""), "start": time.time(),
+                                  "bytes": 0, "src": 0, "cached": cached}
+            return self.seq
+
+    def update(self, aid, kind=None, add=0, cached=None, at=None, src=0):
+        """add: bytes sent to the reader; src: of those, bytes that came from the source."""
+        with self.lock:
+            a = self.now.get(aid)
+            if a:
+                a["bytes"] += add
+                a["src"] += src
+                if at is not None:
+                    a["at"], a["size"] = at
+                    a["ats"] = [a["at"]]
+                if kind:
+                    a["kind"] = kind
+                if cached is not None:
+                    a["cached"] = cached
+
+    def end(self, aid):
+        with self.lock:
+            a = self.now.pop(aid, None)
+            if not a:
+                return
+            a["end"] = time.time()
+            if a["kind"] in ("play", "scan") and "at" in a:
+                at, size = a["at"], a.get("size") or 0
+                dlog(f"Read {self.title(a['path'])}: from byte {at:,} of {size:,}, {a['bytes']:,} bytes sent, "
+                     f"{a['src']:,} from the source, {a['end'] - a['start']:.1f}s")
+            if a["kind"] == "play" and a["bytes"] < 16 * 1024 * 1024:
+                a["kind"] = "scan"  # a short read past the cached start: a scanner, not a viewer
+            last = self.recent[0] if self.recent else None
+            if last and last["path"] == a["path"] and last["kind"] == a["kind"] and a["end"] - last["end"] < 30:
+                last.update(end=a["end"], bytes=last["bytes"] + a["bytes"], src=last["src"] + a["src"],
+                            cached=last["cached"] and a["cached"], ats=last.get("ats", []) + a.get("ats", []))
+                return  # one scanner reading start and end of the same file: one line
+            self.recent.appendleft(a)
+
+    @staticmethod
+    def title(path):
+        stem = os.path.splitext(path.rsplit("/", 1)[-1])[0]
+        return re.sub(r"\s*\{tmdb-\d+\}", "", stem)
+
+    def info(self):
+        t = time.time()
+        with self.lock:
+            now = sorted(self.now.values(), key=lambda a: a["start"])
+            recent = [a for a in self.recent if t - a["end"] < 120]  # older lines only clutter the view
+
+        def row(a, done):
+            label = self.LABEL.get(a["kind"], a["kind"])
+            if a["kind"] == "play" and not done and a["bytes"] < 16 * 1024 * 1024:
+                label = "Reading"  # too early to tell playback from a scanner
+            return {"kind": a["kind"], "label": label, "title": self.title(a["path"]),
+                    "path": a["path"], "bytes": a["bytes"], "src": a.get("src", 0), "cached": a["cached"],
+                    "ats": sorted(set(a.get("ats", [])))[:6], "size": a.get("size"),
+                    "seconds": round((a["end"] if done else t) - a["start"], 1),
+                    "ago": round(t - a["end"]) if done else None}
+        # several playback pieces of one file are one line
+        seen, rows = set(), []
+        for a in reversed(now):
+            k = (a["kind"], a["path"])
+            if k not in seen:
+                seen.add(k)
+                rows.append(row(a, False))
+        return {"now": rows, "recent": [row(a, True) for a in recent[:8]]}
+
+
+ACT = Activity()
 
 
 class NoSlot(Exception):
@@ -754,7 +893,10 @@ class Prefetcher:
 
     @contextlib.contextmanager
     def turn(self, f):
-        got = S.slots.try_acquire_probe()
+        # never take the last free connection: a reader waiting for it would get a 503
+        with S.slots.cv:
+            spare = S.slots.limit - S.slots.streams - S.slots.probes > 1
+        got = spare and S.slots.try_acquire_probe()
         try:
             yield got
         finally:
@@ -785,7 +927,8 @@ class Prefetcher:
                 size = S.sizes.get(f["key"]) if f else None
             if not size:
                 continue
-            parts = [HC.region(size, 0)]
+            h = HC.region(size, 0)
+            parts = [(h[0], 0, min(HC.head, h[2]))]
             if size > CACHE_HEAD:
                 parts.append(HC.region(size, max(size - self.tail, CACHE_HEAD)))
             for part, first, stop in parts:
@@ -797,7 +940,12 @@ class Prefetcher:
                 for _ in range(20):  # wait up to 10 s for an idle connection
                     try:
                         self.loading = name if part == "h" else None
-                        load_part(f, name, first, stop, self.turn)
+                        aid = ACT.start("prefetch", f)
+                        try:
+                            if load_part(f, name, first, stop, self.turn):
+                                ACT.update(aid, add=stop - first)
+                        finally:
+                            ACT.end(aid)
                         if part == "h":
                             self.fetched.append((name, time.time()))
                         break
@@ -818,6 +966,157 @@ PF = Prefetcher()
 # --------------------------------------------------------------------------- #
 # State
 # --------------------------------------------------------------------------- #
+class Watchlist:
+    """Titles from the Plex watchlist and a Trakt list. In mode "selected" they are included
+    like picked titles, matched by TMDB id or by title and year."""
+    EVERY = 30 * 60
+    PLEX = os.environ.get("WATCHLIST_PLEX_API", "https://metadata.provider.plex.tv")  # changed in tests only
+    TRAKT = os.environ.get("TRAKT_API", "https://api.trakt.tv")
+
+    def __init__(self):
+        self.tmdb = {"movie": set(), "series": set()}
+        self.keys = set()  # title keys as State.title_key builds them
+        self.count = {}    # source -> titles found, or an error text
+        self.last = 0.0
+        self.wake = threading.Event()
+        self._guids = {}   # Plex ratingKey -> tmdb id ("" when it has none)
+
+    @staticmethod
+    def enabled():
+        return bool((C.watchlist_plex and C.plex_token) or (C.trakt_client_id and C.trakt_list))
+
+    def has(self, kind, item, key=None):
+        if not (self.tmdb["movie"] or self.tmdb["series"] or self.keys):
+            return False
+        t = str(item.get("tmdb") or "").strip()
+        if t and t in self.tmdb[kind]:
+            return True
+        return (key or S.title_key(kind, item)) in self.keys
+
+    @staticmethod
+    def _get(url, headers):
+        h = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+        h.update(headers)
+        with urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=30) as r:
+            return json.load(r)
+
+    def _plex(self, out):
+        hdr = {"X-Plex-Token": C.plex_token, "X-Plex-Client-Identifier": APP_NAME.lower(),
+               "X-Plex-Product": APP_NAME}
+        start, n = 0, 0
+        while True:
+            d = self._get(f"{self.PLEX}/library/sections/watchlist/all?includeGuids=1"
+                          f"&X-Plex-Container-Start={start}&X-Plex-Container-Size=100", hdr)
+            mc = d.get("MediaContainer") or {}
+            items = mc.get("Metadata") or []
+            for it in items:
+                kind = "series" if it.get("type") == "show" else "movie"
+                guids = [g.get("id", "") for g in it.get("Guid") or []]
+                rk = str(it.get("ratingKey") or "")
+                if not guids and rk:
+                    if rk not in self._guids:  # the list has no ids: one lookup per title, kept
+                        try:
+                            md = self._get(f"{self.PLEX}/library/metadata/{rk}", hdr)
+                            meta = ((md.get("MediaContainer") or {}).get("Metadata") or [{}])[0]
+                            ids = [g.get("id", "") for g in meta.get("Guid") or []]
+                            self._guids[rk] = next((g[7:] for g in ids if g.startswith("tmdb://")), "")
+                        except Exception:
+                            self._guids[rk] = ""
+                    guids = [f"tmdb://{self._guids[rk]}"] if self._guids[rk] else []
+                out.append((kind, next((g[7:] for g in guids if g.startswith("tmdb://")), ""),
+                            it.get("title"), it.get("year")))
+                n += 1
+            total = int(mc.get("totalSize") or 0)
+            start += len(items)
+            if not items or start >= total:
+                return n
+
+    @staticmethod
+    def trakt_path(v):
+        v = v.strip().strip("/")
+        v = re.sub(r"^(https?://)?(www\.)?trakt\.tv/", "", v)
+        v = re.sub(r"^users/", "", v)
+        parts = [p for p in v.split("/") if p]
+        if not parts:
+            return ""
+        user = urllib.parse.quote(parts[0])
+        if len(parts) == 1 or parts[1] == "watchlist":
+            return f"/users/{user}/watchlist"
+        slug = parts[2] if parts[1] == "lists" and len(parts) > 2 else parts[1]
+        return f"/users/{user}/lists/{urllib.parse.quote(slug)}/items"
+
+    def _trakt(self, out):
+        path = self.trakt_path(C.trakt_list)
+        if not path:
+            return 0
+        d = self._get(f"{self.TRAKT}{path}",
+                      {"trakt-api-version": "2", "trakt-api-key": C.trakt_client_id,
+                       "Content-Type": "application/json"})
+        n = 0
+        for it in d if isinstance(d, list) else []:
+            typ = it.get("type")
+            if typ not in ("movie", "show"):
+                continue
+            o = it.get(typ) or {}
+            out.append(("series" if typ == "show" else "movie", str((o.get("ids") or {}).get("tmdb") or ""),
+                        o.get("title"), o.get("year")))
+            n += 1
+        return n
+
+    def refresh(self):
+        out, count = [], {}
+        failed = False
+        for name, on, fn in (("plex", C.watchlist_plex and C.plex_token, self._plex),
+                             ("trakt", C.trakt_client_id and C.trakt_list, self._trakt)):
+            if not on:
+                continue
+            try:
+                count[name] = fn(out)
+            except Exception as e:
+                failed = True
+                code = getattr(e, "code", None)
+                count[name] = {401: "token not accepted", 403: "access denied", 404: "list not found"}.get(
+                    code, f"failed ({code or type(e).__name__})")
+                log(f"Watchlist: {name} {count[name]}")
+        tmdb = {"movie": set(), "series": set()}
+        keys = set()
+        for kind, t, title, year in out:
+            if t and t.isdigit() and t != "0":
+                tmdb[kind].add(t)
+            if title:
+                tt, yy = title_year(title, year, None)
+                keys.add(f"{kind[0]}:{base_name(tt, yy).lower()}")
+        if failed and not out:
+            changed = False  # keep what we had: a network error must not empty the library
+        else:
+            changed = tmdb != self.tmdb or keys != self.keys
+            self.tmdb, self.keys = tmdb, keys
+        self.count, self.last = count, time.time()
+        return changed
+
+    def info(self):
+        return {"on": self.enabled(), "count": self.count, "last": self.last,
+                "titles": len(self.tmdb["movie"]) + len(self.tmdb["series"]) or len(self.keys)}
+
+    def loop(self):
+        while True:
+            if self.enabled():
+                try:
+                    if self.refresh():
+                        log(f"Watchlist: {self.info()['titles']} titles")
+                        _mark_changed()
+                except Exception as e:
+                    dlog("Watchlist refresh failed:", type(e).__name__)
+            elif self.tmdb["movie"] or self.tmdb["series"] or self.keys:
+                self.tmdb, self.keys, self.count = {"movie": set(), "series": set()}, set(), {}
+                _mark_changed()
+            self.wake.wait(self.EVERY)
+            self.wake.clear()
+
+
+WL = Watchlist()
+
+
 class State:
     def __init__(self):
         self.lock = threading.RLock()
@@ -902,7 +1201,8 @@ class State:
         key = self.title_key(kind, item)
         cat = str(item.get("cat"))
         if C.mode == "selected":
-            return key in self._inc_titles or cat in self._inc_cats.get(kind, set())
+            return (key in self._inc_titles or cat in self._inc_cats.get(kind, set())
+                    or WL.has(kind, item, key))
         return key not in self._exc_titles and cat not in self._dis_cats.get(kind, set())
 
     def _prepare_selection(self):
@@ -923,7 +1223,7 @@ class State:
             if path in used:  # duplicate title -> second version in the same folder
                 path = f"{d}/{stem} - {key}.{ext}"
             used.add(path)
-            files[path] = {"key": key, "url": url, "mtime": mtime, "prio": prio}
+            files[path] = {"key": key, "url": url, "mtime": mtime, "prio": prio, "path": path}
 
         cp = creds_path()
         with self.lock:
@@ -931,14 +1231,24 @@ class State:
 
         if C.enable_movies:
             # sorted by id: with duplicate titles the oldest id keeps the plain name -> stable paths
+            groups = {}  # tmdb id -> (folder parts, base name) of its first entry
             for m in sorted(movies, key=id_sort):
                 if not self.selected("movie", m):
                     continue
                 title, year = title_year(m["name"], m.get("year"), self.strip_re)
                 b = base_name(title, year)
-                add([C.movies_dir, b + tmdb_tag(m)], f"{b}.{m['ext']}", f"m{m['id']}",
-                    f"{C.xtream_url}/movie/{cp}/{m['id']}.{m['ext']}", m.get("added"),
-                    self.title_key("movie", m) in self._inc_titles)
+                t = str(m.get("tmdb") or "").strip()
+                t = t if t.isdigit() and t != "0" else ""
+                if C.merge_versions and t in groups:
+                    # another entry of the same movie: a version in the first one's folder
+                    d, b0 = groups[t]
+                    fname = f"{b0} - {version_label(m['name']) or 'Version ' + str(m['id'])}.{m['ext']}"
+                else:
+                    d, fname = [C.movies_dir, b + tmdb_tag(m)], f"{b}.{m['ext']}"
+                    if t:
+                        groups[t] = (d, b)
+                add(d, fname, f"m{m['id']}", f"{C.xtream_url}/movie/{cp}/{m['id']}.{m['ext']}", m.get("added"),
+                    self.title_key("movie", m) in self._inc_titles or WL.has("movie", m))
         if C.enable_series:
             for s in sorted(series, key=id_sort):
                 info = sinfo.get(str(s["id"]))
@@ -946,7 +1256,7 @@ class State:
                     continue
                 title, year = title_year(s["name"], s.get("year"), self.strip_re)
                 b = base_name(title, year)
-                prio = self.title_key("series", s) in self._inc_titles
+                prio = self.title_key("series", s) in self._inc_titles or WL.has("series", s)
                 for ep in info.get("eps", []):
                     sn, en = ep["s"], ep["e"]
                     add([C.series_dir, b + tmdb_tag(s), f"Season {sn:02d}"],
@@ -1416,6 +1726,183 @@ def plex_sections():
     return found
 
 
+def plex_json(method, path, **params):
+    params["X-Plex-Token"] = C.plex_token
+    url = f"{C.plex_url}{path}?{urllib.parse.urlencode(params, safe=',:/')}"
+    req = urllib.request.Request(url, method=method, headers={
+        "Accept": "application/json", "X-Plex-Product": APP_NAME, "X-Plex-Client-Identifier": APP_NAME.lower()})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        raw = r.read()
+    return (json.loads(raw).get("MediaContainer") or {}) if raw.strip() else {}
+
+
+class Collections:
+    """Plex collections from VOD categories, plus "On my watchlist".
+    Mountarr only touches collections it created itself (remembered in /data/collections.json),
+    so tools such as Rotatarr or Kometa can show and rotate them like any other collection."""
+    EVERY = 3600
+    BATCH = 100  # item ids per request, keeps the URL short
+
+    def __init__(self):
+        self.mine = {}  # our id ("movie:12", "wl:series") -> {"key", "title", "sid"}
+        self.wake = threading.Event()
+        self.status = ""
+        self.last = 0.0
+
+    @property
+    def file(self):
+        return os.path.join(C.data_dir, "collections.json")
+
+    def load(self):
+        try:
+            with open(self.file, encoding="utf-8") as f:
+                self.mine = json.load(f)
+        except (OSError, ValueError):
+            self.mine = {}
+
+    def save(self):
+        tmp = self.file + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(self.mine, f)
+        os.replace(tmp, self.file)
+
+    @staticmethod
+    def enabled():
+        return bool(C.plex_url and C.plex_token and (
+            any(C.collection_categories.get(k) for k in ("movie", "series")) or C.collection_watchlist))
+
+    @staticmethod
+    def _plex_items(sid, kind):
+        """{tmdb id: ratingKey} and {title key: ratingKey} of one Plex library."""
+        by_tmdb, by_title, start = {}, {}, 0
+        while True:
+            mc = plex_json("GET", f"/library/sections/{sid}/all", type=1 if kind == "movie" else 2,
+                           includeGuids=1, **{"X-Plex-Container-Start": start, "X-Plex-Container-Size": 500})
+            items = mc.get("Metadata") or []
+            for it in items:
+                k = str(it.get("ratingKey"))
+                for g in it.get("Guid") or []:
+                    gid = str(g.get("id", ""))
+                    if gid.startswith("tmdb://"):
+                        by_tmdb[gid[7:]] = k
+                for t in {it.get("title"), it.get("originalTitle")} - {None, ""}:
+                    tt, yy = title_year(t, it.get("year"), None)
+                    by_title.setdefault(f"{kind[0]}:{base_name(tt, yy).lower()}", k)
+            start += len(items)
+            if not items or start >= int(mc.get("totalSize") or mc.get("size") or 0):
+                return by_tmdb, by_title
+
+    def wanted(self, kind, by_tmdb, by_title):
+        """Our collection id -> (title, set of Plex ratingKeys)."""
+        cats = {str(c) for c in C.collection_categories.get(kind, [])}
+        with S.lock:
+            items = list(S.movies if kind == "movie" else S.series)
+            names = dict(S.categories.get(kind, {}))
+        S._prepare_selection()
+        out = {}
+        for it in items:
+            if not S.selected(kind, it):
+                continue
+            t = str(it.get("tmdb") or "").strip()
+            key = by_tmdb.get(t) if t and t != "0" else None
+            key = key or by_title.get(S.title_key(kind, it))
+            if not key:
+                continue  # not in Plex yet: added on a later run
+            cat = str(it.get("cat"))
+            if cat in cats:
+                name = names.get(cat, cat)
+                if S.strip_re:
+                    name = S.strip_re.sub("", name).strip() or name
+                out.setdefault(f"{kind}:{cat}", (name, set()))[1].add(key)
+            if C.collection_watchlist and WL.has(kind, it):
+                out.setdefault(f"wl:{kind}", (C.collection_watchlist_title, set()))[1].add(key)
+        return out
+
+    def _uri(self, machine, keys):
+        return f"server://{machine}/com.plexapp.plugins.library/library/metadata/{','.join(keys)}"
+
+    def sync(self):
+        if not S.plex_sections:
+            S.plex_sections = plex_sections()
+        machine = plex_json("GET", "/").get("machineIdentifier")
+        if not machine:
+            raise RuntimeError("Plex did not report its machine id")
+        want_all = {}
+        for kind, top in (("movie", C.movies_dir), ("series", C.series_dir)):
+            sid = S.plex_sections.get(top)
+            if not sid:
+                continue
+            for cid, (title, keys) in self.wanted(kind, *self._plex_items(sid, kind)).items():
+                want_all[cid] = (title, keys, sid, kind)
+        made = 0
+        for cid, (title, keys, sid, kind) in want_all.items():
+            mine = self.mine.get(cid)
+            have = None
+            if mine:
+                try:
+                    have = {str(i["ratingKey"]) for i in
+                            plex_json("GET", f"/library/collections/{mine['key']}/children").get("Metadata") or []}
+                except urllib.error.HTTPError as e:
+                    if e.code != 404:
+                        raise
+                    mine = None  # deleted in Plex: make it again
+            if not mine:
+                keys_l = sorted(keys)
+                mc = plex_json("POST", "/library/collections", type=1 if kind == "movie" else 2, title=title,
+                               smart=0, sectionId=sid, uri=self._uri(machine, keys_l[:self.BATCH]))
+                key = str(((mc.get("Metadata") or [{}])[0]).get("ratingKey") or "")
+                if not key:
+                    continue
+                mine = self.mine[cid] = {"key": key, "title": title, "sid": sid}
+                have = set(keys_l[:self.BATCH])
+                made += 1
+                self.save()
+            add = sorted(keys - have)
+            for i in range(0, len(add), self.BATCH):
+                plex_json("PUT", f"/library/collections/{mine['key']}/items", uri=self._uri(machine, add[i:i + self.BATCH]))
+            for k in sorted(have - keys):
+                plex_json("DELETE", f"/library/collections/{mine['key']}/items/{k}")
+            if mine.get("title") != title:  # category renamed at the source, or a new title in the settings
+                plex_json("PUT", f"/library/sections/{sid}/all", type=18, id=mine["key"],
+                          **{"title.value": title, "title.locked": 1})
+                mine["title"] = title
+                self.save()
+        for cid in [c for c in self.mine if c not in want_all]:  # switched off, or nothing left in it
+            try:
+                plex_json("DELETE", f"/library/metadata/{self.mine[cid]['key']}")
+            except urllib.error.HTTPError as e:
+                if e.code != 404:
+                    raise
+            del self.mine[cid]
+            self.save()
+        self.status = f"{len(want_all)} collections"
+        if made:
+            log(f"Plex: {made} collections created, {len(want_all)} kept up to date")
+
+    def info(self):
+        return {"on": self.enabled(), "status": self.status, "last": self.last,
+                "collections": sorted(v["title"] for v in self.mine.values())}
+
+    def loop(self):
+        self.load()
+        self.wake.wait(60)  # let the catalog load first
+        self.wake.clear()
+        while True:
+            if self.enabled() or self.mine:
+                try:
+                    if C.plex_url and C.plex_token:
+                        self.sync()
+                        self.last = time.time()
+                except Exception as e:
+                    self.status = f"failed ({getattr(e, 'code', None) or type(e).__name__})"
+                    log("Plex collections:", self.status)
+            self.wake.wait(self.EVERY)
+            self.wake.clear()
+
+
+COL = Collections()
+
+
 def plex_scan(paths):
     if not S.plex_sections:
         S.plex_sections = plex_sections()
@@ -1604,6 +2091,7 @@ def probe_loop(idx):
         keep = None
         if HC.limit and HC.loaded and len(S.pending) < 500 and HC.total < HC.limit:
             keep = lambda n, g=f: HC.name(g, n, "h")  # noqa: E731
+        aid = ACT.start("probe", f)
         try:
             size = probe_size(f["url"], keep)
         except UpstreamDown as e:
@@ -1621,6 +2109,7 @@ def probe_loop(idx):
             continue
         finally:
             S.slots.release_probe()
+            ACT.end(aid)
         if size:
             streak.clear()
         else:
@@ -1866,8 +2355,12 @@ class Handler(BaseHTTPRequestHandler):
                     S.streams.remove(rec)
 
     def stream_file(self, f, path=None):
+        self.aid = ACT.start("play", f)
         try:
             size = S.sizes.get(f["key"])
+            m = re.match(r"bytes=(\d+)-", self.headers.get("Range") or "")
+            if size:  # where in the file the read starts, for the activity view
+                ACT.update(self.aid, at=(int(m.group(1)) if m else 0, size))
             if C.chunk_size > 0 and size and HC.limit and HC.loaded:
                 start, end, partial = self.parse_range(size)
                 if start >= size or start > end:
@@ -1885,6 +2378,8 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             dlog("Stream aborted:", type(e).__name__)
             self.close_connection = True
+        finally:
+            ACT.end(self.aid)
 
     def upstream_error(self, e):
         if isinstance(e, urllib.error.HTTPError):
@@ -1917,49 +2412,100 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             return True
 
+    def grow_head(self, f, name, data, stop):
+        """The reader wants more of the start than is cached: fetch the next piece (doubling,
+        up to `stop`) in one request and keep the longer start. None on failure."""
+        want = min(stop, max(len(data) * 2, len(data) + 1))
+        with self.upstream_turn(f) as rec:
+            if rec is None:
+                return None
+            try:
+                with upstream_request(f["url"], "GET", {"Range": f"bytes={len(data)}-{want - 1}"}) as r:
+                    if r.status != 206:
+                        return None
+                    more = r.read(want - len(data) + 1)
+            except Exception as e:
+                dlog("Header cache: growing the start failed:", type(e).__name__)
+                return None
+        if len(more) != want - len(data):
+            return None
+        data += more
+        HC.put(name, data)
+        return data
+
     def stream_cached(self, f, size, start, end, partial, reg, path):
         part, first, stop = reg
         name = HC.name(f, size, part)
         data = HC.get(name)
         hit = data is not None
-        if part == "t":
-            PF.saw_tail(size, start)
-        for _ in range(3):
-            if data is not None and (len(data) == stop if part == "h" else size - len(data) <= start):
-                break
-            data = self.fetch_part(f, name, first, stop)  # missing, or end part too short: (re)load
+        ACT.update(self.aid, kind="scan", cached=hit)
+        if part == "h":
+            # start small (what scanners usually need) and grow only when the reader wants more
             if data is None:
-                return
+                data = self.fetch_part(f, name, 0, min(HC.head, stop))
+                if data is None:
+                    return
+                ACT.update(self.aid, src=len(data))
+            pre = len(data)
+            while start >= len(data) and len(data) < stop:
+                data = self.grow_head(f, name, data, stop)
+                if data is None:
+                    return self.send_simple(502)
+            first = 0
         else:
-            return self.send_simple(503)
-        first = stop - len(data)
-        last = min(end, stop - 1)
+            PF.saw_tail(size, start)
+            for _ in range(3):
+                if data is not None and size - len(data) <= start:
+                    break
+                data = self.fetch_part(f, name, first, stop)  # missing, or end part too short: (re)load
+                if data is None:
+                    return
+                ACT.update(self.aid, src=len(data))
+            else:
+                return self.send_simple(503)
+            first = stop - len(data)
         self.send_response(206 if partial else 200)
         self.send_header("Content-Length", str(end - start + 1))
         if partial:
             self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
         self.file_headers(f)
         self.end_headers()
-        try:
-            self.wfile.write(data[start - first:last - first + 1])
-            done = last >= end or self.client_gone(0.5)
-        except OSError:
-            self.close_connection = done = True
+        pos, grown = start, part == "h" and len(data) > pre
+        if grown:
+            ACT.update(self.aid, src=len(data) - pre)
+        while True:
+            last = min(end, first + len(data) - 1)
+            try:
+                self.wfile.write(data[pos - first:last - first + 1])
+                ACT.update(self.aid, add=last - pos + 1)
+                pos = last + 1
+                done = pos > end or self.client_gone(0.5)
+            except OSError:
+                self.close_connection = done = True
+            if done or part != "h" or len(data) >= stop:
+                break
+            more = self.grow_head(f, name, data, stop)
+            if more is None:
+                break
+            ACT.update(self.aid, src=len(more) - len(data))
+            data, grown = more, True
         if part == "h":
             # a scanner stops after the header, a player keeps reading: prefetch only for scanners
             if done:
                 PF.saw(path, name, hit)
+                HC.saw_head(grown)
             else:
                 PF.stop()
         if done:
             return
         # the reader wants more than the cached part (playback): continue from the source
+        ACT.update(self.aid, kind="play", cached=False)
         with self.upstream_turn(f) as rec:
             if rec is None:
                 self.close_connection = True
                 return
             rec["chunked"] = True
-            self.stream_chunked(f, size, rec, last + 1, end)
+            self.stream_chunked(f, size, rec, pos, end)
 
     def parse_range(self, size):
         rng = self.headers.get("Range")
@@ -2026,6 +2572,7 @@ class Handler(BaseHTTPRequestHandler):
                     if not chunk:
                         break
                     pos += len(chunk)
+                    ACT.update(self.aid, add=len(chunk), src=len(chunk))
                     if client_ok:
                         try:
                             self.wfile.write(chunk)
@@ -2104,11 +2651,16 @@ def _mark_changed(catalog=False):
 def api_get(name, q):
     if name == "status":
         return status()
+    if name == "activity":
+        out = ACT.info()
+        out["cache"] = HC.info()
+        out["prefetch_paused"] = PF.paused_until > time.time()
+        return out
     if name == "settings":
         d = C.editable()
         d["_readonly"] = {"auth_token_set": bool(C.auth_token), "ui_password_set": bool(C.ui_password),
                           "data_dir": C.data_dir, "version": VERSION, "mount": M.info(),
-                          "header_cache": HC.info()}
+                          "header_cache": HC.info(), "watchlist": WL.info(), "collections": COL.info()}
         return d
     if name == "categories":
         out = {}
@@ -2125,8 +2677,12 @@ def api_get(name, q):
                 else:
                     off = {str(x) for x in C.disabled_categories.get(kind, [])}
                     rows = [{"id": i, "name": names.get(i, i), "count": counts.get(i, 0), "on": i not in off} for i in ids]
+                coll = {str(x) for x in C.collection_categories.get(kind, [])}
+                for r in rows:
+                    r["coll"] = r["id"] in coll
                 out[kind] = sorted((r for r in rows if r["count"]), key=lambda r: r["name"].lower())
         out["mode"] = C.mode
+        out["plex"] = bool(C.plex_url and C.plex_token)
         return out
     if name == "logs":
         after = int(q.get("after", 0) or 0)
@@ -2202,19 +2758,30 @@ def api_post(name, body):
             S.slots.cv.notify_all()
         ensure_workers()
         warn = []
-        if changed & {"movies_dir", "series_dir", "name_strip_regex", "add_tmdb_tag"}:
+        if changed & {"movies_dir", "series_dir", "name_strip_regex", "add_tmdb_tag", "merge_versions"}:
             warn.append("File paths changed: your media server will see moved files and needs a rescan.")
         if changed & {"plex_url", "plex_token", "plex_library_path", "plex_section_movies", "plex_section_series"}:
             S.plex_sections = {}
         _mark_changed(catalog=bool(changed & {"xtream_url", "user", "password", "enable_movies", "enable_series"}))
         if "strm_enabled" in changed or "strm_dir" in changed:
             _strm_state["written"] = None
+        if changed & {"watchlist_plex", "trakt_client_id", "trakt_list", "plex_token"}:
+            WL.wake.set()
+        if any(k.startswith("collection_") for k in changed) or changed & {"plex_url", "plex_token"}:
+            COL.wake.set()
         if "header_cache_gb" in changed:
             threading.Thread(target=HC.trim, daemon=True).start()
         return {"changed": sorted(changed), "warnings": warn}
     if name == "categories":
         kind = "series" if body.get("kind") == "series" else "movie"
         ids = {str(x) for x in body["ids"]} if isinstance(body.get("ids"), list) else {str(body.get("id"))}
+        if "collection" in body:  # make a Plex collection of these categories, or stop
+            lst = {str(x) for x in C.collection_categories.get(kind, [])}
+            lst = lst | ids if body["collection"] else lst - ids
+            C.collection_categories = dict(C.collection_categories, **{kind: sorted(lst)})
+            save_settings()
+            COL.wake.set()
+            return {"ok": True}
         on = bool(body.get("on"))
         if C.mode == "selected":
             lst = {str(x) for x in C.included_categories.get(kind, [])}
@@ -2246,6 +2813,10 @@ def api_post(name, body):
         a = body.get("action")
         if a == "refresh_catalog":
             _mark_changed(catalog=True)
+        elif a == "watchlist":
+            WL.wake.set()
+        elif a == "collections":
+            COL.wake.set()
         elif a == "retry_failed":
             with S.lock:
                 S.failures = {}
@@ -2375,6 +2946,8 @@ def main():
 
     threading.Thread(target=HC.load, daemon=True).start()
     threading.Thread(target=PF.loop, daemon=True).start()
+    threading.Thread(target=WL.loop, daemon=True).start()
+    threading.Thread(target=COL.loop, daemon=True).start()
     threading.Thread(target=maintenance_loop, daemon=True).start()
     threading.Thread(target=series_loop, daemon=True).start()
     threading.Thread(target=update_loop, daemon=True).start()

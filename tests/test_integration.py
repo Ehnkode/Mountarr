@@ -39,6 +39,7 @@ class AppCase(unittest.TestCase):
         H.head_supported, H.broken_ids, H.stall_on_abort, H.id_offset = False, set(), 0, 0
         H.busy_ids = set()
         H.stalled_until, H.requests, H.posts = 0.0, [], []
+        H.colls, H.plex_calls = {}, []
         self.mock = mock_xtream.start()
         self.data = tempfile.mkdtemp()
         self.start_app()
@@ -364,6 +365,64 @@ class TestWebUI(AppCase):
         self.api("settings", {"mode": "all"})
         self.api("titles", {"key": key, "action": "exclude"})
         self.wait_for(lambda: "Other%20Film" not in self.movies_listing() and "The%20Movie" in self.movies_listing())
+
+    def test_merge_versions(self):
+        self.wait_sizes(6)
+        r = self.api("settings", {"merge_versions": True})
+        self.assertTrue(r["warnings"])
+        folder = "Movies/The%20Movie%20(2020)%20%7Btmdb-123%7D/"
+        self.wait_for(lambda: "Version%203" in get(self.url(folder))[2].decode())
+        listing = get(self.url(folder))[2].decode()
+        self.assertIn("The%20Movie%20%282020%29.mkv", listing)
+        self.assertIn("The%20Movie%20%282020%29%20-%20Version%203.mkv", listing)
+
+    def test_watchlist(self):
+        self.wait_sizes(6)
+        self.stop_app()
+        mock = f"http://127.0.0.1:{self.mock.server_port}"
+        self.start_app(WATCHLIST_PLEX_API=mock, TRAKT_API=mock, PLEX_TOKEN="plextok", WATCHLIST_PLEX="true",
+                       TRAKT_CLIENT_ID="cid", TRAKT_LIST="https://trakt.tv/users/bob/watchlist")
+        self.api("settings", {"mode": "selected"})
+        self.wait_for(lambda: "The%20Movie" not in self.movies_listing())
+        self.wait_for(lambda: "Other%20Film" in self.movies_listing())
+        self.assertNotIn("Broken", self.movies_listing())
+        self.assertIn("My%20Show", get(self.url("TV%20Shows/"))[2].decode())  # matched by TMDB id
+        wl = self.api("settings")["_readonly"]["watchlist"]
+        self.assertEqual(wl["count"], {"plex": 2, "trakt": 1})
+        self.assertEqual(self.api("settings")["trakt_client_id"], "********")
+        # a token Plex refuses keeps what was there and says why
+        self.api("settings", {"plex_token": "wrong"})
+        self.wait_for(lambda: self.api("settings")["_readonly"]["watchlist"]["count"].get("plex") == "token not accepted")
+        self.assertIn("Other%20Film", self.movies_listing())
+
+    def test_plex_collections(self):
+        self.wait_sizes(6)
+        self.stop_app()
+        mock = f"http://127.0.0.1:{self.mock.server_port}"
+        self.start_app(PLEX_URL=mock, PLEX_TOKEN="plextok", PLEX_LIBRARY_PATH="/x",
+                       PLEX_SECTION_MOVIES="1", PLEX_SECTION_SERIES="2")
+        H = mock_xtream.MockHandler
+        cats = self.api("categories")
+        self.assertTrue(cats["plex"])
+        self.api("categories", {"kind": "movie", "id": "6", "collection": True})   # English: 2, 3, 4
+        self.api("categories", {"kind": "series", "id": "7", "collection": True})  # Shows
+        self.wait_for(lambda: len(H.colls) == 2)
+        by_title = {c["title"]: c for c in H.colls.values()}
+        self.assertEqual(by_title["English"]["items"], {"501", "502"})  # by TMDB id and by title
+        self.assertEqual(by_title["English"]["section"], "1")
+        self.assertEqual(by_title["Shows"]["items"], {"601"})
+        self.assertEqual([c["id"] for c in self.api("categories")["movie"] if c["coll"]], ["6"])
+        # a title taken out of the library leaves the collection
+        key = self.api("titles?kind=movie&q=other")["items"][0]["key"]
+        self.api("titles", {"key": key, "action": "exclude"})
+        self.api("action", {"action": "collections"})
+        self.wait_for(lambda: by_title["English"]["items"] == {"501"})
+        # switched off: only our collection is deleted
+        H.colls["1"] = {"title": "Someone else's", "items": {"501"}, "section": "1"}
+        self.api("categories", {"kind": "movie", "id": "6", "collection": False})
+        self.wait_for(lambda: "English" not in [c["title"] for c in H.colls.values()])
+        self.assertIn("1", H.colls)
+        self.assertEqual(self.api("settings")["_readonly"]["collections"]["collections"], ["Shows"])
 
     def test_settings_roundtrip_and_secrets(self):
         s = self.api("settings")
