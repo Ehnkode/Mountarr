@@ -1749,8 +1749,12 @@ def plex_json(method, path, **params):
     url = f"{C.plex_url}{path}?{urllib.parse.urlencode(params, safe=',:/')}"
     req = urllib.request.Request(url, method=method, headers={
         "Accept": "application/json", "X-Plex-Product": APP_NAME, "X-Plex-Client-Identifier": APP_NAME.lower()})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        raw = r.read()
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            raw = r.read()
+    except urllib.error.HTTPError as e:
+        e.where = f"{method} {path}"  # which call Plex refused, for the log
+        raise
     return (json.loads(raw).get("MediaContainer") or {}) if raw.strip() else {}
 
 
@@ -1912,7 +1916,8 @@ class Collections:
                         self.sync()
                         self.last = time.time()
                 except Exception as e:
-                    self.status = f"failed ({getattr(e, 'code', None) or type(e).__name__})"
+                    where = getattr(e, "where", "")
+                    self.status = f"failed ({getattr(e, 'code', None) or type(e).__name__}{', ' + where if where else ''})"
                     log("Plex collections:", self.status)
             self.wake.wait(self.EVERY)
             self.wake.clear()
