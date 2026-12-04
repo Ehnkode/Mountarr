@@ -372,6 +372,8 @@
           <div class="field inline"><label>Pause between lookups</label><span class="unit"><input type="number" step="0.1" min="0" name="probe_delay_seconds"><em>sec</em></span></div>
           <div class="field inline"><label>Upstream piece size<span class="hint">Reads are split into completed pieces. 0 passes ranges through unchanged.</span></label>
             <span class="unit"><input type="number" step="1" min="0" name="chunk_mb"><em>MB</em></span></div>
+          <div class="field inline"><label>Header cache<span class="hint">Keeps the start and end of every file, so library scans need almost no connections. About 4 MB per file, 0 turns it off.</span></label>
+            <span class="unit"><input type="number" step="1" min="0" name="header_cache_gb"><em>GB</em></span></div>
         </div>
 
         <div class="pane" data-pane="lib">
@@ -746,7 +748,10 @@ async function loadSettings() {
   $('#ro2').innerHTML = [['Version', r.version], ['Data folder', r.data_dir], ['UI password', r.ui_password_set ? 'set' : 'not set (UI_PASSWORD)'],
     ['File tree token', r.auth_token_set ? 'set' : 'not set (AUTH_TOKEN)'],
     ['Mount', !r.mount || r.mount.mode === 'script' ? 'mount script on the host'
-      : `${r.mount.mode}, ${r.mount.path}` + (r.mount.ok ? ' ✓' : ' – not working')]].map(([k, v]) => `<span>${esc(k)}</span><span>${esc(v)}</span>`).join('');
+      : `${r.mount.mode}, ${r.mount.path}` + (r.mount.ok ? ' ✓' : ' – not working')],
+    ['Header cache', !r.header_cache || !r.header_cache.enabled ? 'off'
+      : `${r.header_cache.files.toLocaleString('en-US')} parts, ${size(r.header_cache.bytes)} of ${size(r.header_cache.limit)}`
+        + (r.header_cache.hit_rate != null ? `, ${Math.round(r.header_cache.hit_rate * 100)}% hits` : '')]].map(([k, v]) => `<span>${esc(k)}</span><span>${esc(v)}</span>`).join('');
 }
 $('#sform').addEventListener('input', () => { $('#savebar').classList.add('show'); $('#savemsg').textContent = 'Unsaved changes'; });
 $('#discard').addEventListener('click', () => setLoaded && fillSettings(setLoaded));

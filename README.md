@@ -26,6 +26,7 @@ Mountarr is a small container that sits between your source and your media serve
 - **Built-in mount:** rclone runs inside the container. No host scripts, it unmounts cleanly on stop and repairs a dead mount by itself.
 - **Real sizes:** each file is probed once (HEAD, falling back to a 1-byte range request) and cached. Titles only appear once their size is known, so the media server never sees a broken file. Sizes survive restarts and the nightly ID changes some sources do.
 - **Kind to your source:** a single connection limit covers playback and probing. Size lookups only use idle connections and always leave one free for playback. Reads are split into small, fully completed upstream ranges, so a seek or an aborted read never leaves a hung session behind. Failing titles back off for hours instead of being retried in a loop.
+- **Fast library scans:** the start and end of every file are kept in a header cache on disk. Media analysis in Plex, Jellyfin or Emby then costs about one request to your source per file, and a rescan none at all.
 - **Web UI:** a dashboard with progress, ETA and recently added titles, a poster browser for movies and series with include / exclude on hover, a filter for titles the source can't deliver with a retry button, *Everything* or *Only what I pick* mode, and category switches.
 - **.strm export** for Jellyfin, Emby and Kodi, from the same selection.
 - **Automatic scans:** optional. New folders are sent to Plex as targeted partial scans, and reported to Jellyfin or Emby, so you don't need full library scans.
@@ -114,6 +115,7 @@ Everything except the paths and passwords can also be changed in the web UI. Sav
 | `PROBE_WORKERS` | `1` | Parallel size lookups (at most `CONNECTION_LIMIT - 1`) |
 | `PROBE_DELAY_SECONDS` | `0.5` | Pause between lookups per worker |
 | `CHUNK_MB` | `8` | Upstream range size; `0` passes client ranges through unchanged |
+| `HEADER_CACHE_GB` | `20` | Disk space for the header cache in `/data/cache` (about 4 MB per file); `0` turns it off |
 | `CATALOG_REFRESH_HOURS` | `6` | How often the catalog is reloaded |
 | `PLEX_URL`, `PLEX_TOKEN`, `PLEX_LIBRARY_PATH` | | Enable automatic partial scans |
 | `PLEX_SECTION_MOVIES`, `PLEX_SECTION_SERIES` | auto | Library IDs, if auto-detection picks the wrong ones |
@@ -136,7 +138,8 @@ Plex / Jellyfin ──read──▶ rclone mount (in Mountarr) ──HTTP──�
 1. **Catalog:** `player_api.php` provides movies, series and categories. Series episode lists load lazily in the background.
 2. **Sizes:** a background queue probes each file once. Titles you picked go first. Results are stored by stream ID and by path, so a source that re-numbers its streams doesn't trigger a re-probe.
 3. **Listing:** rclone's HTTP backend reads ordinary HTML directory listings. Only files with a known size are listed.
-4. **Playback:** a client range is fetched as a series of closed upstream ranges (`CHUNK_MB`), each read to the end. When a new request for the same file arrives (a seek), the older one is cancelled. Connections above the limit wait for a free slot instead of failing.
+4. **Header cache:** the first 4 MB and the last 2 MB of a file are fetched in one request each and kept in `/data/cache`. Scanners read only these parts, so they are answered from disk. The least recently used parts are dropped when the cache is full.
+5. **Playback:** a client range is fetched as a series of closed upstream ranges (`CHUNK_MB`), each read to the end. When a new request for the same file arrives (a seek), the older one is cancelled. Connections above the limit wait for a free slot instead of failing.
 
 ## Good to know
 

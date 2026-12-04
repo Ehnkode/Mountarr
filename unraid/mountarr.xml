@@ -21,7 +21,8 @@ Mounts the tree itself: map /mnt/addons/mountarr into Plex as /mountarr (Read On
   <Icon>https://raw.githubusercontent.com/Ehnkode/Mountarr/main/docs/logo.png</Icon>
   <Requires>Nothing extra: rclone is built in. In Plex/Jellyfin/Emby add the path /mnt/addons/mountarr as /mountarr with access mode Read Only - Slave.</Requires>
   <Changes>
-### 1.3.1
+### 1.4.0
+- Header cache: the start and end of every file are kept on disk (Settings, Connections, default 20 GB). A library scan now needs about one request to the source per file instead of three to five, and a rescan needs none
 - When the source says "too many requests" (its connection limit is full), Mountarr pauses size lookups briefly and gives playback priority, instead of marking titles as unreachable
 
 ### 1.3.0

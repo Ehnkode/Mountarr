@@ -157,7 +157,7 @@ class TestStreaming(AppCase):
     def test_header_read_fetches_little(self):
         """A scanner reading only the file header must not pull a full piece from upstream."""
         self.stop_app()
-        self.start_app(CHUNK_MB="8")
+        self.start_app(CHUNK_MB="8", HEADER_CACHE_GB="0")
         self.wait_sizes(6)
         mock_xtream.MockHandler.requests = []
         s = socket.create_connection(("127.0.0.1", self.port))
@@ -172,6 +172,33 @@ class TestStreaming(AppCase):
         # a long read still works and grows the pieces
         code, _, body = get(self.url(self.F), {"Range": "bytes=0-9999999"})
         self.assertEqual(body, mock_xtream.DATA[:10_000_000])
+
+    def test_header_cache(self):
+        """Media analysis reads start and end from the source once, a rescan not at all."""
+        self.wait_sizes(6)
+        H, D, N = mock_xtream.MockHandler, mock_xtream.DATA, mock_xtream.SIZE
+
+        def movie_gets():
+            return [r for m, p, r in H.requests if m == "GET" and "/movie/" in p]
+
+        H.requests = []
+        for _ in range(2):
+            self.assertEqual(get(self.url(self.F), {"Range": "bytes=0-99999"})[2], D[:100000])
+            self.assertEqual(get(self.url(self.F), {"Range": f"bytes={N - 50000}-"})[2], D[N - 50000:N])
+        self.assertEqual(movie_gets(), ["bytes=0-4194303", f"bytes={N - 2097152}-{N - 1}"])
+        # a read past the cached start continues from the source
+        self.assertEqual(get(self.url(self.F), {"Range": "bytes=4000000-6999999"})[2], D[4000000:7000000])
+        # the cache survives a restart
+        self.stop_app()
+        self.start_app()
+        self.wait_sizes(6)
+        time.sleep(0.5)
+        H.requests = []
+        self.assertEqual(get(self.url(self.F), {"Range": "bytes=0-99999"})[2], D[:100000])
+        self.assertEqual(movie_gets(), [])
+        hc = self.status()["header_cache"]
+        self.assertTrue(hc["enabled"])
+        self.assertEqual(hc["files"], 2)
 
     def test_auth_token(self):
         self.stop_app()
