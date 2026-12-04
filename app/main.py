@@ -637,8 +637,26 @@ class HeaderCache:
 
     @staticmethod
     def name(f, size, part):
-        h = hashlib.sha1(f["url"].split("/", 3)[-1].encode()).hexdigest()[:20]
-        return f"{h}-{size}-{part}.part"
+        return f"{HeaderCache.key(f)}-{size}-{part}.part"
+
+    @staticmethod
+    def key(f):
+        return hashlib.sha1(f["url"].split("/", 3)[-1].encode()).hexdigest()[:20]
+
+    def prune(self, keep):
+        """Delete the parts of files that are no longer in the library (`keep`: their keys)."""
+        with self.lock:
+            drop = [n for n in self.index if n.split("-", 1)[0] not in keep]
+            for n in drop:
+                self.total -= self.index.pop(n)[0]
+        for n in drop:
+            try:
+                os.remove(os.path.join(self.dir, n))
+            except OSError:
+                pass
+        if drop:
+            log(f"Header cache: removed {len(drop)} parts of titles that are gone")
+        return len(drop)
 
     def get(self, name):
         if not self.loaded or not self.limit:
@@ -2001,6 +2019,7 @@ def maintenance_loop():
     last_rebuild = 0.0
     last_report, last_probed, last_line = time.time(), 0, None
     catalog_fails = 0
+    last_prune = time.time()  # first clean-up some hours after start, when the tree is complete
     while True:
         try:
             if time.time() - last_report >= 600:
@@ -2026,6 +2045,11 @@ def maintenance_loop():
             if S.dirty_tree and (since > 30 or not S.pending or (S.structure_changed and since > 10)):
                 S.rebuild()
                 last_rebuild = time.time()
+            if time.time() - last_prune > 6 * 3600 and HC.loaded and not catalog_fails and not S.dirty_tree:
+                last_prune = time.time()
+                keep = {HC.key(f) for f in list(S.files.values())}
+                if keep:  # never on an empty tree (catalog not loaded)
+                    HC.prune(keep)
             if C.scan_enabled and (C.plex_auto_scan or S.plex_force):
                 scan_tick()
             if S.dirty_state and time.time() - last_save > C.save_interval:
