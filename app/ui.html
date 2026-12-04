@@ -32,6 +32,8 @@
   nav button:hover { background: var(--panel); color: var(--text); }
   nav button.active { background: var(--accent-soft); color: var(--accent); }
   nav .sep { height: 1px; background: var(--line); margin: 10px 6px; }
+  .side-bottom { margin-top: auto; }
+  .nav-bottom { padding-top: 10px; margin-bottom: 10px; border-top: 1px solid var(--line); }
   .side-foot { margin-top: auto; padding: 12px; border-radius: 12px; background: var(--panel); font-size: 12px; color: var(--muted); }
   .side-foot .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--ok); margin-right: 6px; box-shadow: 0 0 0 3px var(--ok-soft); }
   .side-foot .dot.warn { background: var(--warn); box-shadow: 0 0 0 3px var(--warn-soft); }
@@ -98,6 +100,18 @@
   .btn.sm { padding: 6px 11px; font-size: 12px; }
   .stat .big { font-size: 28px; font-weight: 750; letter-spacing: -.4px; }
   .stat .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .stats { gap: 12px; }
+  .stats .stat { padding: 13px 18px; }
+  .stats .stat h3 { margin-bottom: 4px; font-size: 11.5px; min-height: 18px; }
+  .stats .big { font-size: 22px; display: inline-block; margin-right: 8px; }
+  .stats .sub { display: inline; }
+  .stats .seg-bar { height: 5px; margin-top: 8px; }
+  .stats .legend { margin-top: 6px; font-size: 11px; }
+  .stats .acts { margin-top: 8px; }
+  .stats { gap: 0; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+  .stats .stat { background: none; border: 0; border-radius: 0; border-left: 1px solid var(--line); }
+  .stats .stat:first-child { border-left: 0; }
+  @media (max-width: 1100px) { .stats .stat:nth-child(3) { border-left: 0; } .stats .stat:nth-child(n+3) { border-top: 1px solid var(--line); } }
   .seg-bar { display: flex; height: 8px; border-radius: 99px; overflow: hidden; background: var(--panel2); margin-top: 14px; }
   .seg-bar i { display: block; height: 100%; transition: width .4s; }
   .legend { display: flex; gap: 14px; margin-top: 10px; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
@@ -236,6 +250,7 @@
     .update { display: none; }
     aside { position: sticky; top: 0; width: auto; height: auto; flex-direction: row; align-items: center; padding: 10px 12px; border-right: 0; border-bottom: 1px solid var(--line); }
     .brand { padding: 0 8px 0 0; } .brand div, .side-foot, nav .sep { display: none; }
+    .side-bottom { margin: 0 0 0 auto; } .nav-bottom { border-top: 0; padding-top: 0; margin: 0; }
     nav { flex-direction: row; overflow-x: auto; } nav button span { display: none; }
     main { margin-left: 0; padding: 18px 14px 50px; }
     .hero { grid-template-columns: 1fr; justify-items: center; text-align: center; } .kpis { justify-content: center; }
@@ -265,11 +280,11 @@
     <button data-tab="movie"><svg class="i"><use href="#i-film"/></svg><span>Movies</span></button>
     <button data-tab="series"><svg class="i"><use href="#i-tv"/></svg><span>Series</span></button>
     <button data-tab="cats"><svg class="i"><use href="#i-cats"/></svg><span>Library rules</span></button>
-    <div class="sep"></div>
+  </nav>
+  <div class="side-bottom"><nav class="nav-bottom">
     <button data-tab="logs"><svg class="i"><use href="#i-log"/></svg><span>Logs</span></button>
     <button data-tab="set"><svg class="i"><use href="#i-gear"/></svg><span>Settings</span></button>
-  </nav>
-  <div style="margin-top:auto"><a class="update" id="upd" href="https://github.com/Ehnkode/Mountarr/releases" target="_blank" rel="noopener" hidden></a>
+  </nav><a class="update" id="upd" href="https://github.com/Ehnkode/Mountarr/releases" target="_blank" rel="noopener" hidden></a>
   <div class="side-foot" style="margin-top:0"><span class="dot" id="hdot"></span><span id="htext">Connecting…</span></div></div>
 </aside>
 
@@ -279,7 +294,7 @@
     <div class="page-head"><div><h2>Dashboard</h2><p id="d-meta"></p></div>
       <div style="display:flex;gap:10px;flex-wrap:wrap">
         <button class="btn" data-act="refresh_catalog" title="Fetch the catalog from your source now"><svg class="i"><use href="#i-refresh"/></svg>Reload catalog</button>
-        <button class="btn primary" data-act="plex_scan" id="scan-btn" title="Tell your media server about all new folders now"><svg class="i"><use href="#i-scan"/></svg>Scan media server</button>
+        <button class="btn" data-act="plex_scan" id="scan-btn" title="Tell your media server about all new folders now"><svg class="i"><use href="#i-scan"/></svg>Scan media server</button>
       </div></div>
     <div id="alerts"></div>
     <div class="card hero">
@@ -302,7 +317,7 @@
         </div>
       </div>
     </div>
-    <div class="grid g4 mt">
+    <div class="grid g4 mt stats">
       <div class="card stat"><h3>Movies</h3><div class="big" id="s-movies">–</div><div class="sub">in the catalog</div></div>
       <div class="card stat"><h3>Series</h3><div class="big" id="s-series">–</div><div class="sub" id="s-series2"></div></div>
       <div class="card stat"><h3>Connections</h3><div class="big" id="s-conn">–</div>
@@ -558,14 +573,16 @@ function card(t, kind) {
     : ['wait', kind === 'series' ? `${t.sized}/${t.files} eps ready` : 'Waiting for size'];
   const art = t.poster ? `<img loading="lazy" src="/${esc(t.poster)}" alt="">` : '';
   const sub = [t.year, kind === 'series' && t.files ? `${t.files} episodes` : ''].filter(Boolean).join(' · ');
+  // only the pick that does something in the current mode: Include with "Only what I pick", else Exclude
+  const picking = curMode === 'selected';
+  const pick = t.picked === (picking ? 'include' : 'exclude') ? t.picked : '';
   return `<div class="pc" data-key="${esc(t.key)}" data-kind="${kind}"><div class="art">
       <div class="ph" style="--h:${hue(t.title)}"><span>${esc(t.title)}</span></div>${art}
       <span class="badge ${st[0]}">${st[1]}</span>${t.rating ? `<span class="rate">★ ${t.rating}</span>` : ''}
-      ${t.picked ? `<div class="pick-flag ${t.picked}">${t.picked === 'include' ? 'Included' : 'Excluded'}</div>` : ''}
+      ${pick ? `<div class="pick-flag ${pick}">${pick === 'include' ? 'Included' : 'Excluded'}</div>` : ''}
       <div class="ov"><div class="cat">${esc(t.category)}</div>
-        <button class="inc ${t.picked === 'include' ? 'sel' : ''}" data-pick="include">${t.picked === 'include' ? '✓ Included' : 'Include'}</button>
-        <button class="exc ${t.picked === 'exclude' ? 'sel' : ''}" data-pick="exclude">${t.picked === 'exclude' ? '✕ Excluded' : 'Exclude'}</button>
-        ${t.picked ? '<button data-pick="reset">Reset</button>' : ''}
+        ${picking ? `<button class="inc ${pick ? 'sel' : ''}" data-pick="${pick ? 'reset' : 'include'}">${pick ? '✓ Included' : 'Include'}</button>`
+          : `<button class="exc ${pick ? 'sel' : ''}" data-pick="${pick ? 'reset' : 'exclude'}">${pick ? '✕ Excluded' : 'Exclude'}</button>`}
         ${t.failed ? '<button data-retry="1">↻ Retry now</button>' : ''}</div>
     </div><div class="meta"><div class="t" title="${esc(t.label)}">${esc(t.title)}</div><div class="y">${esc(sub)}</div></div></div>`;
 }
@@ -654,6 +671,7 @@ async function refresh() {
   up.hidden = !s.update_available;
   if (s.update_available) up.textContent = `Update available: v${s.latest_version} →`;
   $('#scan-btn').style.display = s.scan_targets && s.scan_targets.length ? '' : 'none';
+  curMode = s.mode;
   $('#d-meta').textContent = `Catalog loaded ${s.last_catalog_refresh || 'never'} · ${s.mode === 'selected' ? 'only picked titles' : 'everything'}`
     + (s.plex_pending_folders === null ? ' · no media server connected'
       : s.plex_pending_folders ? ` · ${fmt(s.plex_pending_folders)} new ${s.plex_pending_folders === 1 ? 'folder' : 'folders'} not sent to ${s.scan_targets.join(' + ')} yet`
@@ -723,6 +741,7 @@ $('#q').addEventListener('input', () => { clearTimeout(qT); qT = setTimeout(refr
 $('#more').addEventListener('click', () => { bOff += PAGE; loadPage(true); });
 
 // ---------- library rules ----------
+let curMode = 'all';
 let mode = 'all', cKind = 'movie', catData = null;
 function setMode(m) { mode = m; $$('#mode .mode-card').forEach(b => b.classList.toggle('on', b.dataset.mode === m)); }
 $$('#mode .mode-card').forEach(b => b.addEventListener('click', async () => {
