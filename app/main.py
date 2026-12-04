@@ -38,6 +38,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import threading
 import time
 import unicodedata
@@ -271,6 +272,7 @@ SECURITY_HEADERS = {
                                "style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'",
 }
 FIRST_PIECE = 512 * 1024  # first upstream piece of every read, doubled until CHUNK_MB
+STREAM_WAIT = 10  # seconds a read may wait for a free upstream connection
 CACHE_HEAD = 4 * 1024 * 1024  # what media analysis reads at the start (plus rclone read-ahead)
 CACHE_TAIL = 2 * 1024 * 1024  # MP4 index / MKV cues at the end of the file
 MIN_VALID_SIZE = 1024 * 1024  # anything below 1 MB is treated as an error page / placeholder
@@ -1033,7 +1035,7 @@ class Mount:
                "--vfs-cache-mode", "off", "--buffer-size", "2M",
                "--vfs-read-chunk-size", "32M", "--vfs-read-chunk-size-limit", "512M",
                "--checkers", "4", "--transfers", "2",
-               "--timeout", "1m", "--contimeout", "15s", "--low-level-retries", "3",
+               "--timeout", "1m", "--contimeout", "15s", "--low-level-retries", "1",
                "--log-level", "NOTICE"]
         self.state, self.error = "starting", ""
         self.proc = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL,
@@ -1392,8 +1394,11 @@ def ensure_workers():
         t.start()
 
 
+_spared = set()  # titles already given a second chance after an overload pause
+
+
 def probe_loop(idx):
-    fails_in_row = 0
+    streak = []  # (file, failure entry before) of the current run of failed lookups
     while True:
         if idx >= C.probe_workers:  # reduced in the UI
             time.sleep(5)
@@ -1426,17 +1431,45 @@ def probe_loop(idx):
             continue
         finally:
             S.slots.release_probe()
+        if size:
+            streak.clear()
+        else:
+            with S.lock:
+                prev = S.failures.get(f["key"])
+            streak.append((f, list(prev) if prev else None))
         S.record_size(f["key"], size)
-        fails_in_row = 0 if size else fails_in_row + 1
-        if fails_in_row >= 10:  # many failures in a row -> upstream is struggling, back off
-            fails_in_row = 0
-            S.mark_down(None, message="10 size lookups in a row failed, pausing lookups for 60s")
+        if len(streak) >= 10:
+            # many failures in a row: the source is struggling, not these titles. Undo the
+            # failures, queue the titles again and back off.
+            with S.lock:
+                for g, prev in streak:
+                    if g["key"] in _spared:  # failed again after a pause: really broken
+                        continue
+                    _spared.add(g["key"])
+                    if prev:
+                        S.failures[g["key"]] = prev
+                    else:
+                        S.failures.pop(g["key"], None)
+                    if g["key"] not in S.sizes:
+                        S.pending.append(g)
+                S.dirty_state = True
+            streak.clear()
+            S.mark_down(None, message="10 size lookups in a row failed, source overloaded? Pausing lookups for 60s, "
+                                      "the titles will be retried")
         time.sleep(C.probe_delay)
 
 
 # --------------------------------------------------------------------------- #
 # HTTP server
 # --------------------------------------------------------------------------- #
+class Server(ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        e = sys.exc_info()[1]
+        if isinstance(e, (ConnectionError, TimeoutError)):  # client went away, nothing to report
+            return
+        log("Request failed:", type(e).__name__, e)
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = f"{APP_NAME}/{VERSION}"
     protocol_version = "HTTP/1.1"
@@ -1625,7 +1658,9 @@ class Handler(BaseHTTPRequestHandler):
             S.streams.append(rec)
         got_slot = False
         try:
-            deadline = time.time() + 45
+            # short wait: a reader blocked here can't be killed (Plex stop, docker stop),
+            # so answer 503 soon and let the player retry
+            deadline = time.time() + STREAM_WAIT
             while time.time() < deadline:
                 with S.lock:
                     if not any(x["key"] == rec["key"] for x in S.streams if x is not rec):
@@ -2164,7 +2199,7 @@ def main():
     threading.Thread(target=series_loop, daemon=True).start()
     threading.Thread(target=update_loop, daemon=True).start()
     ensure_workers()
-    srv = ThreadingHTTPServer((C.bind, C.port), Handler)
+    srv = Server((C.bind, C.port), Handler)
     srv.daemon_threads = True
     if M.available():
         threading.Thread(target=M.loop, daemon=True).start()
