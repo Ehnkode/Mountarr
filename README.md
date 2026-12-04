@@ -23,14 +23,14 @@ Mountarr is a small container that sits between your source and your media serve
 ## Features
 
 - **Real file tree:** `Movies/Title (Year) {tmdb-123}/Title (Year).mkv` and `TV Shows/Show (Year)/Season 01/Show (Year) - s01e02.mkv`. Duplicates are kept apart and provider prefixes such as `DE - ` can be stripped.
+- **Built-in mount:** rclone runs inside the container. No host scripts, it unmounts cleanly on stop and repairs a dead mount by itself.
 - **Real sizes:** each file is probed once (HEAD, falling back to a 1-byte range request) and cached. Titles only appear once their size is known, so the media server never sees a broken file. Sizes survive restarts and the nightly ID changes some sources do.
 - **Kind to your source:** a single connection limit covers playback and probing. Size lookups only use idle connections and always leave one free for playback. Reads are split into small, fully completed upstream ranges, so a seek or an aborted read never leaves a hung session behind. Failing titles back off for hours instead of being retried in a loop.
 - **Web UI:** a dashboard with progress, ETA and recently added titles, a poster browser for movies and series with include / exclude on hover, a filter for titles the source can't deliver with a retry button, *Everything* or *Only what I pick* mode, and category switches.
 - **.strm export** for Jellyfin, Emby and Kodi, from the same selection.
 - **Automatic scans:** optional. New folders are sent to Plex as targeted partial scans, and reported to Jellyfin or Emby, so you don't need full library scans.
 - **Logs and update notice in the UI:** the latest log lines right in the browser (credentials hidden) and a notice when a new version is out.
-- **Built-in mount:** rclone runs inside the container. No host scripts, it unmounts cleanly on stop and repairs a dead mount by itself.
-- **Small:** one Python file and the standard library, plus rclone for the mount.
+- **Small:** one Python file using only the standard library, plus rclone for the mount.
 
 ## Quick start (Docker)
 
@@ -73,7 +73,7 @@ If Mountarr finds a working mount from the host it leaves it alone.
 
 ## Unraid
 
-1. Install **Mountarr** from Community Applications (Apps → search "Mountarr") and fill in the Xtream URL, user, password and a web UI password. The template already sets up the mount: the file tree appears in `/mnt/addons/mountarr/vod`.
+1. Install **Mountarr** from Community Applications (Apps → search "Mountarr") and fill in the Xtream URL, user, password, a web UI password and the connection limit of your source. The template already sets up the mount: the file tree appears in `/mnt/addons/mountarr/vod`.
 2. In your Plex (or Jellyfin/Emby) container, add a path: container `/mountarr`, host `/mnt/addons/mountarr`, access mode **Read Only – Slave**.
 3. Create libraries for `/mountarr/vod/Movies` and `/mountarr/vod/TV Shows`, or add these folders to existing libraries.
 
@@ -141,6 +141,7 @@ Plex / Jellyfin ──read──▶ rclone mount (in Mountarr) ──HTTP──�
 ## Good to know
 
 - **Request volume:** finding out file sizes takes one small request per file. For a large catalog that's many requests spread over hours or days. Mountarr paces them (`PROBE_WORKERS`, `PROBE_DELAY_SECONDS`), but if your source limits requests, keep the defaults or slow them down.
+- **Connection limit:** set `CONNECTION_LIMIT` to the number of streams your source really has free for Mountarr. If other apps or people use the same account, go lower, otherwise the source answers with errors when everything is busy.
 - **Tested with Dispatcharr.** Other Xtream Codes servers should work the same way. If yours behaves differently, please open an issue with the log.
 - **Set `UI_PASSWORD`** if the port is reachable by anyone but you.
 
