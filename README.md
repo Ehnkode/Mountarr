@@ -18,7 +18,7 @@ Media servers want files. An Xtream VOD catalog is a list of stream URLs. The us
 - **Download / cache tools** fill your disk.
 - **Plain HTTP mounts** fail because Xtream servers don't list folders, and many don't answer `HEAD` requests with a size. Without a size, Plex marks the file as unavailable.
 
-Mountarr is a small HTTP server that sits between your source and rclone. It turns the catalog into a browsable folder tree with Plex-friendly names, works out the real size of every file in the background, and passes playback through with careful connection handling. It mounts that tree itself with rclone, so you only add the folder to your library like any other.
+Mountarr is a small container that sits between your source and your media server. It turns the catalog into a folder tree with Plex-friendly names, works out the real size of every file in the background, mounts the tree with its built-in rclone and passes playback through with careful connection handling. You only add the folder to your library like any other.
 
 ## Features
 
