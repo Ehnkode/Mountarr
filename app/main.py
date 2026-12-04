@@ -713,6 +713,7 @@ class Prefetcher:
         self.paused_until = 0.0
         self.tail = CACHE_TAIL  # learned: how far from the end scanners start reading
         self.loading = None  # head part being prefetched right now
+        self.last_t = 0.0
 
     def saw(self, path, name, hit):
         """A reader asked for the start of `path` (cache part `name`)."""
@@ -720,13 +721,25 @@ class Prefetcher:
             self.used.add(name)
         if path == self.last:
             return
-        self.last = path
+        # a scanner moves from file to file; a single header read (a player opening one
+        # title) doesn't start prefetching
+        now = time.time()
+        scanning = self.last is not None and now - self.last_t < 60
+        self.last, self.last_t = path, now
+        if not scanning:
+            return
         with S.lock:
             i = S.order_idx.get(path)
             nxt = S.order[i + 1:i + 1 + self.AHEAD] if i is not None else []
         with self.cv:
             self.queue = deque(nxt)  # the scanner's newest position wins
             self.cv.notify()
+
+    def stop(self):
+        """Playback started: drop what was queued."""
+        self.last = None
+        with self.cv:
+            self.queue.clear()
 
     def saw_tail(self, size, start):
         need = size - start
@@ -755,6 +768,11 @@ class Prefetcher:
                     self.cv.wait()
                 path = self.queue.popleft()
             if not C.prefetch or not HC.limit or not HC.loaded or time.time() < max(S.down_until, self.paused_until):
+                continue
+            with S.lock:
+                playing = any(x.get("chunked") and not x["cancel"] for x in S.streams)
+            if playing:  # someone is watching: leave the source alone
+                self.stop()
                 continue
             if not self.useful():
                 log("Prefetch: the scanner doesn't read in listing order, pausing prefetch for 30 minutes")
@@ -1903,9 +1921,8 @@ class Handler(BaseHTTPRequestHandler):
         part, first, stop = reg
         name = HC.name(f, size, part)
         data = HC.get(name)
-        if part == "h":
-            PF.saw(path, name, data is not None)
-        else:
+        hit = data is not None
+        if part == "t":
             PF.saw_tail(size, start)
         for _ in range(3):
             if data is not None and (len(data) == stop if part == "h" else size - len(data) <= start):
@@ -1925,10 +1942,16 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         try:
             self.wfile.write(data[start - first:last - first + 1])
+            done = last >= end or self.client_gone(0.5)
         except OSError:
-            self.close_connection = True
-            return
-        if last >= end or self.client_gone(0.5):
+            self.close_connection = done = True
+        if part == "h":
+            # a scanner stops after the header, a player keeps reading: prefetch only for scanners
+            if done:
+                PF.saw(path, name, hit)
+            else:
+                PF.stop()
+        if done:
             return
         # the reader wants more than the cached part (playback): continue from the source
         with self.upstream_turn(f) as rec:
