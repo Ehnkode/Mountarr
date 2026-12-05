@@ -821,6 +821,11 @@ class Activity:
                 return  # one scanner reading start and end of the same file: one line
             self.recent.appendleft(a)
 
+    def reading(self, path):
+        """Someone other than the prefetch reads `path` right now."""
+        with self.lock:
+            return any(a["path"] == path and a["kind"] != "prefetch" for a in self.now.values())
+
     @staticmethod
     def title(path):
         stem = os.path.splitext(path.rsplit("/", 1)[-1])[0]
@@ -893,9 +898,12 @@ def load_part(f, name, first, stop, turn):
 
 class Prefetcher:
     """Library scanners read file after file in listing order. While one file is analysed,
-    load the start and end of the next ones over idle connections, so the scanner finds them
-    in the cache. Pauses itself when the prefetched parts don't get used."""
-    AHEAD = 6
+    load the start and end of the files after the next one over one idle connection, so the
+    scanner finds them in the cache. The very next file is left out: the scanner gets there
+    before a prefetch would finish, both would only race. Pauses itself when the prefetched
+    parts don't get used."""
+    SKIP = 2   # first file to prefetch, counted from the scanner's position
+    AHEAD = 6  # how many files to prefetch beyond that at most
 
     def __init__(self):
         self.cv = threading.Condition()
@@ -923,7 +931,7 @@ class Prefetcher:
             return
         with S.lock:
             i = S.order_idx.get(path)
-            nxt = S.order[i + 1:i + 1 + self.AHEAD] if i is not None else []
+            nxt = S.order[i + self.SKIP:i + self.SKIP + self.AHEAD] if i is not None else []
         with self.cv:
             self.queue = deque(nxt)  # the scanner's newest position wins
             self.cv.notify()
@@ -979,7 +987,7 @@ class Prefetcher:
             with S.lock:
                 f = S.files.get(path)
                 size = S.sizes.get(f["key"]) if f else None
-            if not size:
+            if not size or ACT.reading(path):  # a scanner or player already has it
                 continue
             h = HC.region(size, 0)
             parts = [(h[0], 0, min(HC.head, h[2]))]

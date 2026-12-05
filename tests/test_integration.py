@@ -208,6 +208,27 @@ class TestStreaming(AppCase):
         self.assertTrue(hc["enabled"])
         self.assertGreaterEqual(hc["files"], 2)
 
+    def test_prefetch_runs_ahead(self):
+        """While a scanner goes file by file, the prefetch loads the ends of the files after the
+        next one, not the one the scanner reaches anyway."""
+        self.wait_sizes(6)
+        H, N = mock_xtream.MockHandler, mock_xtream.SIZE
+        time.sleep(0.5)
+        H.requests = []
+        # listing order: movies 2, 3, 1, then episodes 100, 101, 102
+        m3 = "Movies/The%20Movie%20(2020)%20%7Btmdb-123%7D/The%20Movie%20(2020)%20-%20m3.mkv"
+        for path in (self.F, m3):
+            get(self.url(path), {"Range": "bytes=0-99999"})
+        end = time.time() + 15
+        while time.time() < end:
+            tails = {p.rsplit("/", 1)[-1] for m, p, r in H.requests
+                     if m == "GET" and r and r.endswith(f"-{N - 1}")}
+            if {"100.mkv", "101.mkv", "102.mp4"} <= tails:
+                break
+            time.sleep(0.2)
+        self.assertLessEqual({"100.mkv", "101.mkv", "102.mp4"}, tails)
+        self.assertNotIn("1.mkv", tails)  # the scanner's next file: left to the scanner
+
     def test_auth_token(self):
         self.stop_app()
         self.start_app(AUTH_TOKEN="s3cret")
