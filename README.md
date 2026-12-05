@@ -76,7 +76,6 @@ If Mountarr finds a working mount from the host it leaves it alone.
 - Turn off *Scan my library automatically* and *Run a partial scan when changes are detected* for the Mountarr libraries, because FUSE mounts send no change events. Use Mountarr's partial scans instead: set `PLEX_URL`, `PLEX_TOKEN` and `PLEX_LIBRARY_PATH` (the mount path as Plex sees it, e.g. `/mountarr/vod`). Library IDs are detected automatically.
 - Turn off *Empty trash automatically after every scan* (Settings → Library). If the mount is ever unavailable during a scan, Plex would otherwise drop those titles from the library instead of just greying them out. Empty the trash by hand now and then, when Mountarr shows "All done".
 - Turn off *Generate video preview thumbnails*, *intro/credits detection*, *chapter thumbnails*, *loudness analysis* and *voice activity detection* for these libraries, and *Perform extensive media analysis during maintenance* (Settings → Scheduled Tasks). Each of those reads whole files over your source.
-- The built-in mount shows new titles right away. With the host mount (`scripts/mount.sh`), `PLEX_SCAN_DELAY_MINUTES` (default 15) must be longer than rclone's `--dir-cache-time` (10 min).
 
 ## Jellyfin / Emby / Kodi
 
