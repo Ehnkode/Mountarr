@@ -294,7 +294,7 @@ CACHE_HEAD = 4 * 1024 * 1024  # most of the start that is kept (media analysis p
 CACHE_HEAD_FIRST = 1024 * 1024  # fetched at first; grows when scanners read further
 CACHE_TAIL = 2 * 1024 * 1024  # MP4 index / MKV cues at the end of the file (at least this much)
 CACHE_TAIL_MAX = 16 * 1024 * 1024
-CACHE_MIN_FREE = 10 * 1000 ** 3  # never fill the disk: keep at least this much free (and 5 %)  # reads starting this close to the end are cached too
+CACHE_MIN_FREE = 10 * 1000 ** 3  # never fill the disk: keep at least this much free (and 5 %)
 MIN_VALID_SIZE = 1024 * 1024  # anything below 1 MB is treated as an error page / placeholder
 
 MIME = {
@@ -569,6 +569,14 @@ class Slots:
 # --------------------------------------------------------------------------- #
 # Header cache
 # --------------------------------------------------------------------------- #
+def drop_page_cache(fh):
+    """Keep cache files out of the host's page cache, so they never push out memory others need."""
+    try:
+        os.posix_fadvise(fh.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+    except (AttributeError, OSError):
+        pass
+
+
 class HeaderCache:
     """Keeps the start and the end of every file on disk. Media analysis (Plex, Jellyfin, Emby)
     only reads these parts, so a scan costs one upstream request per file and a rescan none.
@@ -669,6 +677,7 @@ class HeaderCache:
         try:
             with open(os.path.join(self.dir, name), "rb") as fh:
                 data = fh.read()
+                drop_page_cache(fh)
         except OSError:
             with self.lock:
                 v = self.index.pop(name, None)
@@ -710,6 +719,9 @@ class HeaderCache:
         try:
             with open(path + ".tmp", "wb") as fh:
                 fh.write(data)
+                fh.flush()
+                os.fdatasync(fh.fileno())
+                drop_page_cache(fh)
             os.replace(path + ".tmp", path)
         except OSError as e:
             dlog("Header cache write failed:", e)
@@ -1526,6 +1538,15 @@ class Mount:
         return (C.builtin_mount and os.path.isdir(C.mount_dir) and os.path.exists("/dev/fuse")
                 and bool(shutil.which("rclone")))
 
+    def _has_flag(self, flag):
+        if not hasattr(self, "_help"):
+            try:
+                self._help = subprocess.run(["rclone", "mount", "--help"], capture_output=True,
+                                            text=True, timeout=20).stdout
+            except (OSError, subprocess.SubprocessError):
+                self._help = ""
+        return flag in self._help
+
     def _mounted(self):
         try:
             with open("/proc/self/mountinfo") as f:
@@ -1575,6 +1596,8 @@ class Mount:
                "--checkers", "4", "--transfers", "2",
                "--timeout", "1m", "--contimeout", "15s", "--low-level-retries", "1",
                "--log-level", "NOTICE"]
+        if self._has_flag("--direct-io"):
+            cmd.append("--direct-io")  # streamed data skips the page cache: no memory pressure on the host
         self.state, self.error = "starting", ""
         self.proc = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
