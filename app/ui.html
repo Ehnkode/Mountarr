@@ -849,7 +849,8 @@ async function loadSettings() {
 
   wlState(d); colState(d);
   const hc = r.header_cache;
-  $('#hc-need').textContent = hc && hc.full_size ? ` Whole library: about ${Math.ceil(hc.full_size / 1e9).toLocaleString('en-US')} GB.` : '';
+  $('#hc-need').textContent = (hc && hc.full_size ? ` Whole library: about ${Math.ceil(hc.full_size / 1e9).toLocaleString('en-US')} GB.` : '')
+    + (hc && hc.disk_free != null ? ` Free on this disk: ${Math.floor(hc.disk_free / 1e9).toLocaleString('en-US')} GB, at least 10 GB always stay free.` : '');
   $('#ro2').innerHTML = [['Version', r.version], ['Data folder', r.data_dir], ['UI password', r.ui_password_set ? 'set' : 'not set (UI_PASSWORD)'],
     ['File tree token', r.auth_token_set ? 'set' : 'not set (AUTH_TOKEN)'],
     ['Mount', !r.mount || r.mount.mode === 'script' ? 'mount script on the host'
