@@ -51,6 +51,8 @@ services:
       - /mnt/mountarr:/mountarr:rshared  # the file tree appears in /mnt/mountarr/vod on the host
 ```
 
+The same image is also on Docker Hub as `ehnkode/mountarr`.
+
 Open `http://<host>:8899/ui`. The first catalog load takes a minute, and then sizes start coming in. Large catalogs take a while to probe completely (100k+ files can take a day or more), but titles appear in the tree as soon as their own size is known.
 
 Map `/mnt/mountarr` into your media server container with **rslave** propagation (`/mnt/mountarr:/mountarr:ro,rslave`) and add `/mountarr/vod/Movies` and `/mountarr/vod/TV Shows` as libraries. The media server can be started before or after Mountarr.
