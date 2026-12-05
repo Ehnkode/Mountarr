@@ -21,6 +21,15 @@ Mounts the tree itself: map /mnt/addons/mountarr into Plex as /mountarr (Read On
   <Icon>https://raw.githubusercontent.com/Ehnkode/Mountarr/main/docs/logo.png</Icon>
   <Requires>Nothing extra: rclone is built in. In Plex/Jellyfin/Emby add the path /mnt/addons/mountarr as /mountarr with access mode Read Only - Slave.</Requires>
   <Changes>
+### 1.5.1
+- Header cache: parts of titles that are gone from the library are removed every 6 hours
+- Header cache: never fills the disk, keeps at least 10 GB / 5 % free and trims when space runs low
+- Less host memory: cache files and streamed data skip the page cache
+- Prefetch runs ahead of the scanner: it skips the file the scanner reaches next anyway and loads the ones after it
+- Two readers of one file (e.g. Jellyfin playing and extracting subtitles) no longer cut each other off: the second reader gets its own connection while one is free
+- Mount watchdog: if the mount stops answering for 60 s, rclone is stopped and the tree is mounted again, so readers no longer hang forever
+- Plex collections: the status says which request Plex refused
+
 ### 1.5.0
 - Activity on the dashboard: shows live what is read right now (playback, library scan, prefetch, size lookup) and how much came from the header cache. Can be collapsed
 - Detailed log (Settings, General): logs every read with its position, for troubleshooting

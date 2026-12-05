@@ -24,8 +24,9 @@ Key ideas
   * Chunked upstream reads: client ranges are split into small, *completed*
     range requests. Some upstreams (e.g. Dispatcharr) keep a session hanging
     when a request is aborted mid-transfer, which stalls the next read.
-  * One upstream connection per file: when a player/scanner seeks, the older
-    connection to the same file is closed instead of queued.
+  * At most two upstream connections per file, the second only while a slot
+    is free: when a player/scanner seeks, the older connection is replaced
+    instead of queued.
 """
 import contextlib
 import hashlib
@@ -51,7 +52,7 @@ from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "Mountarr"
-VERSION = "1.5.0"
+VERSION = "1.5.1"
 REPO = "Ehnkode/Mountarr"
 
 
@@ -289,11 +290,15 @@ SECURITY_HEADERS = {
                                "style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'",
 }
 FIRST_PIECE = 512 * 1024  # first upstream piece of every read, doubled until CHUNK_MB
+MOUNT_HANG = float(os.environ.get("MOUNT_HANG_SECONDS", "60"))  # mount check unanswered this long = hung
 STREAM_WAIT = 10  # seconds a read may wait for a free upstream connection
+SHARE_WAIT = 2  # a second reader of a file waits this long for its own slot before replacing the first
+FILE_READERS = 2  # parallel upstream connections per file
 CACHE_HEAD = 4 * 1024 * 1024  # most of the start that is kept (media analysis plus rclone read-ahead)
 CACHE_HEAD_FIRST = 1024 * 1024  # fetched at first; grows when scanners read further
 CACHE_TAIL = 2 * 1024 * 1024  # MP4 index / MKV cues at the end of the file (at least this much)
-CACHE_TAIL_MAX = 16 * 1024 * 1024  # reads starting this close to the end are cached too
+CACHE_TAIL_MAX = 16 * 1024 * 1024
+CACHE_MIN_FREE = 10 * 1000 ** 3  # never fill the disk: keep at least this much free (and 5 %)
 MIN_VALID_SIZE = 1024 * 1024  # anything below 1 MB is treated as an error page / placeholder
 
 MIME = {
@@ -568,6 +573,14 @@ class Slots:
 # --------------------------------------------------------------------------- #
 # Header cache
 # --------------------------------------------------------------------------- #
+def drop_page_cache(fh):
+    """Keep cache files out of the host's page cache, so they never push out memory others need."""
+    try:
+        os.posix_fadvise(fh.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+    except (AttributeError, OSError):
+        pass
+
+
 class HeaderCache:
     """Keeps the start and the end of every file on disk. Media analysis (Plex, Jellyfin, Emby)
     only reads these parts, so a scan costs one upstream request per file and a rescan none.
@@ -637,8 +650,26 @@ class HeaderCache:
 
     @staticmethod
     def name(f, size, part):
-        h = hashlib.sha1(f["url"].split("/", 3)[-1].encode()).hexdigest()[:20]
-        return f"{h}-{size}-{part}.part"
+        return f"{HeaderCache.key(f)}-{size}-{part}.part"
+
+    @staticmethod
+    def key(f):
+        return hashlib.sha1(f["url"].split("/", 3)[-1].encode()).hexdigest()[:20]
+
+    def prune(self, keep):
+        """Delete the parts of files that are no longer in the library (`keep`: their keys)."""
+        with self.lock:
+            drop = [n for n in self.index if n.split("-", 1)[0] not in keep]
+            for n in drop:
+                self.total -= self.index.pop(n)[0]
+        for n in drop:
+            try:
+                os.remove(os.path.join(self.dir, n))
+            except OSError:
+                pass
+        if drop:
+            log(f"Header cache: removed {len(drop)} parts of titles that are gone")
+        return len(drop)
 
     def get(self, name):
         if not self.loaded or not self.limit:
@@ -650,6 +681,7 @@ class HeaderCache:
         try:
             with open(os.path.join(self.dir, name), "rb") as fh:
                 data = fh.read()
+                drop_page_cache(fh)
         except OSError:
             with self.lock:
                 v = self.index.pop(name, None)
@@ -666,13 +698,34 @@ class HeaderCache:
             pass
         return data
 
+    def room(self):
+        """Bytes the cache may use: the setting, but never so much that the disk runs full."""
+        try:
+            du = shutil.disk_usage(self.dir)
+        except OSError:
+            return self.limit
+        keep = max(CACHE_MIN_FREE, du.total * 0.05)
+        return max(0, min(self.limit, self.total + du.free - keep))
+
     def put(self, name, data):
         if not self.loaded or not self.limit:
             return
+        if self.room() < self.total + len(data):
+            self.trim()
+            if self.room() < self.total + len(data):
+                if not getattr(self, "_full_logged", False):
+                    log("Header cache: the disk is almost full, not caching more (keeps "
+                        f"{CACHE_MIN_FREE // 1000 ** 3} GB free)")
+                    self._full_logged = True
+                return
+        self._full_logged = False
         path = os.path.join(self.dir, name)
         try:
             with open(path + ".tmp", "wb") as fh:
                 fh.write(data)
+                fh.flush()
+                os.fdatasync(fh.fileno())
+                drop_page_cache(fh)
             os.replace(path + ".tmp", path)
         except OSError as e:
             dlog("Header cache write failed:", e)
@@ -685,10 +738,11 @@ class HeaderCache:
             self.trim()
 
     def trim(self):
+        room = self.room()
         with self.lock:
-            if self.total <= self.limit:
+            if self.total <= room:
                 return
-            goal = self.limit * 0.9
+            goal = room * 0.9
             drop = []
             for name, (n, _) in sorted(self.index.items(), key=lambda kv: kv[1][1]):
                 if self.total <= goal:
@@ -709,6 +763,10 @@ class HeaderCache:
                    "limit": self.limit, "hit_rate": round(self.hits / n, 3) if n else None}
         # what the whole library would take: every start, and the end for about half the files
         out["full_size"] = len(S.visible) * (self.head + CACHE_TAIL // 2)
+        try:
+            out["disk_free"] = shutil.disk_usage(self.dir).free
+        except OSError:
+            out["disk_free"] = None
         return out
 
 
@@ -766,6 +824,11 @@ class Activity:
                             cached=last["cached"] and a["cached"], ats=last.get("ats", []) + a.get("ats", []))
                 return  # one scanner reading start and end of the same file: one line
             self.recent.appendleft(a)
+
+    def reading(self, path):
+        """Someone other than the prefetch reads `path` right now."""
+        with self.lock:
+            return any(a["path"] == path and a["kind"] != "prefetch" for a in self.now.values())
 
     @staticmethod
     def title(path):
@@ -839,9 +902,12 @@ def load_part(f, name, first, stop, turn):
 
 class Prefetcher:
     """Library scanners read file after file in listing order. While one file is analysed,
-    load the start and end of the next ones over idle connections, so the scanner finds them
-    in the cache. Pauses itself when the prefetched parts don't get used."""
-    AHEAD = 6
+    load the start and end of the files after the next one over one idle connection, so the
+    scanner finds them in the cache. The very next file is left out: the scanner gets there
+    before a prefetch would finish, both would only race. Pauses itself when the prefetched
+    parts don't get used."""
+    SKIP = 2   # first file to prefetch, counted from the scanner's position
+    AHEAD = 6  # how many files to prefetch beyond that at most
 
     def __init__(self):
         self.cv = threading.Condition()
@@ -869,7 +935,7 @@ class Prefetcher:
             return
         with S.lock:
             i = S.order_idx.get(path)
-            nxt = S.order[i + 1:i + 1 + self.AHEAD] if i is not None else []
+            nxt = S.order[i + self.SKIP:i + self.SKIP + self.AHEAD] if i is not None else []
         with self.cv:
             self.queue = deque(nxt)  # the scanner's newest position wins
             self.cv.notify()
@@ -925,7 +991,7 @@ class Prefetcher:
             with S.lock:
                 f = S.files.get(path)
                 size = S.sizes.get(f["key"]) if f else None
-            if not size:
+            if not size or ACT.reading(path):  # a scanner or player already has it
                 continue
             h = HC.region(size, 0)
             parts = [(h[0], 0, min(HC.head, h[2]))]
@@ -1484,6 +1550,15 @@ class Mount:
         return (C.builtin_mount and os.path.isdir(C.mount_dir) and os.path.exists("/dev/fuse")
                 and bool(shutil.which("rclone")))
 
+    def _has_flag(self, flag):
+        if not hasattr(self, "_help"):
+            try:
+                self._help = subprocess.run(["rclone", "mount", "--help"], capture_output=True,
+                                            text=True, timeout=20).stdout
+            except (OSError, subprocess.SubprocessError):
+                self._help = ""
+        return flag in self._help
+
     def _mounted(self):
         try:
             with open("/proc/self/mountinfo") as f:
@@ -1491,18 +1566,33 @@ class Mount:
         except OSError:
             return False
 
-    def _alive(self):
-        """True if something is mounted there and answers (a dead FUSE mount raises ENOTCONN)."""
-        try:
-            os.listdir(self.point)
-            return True
-        except OSError:
-            return False
+    def _alive(self, timeout=None):
+        """True if something is mounted there and answers (a dead FUSE mount raises ENOTCONN).
+        A hung mount never answers and would block the caller for good, so the check runs in its
+        own thread and counts as failed after the timeout; a check still hanging is not repeated."""
+        def check():
+            try:
+                os.listdir(self.point)
+                self._probe["ok"] = True
+            except OSError:
+                self._probe["ok"] = False
+            self._probe["done"].set()
+
+        if not getattr(self, "_probe", None) or self._probe["done"].is_set():
+            self._probe = {"ok": False, "done": threading.Event(), "since": time.time()}
+            threading.Thread(target=check, daemon=True).start()
+        probe = self._probe
+        left = probe["since"] + (timeout or MOUNT_HANG) - time.time()
+        return probe["done"].wait(max(0, left)) and probe["ok"]
 
     def _unmount(self):
         for cmd in (["fusermount3", "-uz"], ["fusermount", "-uz"], ["umount", "-l"]):
             if shutil.which(cmd[0]):
-                subprocess.run(cmd + [self.point], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                try:
+                    subprocess.run(cmd + [self.point], stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, timeout=10)
+                except subprocess.TimeoutExpired:
+                    pass
                 if not self._mounted():
                     return
 
@@ -1533,6 +1623,8 @@ class Mount:
                "--checkers", "4", "--transfers", "2",
                "--timeout", "1m", "--contimeout", "15s", "--low-level-retries", "1",
                "--log-level", "NOTICE"]
+        if self._has_flag("--direct-io"):
+            cmd.append("--direct-io")  # streamed data skips the page cache: no memory pressure on the host
         self.state, self.error = "starting", ""
         self.proc = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
@@ -1570,7 +1662,13 @@ class Mount:
                 elif self.state == "mounted" and not self._alive():
                     log("Mount: the mount stopped answering, mounting again")
                     if self.proc and self.proc.poll() is None:
-                        self.proc.terminate()
+                        # kill, not terminate: a hung rclone may ignore SIGTERM, and only its exit
+                        # releases every process waiting on the mount (they get an error instead)
+                        self.proc.kill()
+                        try:
+                            self.proc.wait(10)
+                        except subprocess.TimeoutExpired:
+                            pass
                     self.proc, self.state = None, "error"
                     self._unmount()
                     delay = 10
@@ -1731,8 +1829,12 @@ def plex_json(method, path, **params):
     url = f"{C.plex_url}{path}?{urllib.parse.urlencode(params, safe=',:/')}"
     req = urllib.request.Request(url, method=method, headers={
         "Accept": "application/json", "X-Plex-Product": APP_NAME, "X-Plex-Client-Identifier": APP_NAME.lower()})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        raw = r.read()
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            raw = r.read()
+    except urllib.error.HTTPError as e:
+        e.where = f"{method} {path}"  # which call Plex refused, for the log
+        raise
     return (json.loads(raw).get("MediaContainer") or {}) if raw.strip() else {}
 
 
@@ -1894,7 +1996,8 @@ class Collections:
                         self.sync()
                         self.last = time.time()
                 except Exception as e:
-                    self.status = f"failed ({getattr(e, 'code', None) or type(e).__name__})"
+                    where = getattr(e, "where", "")
+                    self.status = f"failed ({getattr(e, 'code', None) or type(e).__name__}{', ' + where if where else ''})"
                     log("Plex collections:", self.status)
             self.wake.wait(self.EVERY)
             self.wake.clear()
@@ -2001,6 +2104,7 @@ def maintenance_loop():
     last_rebuild = 0.0
     last_report, last_probed, last_line = time.time(), 0, None
     catalog_fails = 0
+    last_prune = time.time()  # first clean-up some hours after start, when the tree is complete
     while True:
         try:
             if time.time() - last_report >= 600:
@@ -2012,6 +2116,8 @@ def maintenance_loop():
                     log(f"Progress: {st['files_visible']} of {st['files_total']} files ready, {left} waiting, "
                         f"{st['files_failed']} unreachable, {rate:.0f} lookups/min, {st['active_streams']} streaming")
                 last_report, last_probed, last_line = time.time(), S.probed_total, counts
+                if HC.loaded and HC.limit:
+                    HC.trim()  # other files may have filled the disk meanwhile
             if time.time() - S.last_catalog > C.catalog_refresh_h * 3600:
                 try:
                     refresh_catalog()
@@ -2026,6 +2132,11 @@ def maintenance_loop():
             if S.dirty_tree and (since > 30 or not S.pending or (S.structure_changed and since > 10)):
                 S.rebuild()
                 last_rebuild = time.time()
+            if time.time() - last_prune > 6 * 3600 and HC.loaded and not catalog_fails and not S.dirty_tree:
+                last_prune = time.time()
+                keep = {HC.key(f) for f in list(S.files.values())}
+                if keep:  # never on an empty tree (catalog not loaded)
+                    HC.prune(keep)
             if C.scan_enabled and (C.plex_auto_scan or S.plex_force):
                 scan_tick()
             if S.dirty_state and time.time() - last_save > C.save_interval:
@@ -2326,26 +2437,31 @@ class Handler(BaseHTTPRequestHandler):
     # ----- streaming -----
     @contextlib.contextmanager
     def upstream_turn(self, f):
-        """One upstream connection per file and a slot from the shared budget.
-        Yields the stream record, or None when no slot became free."""
+        """A slot from the shared budget for one upstream connection. Two readers of the same file
+        (playback plus Jellyfin subtitle extraction, two viewers, a probe at playback start) share
+        it while a slot is free; otherwise, or from the third reader on, the oldest connection to
+        the file is replaced (a seek leaves the old one behind). Yields the stream record, or None
+        when no slot became free."""
         rec = {"cancel": False, "key": f["key"], "resp": None, "sock": self.connection}
         with S.lock:
-            for x in S.streams:  # one connection per file: newer request replaces older one
-                if x["key"] == f["key"] and not x["cancel"]:
-                    x["cancel"] = True
-                    abort_stream(x)
+            same = [x for x in S.streams if x["key"] == f["key"] and not x["cancel"]]
             S.streams.append(rec)
         got_slot = False
         try:
             # short wait: a reader blocked here can't be killed (Plex stop, docker stop),
             # so answer 503 soon and let the player retry
             deadline = time.time() + STREAM_WAIT
-            while time.time() < deadline:
+            if len(same) < FILE_READERS:
+                got_slot = S.slots.acquire_stream(SHARE_WAIT if same else STREAM_WAIT)
+                drop = same  # no slot for a parallel reader: replace the others
+            else:
+                drop = same[:len(same) - FILE_READERS + 1]  # keep the newest, replace the oldest
+            if not got_slot and drop:
                 with S.lock:
-                    if not any(x["key"] == rec["key"] for x in S.streams if x is not rec):
-                        break
-                time.sleep(0.05)
-            got_slot = S.slots.acquire_stream(max(1, deadline - time.time()))
+                    for x in drop:
+                        x["cancel"] = True
+                        abort_stream(x)
+                got_slot = S.slots.acquire_stream(max(1, deadline - time.time()))
             yield rec if got_slot and not rec["cancel"] else None
         finally:
             if got_slot:

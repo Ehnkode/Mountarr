@@ -82,6 +82,9 @@ If Mountarr finds a working mount from the host it leaves it alone.
 
 You can use the mount exactly as with Plex. For automatic scans of new titles set `JELLYFIN_URL` and `JELLYFIN_API_KEY` (Dashboard → API Keys), plus `JELLYFIN_LIBRARY_PATH` (the mount path as Jellyfin/Emby sees it) so only the new folders are reported. Emby uses the same settings.
 
+- Map the parent folder, not `vod` itself: host `/mnt/addons/mountarr` → container `/mountarr`, access mode **Read Only – Slave**. If you map `vod` directly, Jellyfin sees an empty folder after the mount is rebuilt (restart, update, watchdog).
+- Slow start when transcoding: Jellyfin probes files with `-analyzeduration 200M -probesize 1G` and sometimes reads the full gigabyte first. Set `JELLYFIN_FFmpeg__probesize=50M` and `JELLYFIN_FFmpeg__analyzeduration=10M` on the Jellyfin container. Applies to the mount and .strm; direct play is not affected.
+
 Or turn on the **.strm export** (`STRM_ENABLED=true`, folder mapped to `/strm`). It writes one small `.strm` file per selected movie or episode and removes stale ones.
 
 - By default each file points straight at the source URL, so Mountarr isn't involved in playback.

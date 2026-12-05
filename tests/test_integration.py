@@ -2,10 +2,12 @@
 import json
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
@@ -155,6 +157,43 @@ class TestStreaming(AppCase):
         self.assertEqual(len(body), 1_000_000)
         self.assertLess(time.time() - t, 5)
 
+    def test_two_readers_of_one_file(self):
+        """Playback plus a second reader of the same file (Jellyfin subtitle extraction) both run
+        through while a connection is free, instead of cutting each other off."""
+        self.stop_app()
+        self.start_app(HEADER_CACHE_GB="0")  # both reads go to the source
+        self.wait_sizes(6)
+        D, out = mock_xtream.DATA, {}
+
+        def read(name, start):
+            s = socket.socket()
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)
+            s.settimeout(15)
+            s.connect(("127.0.0.1", self.port))
+            s.sendall(f"GET /{self.F} HTTP/1.1\r\nHost: x\r\nRange: bytes={start}-{start + 5_999_999}\r\n\r\n".encode())
+            buf = b""
+            try:
+                while True:
+                    d = s.recv(65536)
+                    if not d:
+                        break
+                    buf += d
+                    time.sleep(0.03)  # a player reads slower than the source delivers
+            except OSError:
+                pass
+            s.close()
+            out[name] = buf.split(b"\r\n\r\n", 1)[-1]
+
+        a = threading.Thread(target=read, args=("a", 0))
+        b = threading.Thread(target=read, args=("b", 10_000_000))
+        a.start()
+        time.sleep(0.3)
+        b.start()
+        a.join(30)
+        b.join(30)
+        self.assertEqual(out.get("a"), D[0:6_000_000])
+        self.assertEqual(out.get("b"), D[10_000_000:16_000_000])
+
     def test_header_read_fetches_little(self):
         """A scanner reading only the file header must not pull a full piece from upstream."""
         self.stop_app()
@@ -207,6 +246,27 @@ class TestStreaming(AppCase):
         hc = self.status()["header_cache"]
         self.assertTrue(hc["enabled"])
         self.assertGreaterEqual(hc["files"], 2)
+
+    def test_prefetch_runs_ahead(self):
+        """While a scanner goes file by file, the prefetch loads the ends of the files after the
+        next one, not the one the scanner reaches anyway."""
+        self.wait_sizes(6)
+        H, N = mock_xtream.MockHandler, mock_xtream.SIZE
+        time.sleep(0.5)
+        H.requests = []
+        # listing order: movies 2, 3, 1, then episodes 100, 101, 102
+        m3 = "Movies/The%20Movie%20(2020)%20%7Btmdb-123%7D/The%20Movie%20(2020)%20-%20m3.mkv"
+        for path in (self.F, m3):
+            get(self.url(path), {"Range": "bytes=0-99999"})
+        end = time.time() + 15
+        while time.time() < end:
+            tails = {p.rsplit("/", 1)[-1] for m, p, r in H.requests
+                     if m == "GET" and r and r.endswith(f"-{N - 1}")}
+            if {"100.mkv", "101.mkv", "102.mp4"} <= tails:
+                break
+            time.sleep(0.2)
+        self.assertLessEqual({"100.mkv", "101.mkv", "102.mp4"}, tails)
+        self.assertNotIn("1.mkv", tails)  # the scanner's next file: left to the scanner
 
     def test_auth_token(self):
         self.stop_app()
@@ -573,6 +633,19 @@ class TestBuiltinMount(AppCase):
         subprocess.run(["pkill", "-f", "rclone mount :http: " + self.vod])
         time.sleep(1)
         self.wait(lambda: _mounted(self.vod) and os.listdir(self.vod), 60)
+
+    def test_recovers_from_a_hung_mount(self):
+        self.stop_app()
+        self.start_app(MOUNT_HANG_SECONDS="3")
+        self.wait(lambda: _mounted(self.vod) and os.listdir(self.vod))
+        rclone = subprocess.run(["pgrep", "-f", "rclone mount :http: " + self.vod],
+                                capture_output=True, text=True).stdout.split()[0]
+        os.kill(int(rclone), signal.SIGSTOP)  # rclone stops answering, readers hang in the kernel
+        started = time.time()
+        reader = subprocess.Popen(["ls", "-R", self.vod], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        reader.wait(60)  # released by the watchdog instead of hanging for good
+        self.assertLess(time.time() - started, 60)
+        self.wait(lambda: os.listdir(self.vod), 60)
 
     def test_leaves_an_outside_mount_alone(self):
         self.stop_app()
