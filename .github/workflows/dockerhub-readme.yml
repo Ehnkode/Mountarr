@@ -3,7 +3,7 @@ name: Docker Hub overview
 on:
   push:
     branches: [main]
-    paths: ["README.md", "docs/**", ".github/workflows/dockerhub-readme.yml"]
+    paths: ["README.md", "docs/**", ".github/workflows/dockerhub-readme.yml", ".github/scripts/dockerhub_readme.py"]
   workflow_dispatch:
 
 permissions:
@@ -14,12 +14,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # Docker Hub has no repo files: make relative image and file links absolute
-      - run: |
-          sed -E \
-            -e 's#(src="|\]\()docs/#\1https://raw.githubusercontent.com/Ehnkode/Mountarr/main/docs/#g' \
-            -e 's#\]\(LICENSE\)#](https://github.com/Ehnkode/Mountarr/blob/main/LICENSE)#g' \
-            README.md > dockerhub-readme.md
+      # Docker Hub renders little HTML and has no repo files: plain Markdown, absolute links
+      - run: python3 .github/scripts/dockerhub_readme.py README.md dockerhub-readme.md
       - uses: peter-evans/dockerhub-description@v5
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
