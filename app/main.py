@@ -293,7 +293,8 @@ STREAM_WAIT = 10  # seconds a read may wait for a free upstream connection
 CACHE_HEAD = 4 * 1024 * 1024  # most of the start that is kept (media analysis plus rclone read-ahead)
 CACHE_HEAD_FIRST = 1024 * 1024  # fetched at first; grows when scanners read further
 CACHE_TAIL = 2 * 1024 * 1024  # MP4 index / MKV cues at the end of the file (at least this much)
-CACHE_TAIL_MAX = 16 * 1024 * 1024  # reads starting this close to the end are cached too
+CACHE_TAIL_MAX = 16 * 1024 * 1024
+CACHE_MIN_FREE = 10 * 1000 ** 3  # never fill the disk: keep at least this much free (and 5 %)  # reads starting this close to the end are cached too
 MIN_VALID_SIZE = 1024 * 1024  # anything below 1 MB is treated as an error page / placeholder
 
 MIME = {
@@ -684,9 +685,27 @@ class HeaderCache:
             pass
         return data
 
+    def room(self):
+        """Bytes the cache may use: the setting, but never so much that the disk runs full."""
+        try:
+            du = shutil.disk_usage(self.dir)
+        except OSError:
+            return self.limit
+        keep = max(CACHE_MIN_FREE, du.total * 0.05)
+        return max(0, min(self.limit, self.total + du.free - keep))
+
     def put(self, name, data):
         if not self.loaded or not self.limit:
             return
+        if self.room() < self.total + len(data):
+            self.trim()
+            if self.room() < self.total + len(data):
+                if not getattr(self, "_full_logged", False):
+                    log("Header cache: the disk is almost full, not caching more (keeps "
+                        f"{CACHE_MIN_FREE // 1000 ** 3} GB free)")
+                    self._full_logged = True
+                return
+        self._full_logged = False
         path = os.path.join(self.dir, name)
         try:
             with open(path + ".tmp", "wb") as fh:
@@ -703,10 +722,11 @@ class HeaderCache:
             self.trim()
 
     def trim(self):
+        room = self.room()
         with self.lock:
-            if self.total <= self.limit:
+            if self.total <= room:
                 return
-            goal = self.limit * 0.9
+            goal = room * 0.9
             drop = []
             for name, (n, _) in sorted(self.index.items(), key=lambda kv: kv[1][1]):
                 if self.total <= goal:
@@ -727,6 +747,10 @@ class HeaderCache:
                    "limit": self.limit, "hit_rate": round(self.hits / n, 3) if n else None}
         # what the whole library would take: every start, and the end for about half the files
         out["full_size"] = len(S.visible) * (self.head + CACHE_TAIL // 2)
+        try:
+            out["disk_free"] = shutil.disk_usage(self.dir).free
+        except OSError:
+            out["disk_free"] = None
         return out
 
 
@@ -2036,6 +2060,8 @@ def maintenance_loop():
                     log(f"Progress: {st['files_visible']} of {st['files_total']} files ready, {left} waiting, "
                         f"{st['files_failed']} unreachable, {rate:.0f} lookups/min, {st['active_streams']} streaming")
                 last_report, last_probed, last_line = time.time(), S.probed_total, counts
+                if HC.loaded and HC.limit:
+                    HC.trim()  # other files may have filled the disk meanwhile
             if time.time() - S.last_catalog > C.catalog_refresh_h * 3600:
                 try:
                     refresh_catalog()
