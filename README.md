@@ -112,8 +112,8 @@ Most settings can also be changed in the web UI. Saved UI settings (`/data/setti
 | `CATALOG_REFRESH_HOURS` | `6` | How often the catalog is reloaded |
 | `PLEX_URL`, `PLEX_TOKEN`, `PLEX_LIBRARY_PATH` | | Enable automatic partial scans |
 | `PLEX_SECTION_MOVIES`, `PLEX_SECTION_SERIES` | auto | Library IDs, if auto-detection picks the wrong ones |
-| `JELLYFIN_URL`, `JELLYFIN_API_KEY`, `JELLYFIN_LIBRARY_PATH` | | Automatic scans for Jellyfin or Emby (`EMBY_*` names work too) |
-| `AUTO_SCAN` | `true` | `false` = only scan when you press the button in the UI (Plex and Jellyfin/Emby; `PLEX_AUTO_SCAN` still works) |
+| `JELLYFIN_URL`, `JELLYFIN_API_KEY`, `JELLYFIN_LIBRARY_PATH` | | Automatic scans for Jellyfin or Emby |
+| `AUTO_SCAN` | `true` | `false` = only scan when you press the button in the UI (Plex and Jellyfin/Emby) |
 | `PLEX_SCAN_INTERVAL_MINUTES` / `PLEX_SCAN_DELAY_MINUTES` | `30` / `15` | Scan pacing |
 | `STRM_ENABLED`, `STRM_DIR`, `STRM_BASE_URL` | `false`, `/strm`, | .strm export |
 | `BUILTIN_MOUNT` | `true` | Mount the tree inside the container when `/mountarr` is mapped and `/dev/fuse` is available |
