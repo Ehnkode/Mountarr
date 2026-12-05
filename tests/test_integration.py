@@ -247,26 +247,45 @@ class TestStreaming(AppCase):
         self.assertTrue(hc["enabled"])
         self.assertGreaterEqual(hc["files"], 2)
 
-    def test_prefetch_runs_ahead(self):
-        """While a scanner goes file by file, the prefetch loads the ends of the files after the
-        next one, not the one the scanner reaches anyway."""
+    M3 = "Movies/The%20Movie%20(2020)%20%7Btmdb-123%7D/The%20Movie%20(2020)%20-%20m3.mkv"
+    S01E01 = "TV%20Shows/My%20Show%20(2018)%20%7Btmdb-999%7D/Season%2001/My%20Show%20(2018)%20-%20s01e01.mkv"
+    S02E01 = "TV%20Shows/My%20Show%20(2018)%20%7Btmdb-999%7D/Season%2002/My%20Show%20(2018)%20-%20s02e01.mp4"
+
+    def prefetched_ends(self, paths, want):
+        """Read the start of `paths` like a scanner, return the files whose end got loaded."""
         self.wait_sizes(6)
         H, N = mock_xtream.MockHandler, mock_xtream.SIZE
         time.sleep(0.5)
         H.requests = []
-        # listing order: movies 2, 3, 1, then episodes 100, 101, 102
-        m3 = "Movies/The%20Movie%20(2020)%20%7Btmdb-123%7D/The%20Movie%20(2020)%20-%20m3.mkv"
-        for path in (self.F, m3):
+        for path in paths:
             get(self.url(path), {"Range": "bytes=0-99999"})
-        end = time.time() + 15
-        while time.time() < end:
+        end, tails = time.time() + 15, set()
+        while time.time() < end and not want <= tails:
+            time.sleep(0.2)
             tails = {p.rsplit("/", 1)[-1] for m, p, r in H.requests
                      if m == "GET" and r and r.endswith(f"-{N - 1}")}
-            if {"100.mkv", "101.mkv", "102.mp4"} <= tails:
-                break
-            time.sleep(0.2)
+        time.sleep(1)
+        return {p.rsplit("/", 1)[-1] for m, p, r in H.requests if m == "GET" and r and r.endswith(f"-{N - 1}")}
+
+    def test_prefetch_runs_ahead(self):
+        """While a scanner goes file by file, the prefetch loads the files after the next one,
+        not the one the scanner reaches anyway."""
+        # listing order: movies 2 | 3, 1 | episodes 100, 101 | 102
+        tails = self.prefetched_ends((self.F, self.M3), {"100.mkv", "101.mkv", "102.mp4"})
         self.assertLessEqual({"100.mkv", "101.mkv", "102.mp4"}, tails)
         self.assertNotIn("1.mkv", tails)  # the scanner's next file: left to the scanner
+
+    def test_prefetch_follows_backward_folders(self):
+        """A scanner that walks the folders backwards (season 2, then season 1) gets the
+        prefetch in that direction, the files within a folder still in listing order."""
+        tails = self.prefetched_ends((self.S02E01, self.S01E01), {"3.mkv", "1.mkv"})
+        self.assertLessEqual({"3.mkv", "1.mkv"}, tails)
+        self.assertNotIn("101.mkv", tails)  # the scanner's next file
+        self.assertNotIn("102.mp4", tails)  # already scanned
+
+    def test_single_read_does_not_prefetch(self):
+        """Opening one title, or reads far apart, don't start the prefetch."""
+        self.assertEqual(self.prefetched_ends((self.F, self.S02E01), set()), set())
 
     def test_auth_token(self):
         self.stop_app()

@@ -623,15 +623,16 @@ class HeaderCache:
         except OSError as e:
             log("Header cache unavailable:", e)
 
-    def saw_head(self, grown):
-        """Learn the first fetch size: start bigger only when most scans need more."""
-        self.head_log = (getattr(self, "head_log", []) + [grown])[-20:]
+    def saw_head(self, grown, upto):
+        """Learn the first fetch size: start bigger only when most scans need more, smaller
+        only when they all would have made do with half (`upto`: where the reader stopped)."""
+        self.head_log = (getattr(self, "head_log", []) + [(grown, upto)])[-20:]
         if len(self.head_log) == 20:
-            share = sum(self.head_log) / 20
+            share = sum(g for g, _ in self.head_log) / 20
             if share > 0.5:
                 self.head = min(CACHE_HEAD, self.head * 2)
                 self.head_log = []
-            elif share < 0.1 and self.head > CACHE_HEAD_FIRST:
+            elif self.head > CACHE_HEAD_FIRST and max(u for _, u in self.head_log) <= self.head // 2:
                 self.head //= 2
                 self.head_log = []
 
@@ -867,10 +868,14 @@ class NoSlot(Exception):
     pass
 
 
+LOADED = threading.local()  # .waited: the last load_part of this thread got another loader's part
+
+
 def load_part(f, name, first, stop, turn):
     """Bytes first..stop-1 of a file in one upstream request, stored in the header cache.
     `turn(f)` is a context manager that yields a truthy value once a connection slot is ours.
     Concurrent loaders of the same part wait for the first one. None = bad upstream answer."""
+    LOADED.waited = False
     while True:
         with HC.lock:
             ev = HC.inflight.get(name)
@@ -880,6 +885,7 @@ def load_part(f, name, first, stop, turn):
         ev.wait(60)
         data = HC.get(name)
         if data is not None and len(data) >= stop - first:
+            LOADED.waited = True  # another loader (the prefetch) brought it
             return data
     try:
         with turn(f) as ok:
@@ -901,48 +907,118 @@ def load_part(f, name, first, stop, turn):
 
 
 class Prefetcher:
-    """Library scanners read file after file in listing order. While one file is analysed,
-    load the start and end of the files after the next one over one idle connection, so the
-    scanner finds them in the cache. The very next file is left out: the scanner gets there
-    before a prefetch would finish, both would only race. Pauses itself when the prefetched
-    parts don't get used."""
-    SKIP = 2   # first file to prefetch, counted from the scanner's position
-    AHEAD = 6  # how many files to prefetch beyond that at most
+    """Library scanners read file after file. While one file is analysed, load what they read
+    next over one idle connection, so the scanner finds it in the cache: first the starts (all
+    a scan reads), then the ends (read by the media analysis that follows).
+    Plex reads the files of a folder in listing order but may walk the folders backwards
+    (season 3, 2, 1): the folder direction is learned from the scanner's moves. The scanner's
+    very next file is left out, it gets there before a prefetch would finish. Reads that don't
+    continue a scan (a player, a second task jumping around) don't move the prefetch.
+    Pauses itself when the prefetched parts don't get used."""
+    AHEAD = 8  # files to prefetch at most
 
     def __init__(self):
         self.cv = threading.Condition()
-        self.queue = deque()
-        self.last = None
+        self.queue = deque()  # (path, "h" or "t")
+        self.recent = deque(maxlen=8)  # (listing index, time) of the last header reads
+        self.folder_step = 1  # +1: folders in listing order, -1: backwards
         self.fetched = deque(maxlen=40)  # (name, time) of prefetched head parts
         self.used = set()
         self.paused_until = 0.0
         self.tail = CACHE_TAIL  # learned: how far from the end scanners start reading
         self.loading = None  # head part being prefetched right now
-        self.last_t = 0.0
+
+    @staticmethod
+    def folder(i):
+        """(first, last) listing index of the folder holding S.order[i]. Caller holds S.lock."""
+        d = S.order[i].rsplit("/", 1)[0]
+        a = b = i
+        while a > 0 and S.order[a - 1].rsplit("/", 1)[0] == d:
+            a -= 1
+        while b + 1 < len(S.order) and S.order[b + 1].rsplit("/", 1)[0] == d:
+            b += 1
+        return a, b
+
+    def move(self, i, j):
+        """Does a read of index i continue a scan last seen at j? 0 within a folder, +1/-1 for a
+        step into the next/previous folder, None when not."""
+        (fi, li), (fj, lj) = self.folder(i), self.folder(j)
+        if fi == fj:
+            return 0 if 0 < i - j <= 3 else None
+        if i - fi <= 2 and lj - j <= 2:  # from the end of one folder to the start of another
+            if fi == lj + 1:
+                return 1
+            if li + 1 == fj:
+                return -1
+        return None
+
+    def ahead(self, i):
+        """The files the scanner reads after the next one. Caller holds S.lock."""
+        a, b = self.folder(i)
+        seq = S.order[i + 1:b + 1]
+        while len(seq) <= self.AHEAD:
+            if self.folder_step > 0:
+                if b + 1 >= len(S.order):
+                    break
+                a, b = self.folder(b + 1)
+            else:
+                if a == 0:
+                    break
+                a, b = self.folder(a - 1)
+            seq += S.order[a:b + 1]
+        return seq[1:self.AHEAD + 1]
+
+    def part(self, path, kind):
+        """(file, cache name, first, stop) of a part still missing, else None."""
+        with S.lock:
+            f = S.files.get(path)
+            size = S.sizes.get(f["key"]) if f else None
+        if not size:
+            return None
+        if kind == "h":
+            first, stop = 0, min(HC.head, HC.region(size, 0)[2])
+        elif size > CACHE_HEAD:
+            _, first, stop = HC.region(size, max(size - self.tail, CACHE_HEAD))
+        else:
+            return None
+        name = HC.name(f, size, kind)
+        with HC.lock:
+            have = HC.index.get(name)
+        if have and have[0] >= stop - first:
+            return None
+        return f, name, first, stop
 
     def saw(self, path, name, hit):
         """A reader asked for the start of `path` (cache part `name`)."""
         if name == self.loading or (hit and name in {n for n, _ in self.fetched}):
             self.used.add(name)
-        if path == self.last:
-            return
-        # a scanner moves from file to file; a single header read (a player opening one
-        # title) doesn't start prefetching
         now = time.time()
-        scanning = self.last is not None and now - self.last_t < 60
-        self.last, self.last_t = path, now
-        if not scanning:
-            return
         with S.lock:
             i = S.order_idx.get(path)
-            nxt = S.order[i + self.SKIP:i + self.SKIP + self.AHEAD] if i is not None else []
+            if i is None or (self.recent and self.recent[-1][0] == i):
+                return
+            step = None
+            for j, t in reversed(self.recent):
+                if now - t < 60 and j != i:
+                    step = self.move(i, j)
+                    if step is not None:
+                        break
+            self.recent.append((i, now))
+            if step is None:  # a single header read (a player opening a title) or a jump
+                return
+            if step:
+                self.folder_step = step
+            nxt = self.ahead(i)
+        todo = [(p, k) for k in "ht" for p in nxt if self.part(p, k)]
+        if not todo:
+            return  # all there already: don't take the prefetch from another scanner
         with self.cv:
-            self.queue = deque(nxt)  # the scanner's newest position wins
+            self.queue = deque(todo)  # the scanner's newest position wins
             self.cv.notify()
 
     def stop(self):
         """Playback started: drop what was queued."""
-        self.last = None
+        self.recent.clear()
         with self.cv:
             self.queue.clear()
 
@@ -957,12 +1033,15 @@ class Prefetcher:
             return True
         return sum(n in self.used for n in old) >= len(old) // 4
 
-    @contextlib.contextmanager
-    def turn(self, f):
+    @staticmethod
+    def spare():
         # never take the last free connection: a reader waiting for it would get a 503
         with S.slots.cv:
-            spare = S.slots.limit - S.slots.streams - S.slots.probes > 1
-        got = spare and S.slots.try_acquire_probe()
+            return S.slots.limit - S.slots.streams - S.slots.probes > 1
+
+    @contextlib.contextmanager
+    def turn(self, f):
+        got = self.spare() and S.slots.try_acquire_probe()
         try:
             yield got
         finally:
@@ -974,7 +1053,7 @@ class Prefetcher:
             with self.cv:
                 while not self.queue:
                     self.cv.wait()
-                path = self.queue.popleft()
+                path, kind = self.queue.popleft()
             if not C.prefetch or not HC.limit or not HC.loaded or time.time() < max(S.down_until, self.paused_until):
                 continue
             with S.lock:
@@ -983,47 +1062,39 @@ class Prefetcher:
                 self.stop()
                 continue
             if not self.useful():
-                log("Prefetch: the scanner doesn't read in listing order, pausing prefetch for 30 minutes")
+                log("Prefetch: the scanner doesn't read the files it was expected to, pausing prefetch for 30 minutes")
                 self.paused_until = time.time() + 1800
                 self.fetched.clear()
                 self.used.clear()
                 continue
-            with S.lock:
-                f = S.files.get(path)
-                size = S.sizes.get(f["key"]) if f else None
-            if not size or ACT.reading(path):  # a scanner or player already has it
+            p = None if ACT.reading(path) else self.part(path, kind)  # skip what a reader has
+            if not p:
                 continue
-            h = HC.region(size, 0)
-            parts = [(h[0], 0, min(HC.head, h[2]))]
-            if size > CACHE_HEAD:
-                parts.append(HC.region(size, max(size - self.tail, CACHE_HEAD)))
-            for part, first, stop in parts:
-                name = HC.name(f, size, part)
-                with HC.lock:
-                    have = HC.index.get(name)
-                if have and have[0] >= stop - first:
+            f, name, first, stop = p
+            for _ in range(20):  # wait up to 10 s for an idle connection
+                if not self.spare():
+                    time.sleep(0.5)
                     continue
-                for _ in range(20):  # wait up to 10 s for an idle connection
+                try:
+                    self.loading = name if kind == "h" else None
+                    aid = ACT.start("prefetch", f)
                     try:
-                        self.loading = name if part == "h" else None
-                        aid = ACT.start("prefetch", f)
-                        try:
-                            if load_part(f, name, first, stop, self.turn):
-                                ACT.update(aid, add=stop - first)
-                        finally:
-                            ACT.end(aid)
-                        if part == "h":
-                            self.fetched.append((name, time.time()))
-                        break
-                    except NoSlot:
-                        time.sleep(0.5)
-                    except Exception as e:
-                        dlog("Prefetch failed:", type(e).__name__)
-                        if isinstance(e, urllib.error.HTTPError) and e.code in BUSY_CODES:
-                            S.mark_down(e, message=f"{BUSY_MSG} (HTTP {e.code}), pausing size lookups for 60s")
-                        break
+                        if load_part(f, name, first, stop, self.turn):
+                            ACT.update(aid, add=stop - first)
                     finally:
-                        self.loading = None
+                        ACT.end(aid)
+                    if kind == "h":
+                        self.fetched.append((name, time.time()))
+                    break
+                except NoSlot:
+                    time.sleep(0.5)
+                except Exception as e:
+                    dlog("Prefetch failed:", type(e).__name__)
+                    if isinstance(e, urllib.error.HTTPError) and e.code in BUSY_CODES:
+                        S.mark_down(e, message=f"{BUSY_MSG} (HTTP {e.code}), pausing size lookups for 60s")
+                    break
+                finally:
+                    self.loading = None
 
 
 PF = Prefetcher()
@@ -2561,7 +2632,10 @@ class Handler(BaseHTTPRequestHandler):
                 data = self.fetch_part(f, name, 0, min(HC.head, stop))
                 if data is None:
                     return
-                ACT.update(self.aid, src=len(data))
+                if LOADED.waited:
+                    ACT.update(self.aid, cached=True)
+                else:
+                    ACT.update(self.aid, src=len(data))
             pre = len(data)
             while start >= len(data) and len(data) < stop:
                 data = self.grow_head(f, name, data, stop)
@@ -2576,7 +2650,10 @@ class Handler(BaseHTTPRequestHandler):
                 data = self.fetch_part(f, name, first, stop)  # missing, or end part too short: (re)load
                 if data is None:
                     return
-                ACT.update(self.aid, src=len(data))
+                if LOADED.waited:
+                    ACT.update(self.aid, cached=True)
+                else:
+                    ACT.update(self.aid, src=len(data))
             else:
                 return self.send_simple(503)
             first = stop - len(data)
@@ -2609,7 +2686,7 @@ class Handler(BaseHTTPRequestHandler):
             # a scanner stops after the header, a player keeps reading: prefetch only for scanners
             if done:
                 PF.saw(path, name, hit)
-                HC.saw_head(grown)
+                HC.saw_head(grown, pos)
             else:
                 PF.stop()
         if done:
