@@ -1,0 +1,29 @@
+name: Docker Hub overview
+
+on:
+  push:
+    branches: [main]
+    paths: ["README.md", "docs/**", ".github/workflows/dockerhub-readme.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  readme:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Docker Hub has no repo files: make relative image and file links absolute
+      - run: |
+          sed -E \
+            -e 's#(src="|\]\()docs/#\1https://raw.githubusercontent.com/Ehnkode/Mountarr/main/docs/#g' \
+            -e 's#\]\(LICENSE\)#](https://github.com/Ehnkode/Mountarr/blob/main/LICENSE)#g' \
+            README.md > dockerhub-readme.md
+      - uses: peter-evans/dockerhub-description@v5
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          repository: ehnkode/mountarr
+          short-description: Your IPTV VOD library as real files for Plex, Jellyfin and Emby.
+          readme-filepath: ./dockerhub-readme.md
