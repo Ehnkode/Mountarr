@@ -55,16 +55,6 @@ Open `http://<host>:8899/ui`. The first catalog load takes a minute, and then si
 
 Map `/mnt/mountarr` into your media server container with **rslave** propagation (`/mnt/mountarr:/mountarr:ro,rslave`) and add `/mountarr/vod/Movies` and `/mountarr/vod/TV Shows` as libraries. The media server can be started before or after Mountarr.
 
-<details><summary>Mounting on the host instead (old way)</summary>
-
-Leave out `cap_add`, `devices`, `security_opt` and the `/mountarr` volume, install rclone on the host and run [`scripts/mount.sh`](scripts/mount.sh) at boot:
-
-```bash
-MOUNTARR_URL=http://127.0.0.1:8899 BASE=/mnt/mountarr ./scripts/mount.sh
-```
-If Mountarr finds a working mount from the host it leaves it alone.
-</details>
-
 ## Unraid
 
 1. Install **Mountarr** from Community Applications (Apps → search "Mountarr") and fill in the Xtream URL, user, password, a web UI password and the connection limit of your source. The template already sets up the mount: the file tree appears in `/mnt/addons/mountarr/vod`.
