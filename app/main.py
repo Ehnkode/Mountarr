@@ -24,8 +24,9 @@ Key ideas
   * Chunked upstream reads: client ranges are split into small, *completed*
     range requests. Some upstreams (e.g. Dispatcharr) keep a session hanging
     when a request is aborted mid-transfer, which stalls the next read.
-  * One upstream connection per file: when a player/scanner seeks, the older
-    connection to the same file is closed instead of queued.
+  * At most two upstream connections per file, the second only while a slot
+    is free: when a player/scanner seeks, the older connection is replaced
+    instead of queued.
 """
 import contextlib
 import hashlib
@@ -290,6 +291,8 @@ SECURITY_HEADERS = {
 }
 FIRST_PIECE = 512 * 1024  # first upstream piece of every read, doubled until CHUNK_MB
 STREAM_WAIT = 10  # seconds a read may wait for a free upstream connection
+SHARE_WAIT = 2  # a second reader of a file waits this long for its own slot before replacing the first
+FILE_READERS = 2  # parallel upstream connections per file
 CACHE_HEAD = 4 * 1024 * 1024  # most of the start that is kept (media analysis plus rclone read-ahead)
 CACHE_HEAD_FIRST = 1024 * 1024  # fetched at first; grows when scanners read further
 CACHE_TAIL = 2 * 1024 * 1024  # MP4 index / MKV cues at the end of the file (at least this much)
@@ -2412,26 +2415,31 @@ class Handler(BaseHTTPRequestHandler):
     # ----- streaming -----
     @contextlib.contextmanager
     def upstream_turn(self, f):
-        """One upstream connection per file and a slot from the shared budget.
-        Yields the stream record, or None when no slot became free."""
+        """A slot from the shared budget for one upstream connection. Two readers of the same file
+        (playback plus Jellyfin subtitle extraction, two viewers, a probe at playback start) share
+        it while a slot is free; otherwise, or from the third reader on, the oldest connection to
+        the file is replaced (a seek leaves the old one behind). Yields the stream record, or None
+        when no slot became free."""
         rec = {"cancel": False, "key": f["key"], "resp": None, "sock": self.connection}
         with S.lock:
-            for x in S.streams:  # one connection per file: newer request replaces older one
-                if x["key"] == f["key"] and not x["cancel"]:
-                    x["cancel"] = True
-                    abort_stream(x)
+            same = [x for x in S.streams if x["key"] == f["key"] and not x["cancel"]]
             S.streams.append(rec)
         got_slot = False
         try:
             # short wait: a reader blocked here can't be killed (Plex stop, docker stop),
             # so answer 503 soon and let the player retry
             deadline = time.time() + STREAM_WAIT
-            while time.time() < deadline:
+            if len(same) < FILE_READERS:
+                got_slot = S.slots.acquire_stream(SHARE_WAIT if same else STREAM_WAIT)
+                drop = same  # no slot for a parallel reader: replace the others
+            else:
+                drop = same[:len(same) - FILE_READERS + 1]  # keep the newest, replace the oldest
+            if not got_slot and drop:
                 with S.lock:
-                    if not any(x["key"] == rec["key"] for x in S.streams if x is not rec):
-                        break
-                time.sleep(0.05)
-            got_slot = S.slots.acquire_stream(max(1, deadline - time.time()))
+                    for x in drop:
+                        x["cancel"] = True
+                        abort_stream(x)
+                got_slot = S.slots.acquire_stream(max(1, deadline - time.time()))
             yield rec if got_slot and not rec["cancel"] else None
         finally:
             if got_slot:

@@ -6,6 +6,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
@@ -154,6 +155,43 @@ class TestStreaming(AppCase):
         self.assertEqual(code, 206)
         self.assertEqual(len(body), 1_000_000)
         self.assertLess(time.time() - t, 5)
+
+    def test_two_readers_of_one_file(self):
+        """Playback plus a second reader of the same file (Jellyfin subtitle extraction) both run
+        through while a connection is free, instead of cutting each other off."""
+        self.stop_app()
+        self.start_app(HEADER_CACHE_GB="0")  # both reads go to the source
+        self.wait_sizes(6)
+        D, out = mock_xtream.DATA, {}
+
+        def read(name, start):
+            s = socket.socket()
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)
+            s.settimeout(15)
+            s.connect(("127.0.0.1", self.port))
+            s.sendall(f"GET /{self.F} HTTP/1.1\r\nHost: x\r\nRange: bytes={start}-{start + 5_999_999}\r\n\r\n".encode())
+            buf = b""
+            try:
+                while True:
+                    d = s.recv(65536)
+                    if not d:
+                        break
+                    buf += d
+                    time.sleep(0.03)  # a player reads slower than the source delivers
+            except OSError:
+                pass
+            s.close()
+            out[name] = buf.split(b"\r\n\r\n", 1)[-1]
+
+        a = threading.Thread(target=read, args=("a", 0))
+        b = threading.Thread(target=read, args=("b", 10_000_000))
+        a.start()
+        time.sleep(0.3)
+        b.start()
+        a.join(30)
+        b.join(30)
+        self.assertEqual(out.get("a"), D[0:6_000_000])
+        self.assertEqual(out.get("b"), D[10_000_000:16_000_000])
 
     def test_header_read_fetches_little(self):
         """A scanner reading only the file header must not pull a full piece from upstream."""
