@@ -52,7 +52,7 @@ from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "Mountarr"
-VERSION = "1.5.1"
+VERSION = "1.5.2"
 REPO = "Ehnkode/Mountarr"
 
 
@@ -121,7 +121,7 @@ class Config:
         self.probe_delay = float(_env("PROBE_DELAY_SECONDS", "0.5"))
         self.chunk_size = int(float(_env("CHUNK_MB", "8")) * 1024 * 1024)  # 0 = plain passthrough
         self.header_cache_gb = float(_env("HEADER_CACHE_GB", "20"))  # start/end of each file on disk, 0 = off
-        self.prefetch = _env_bool("PREFETCH", True)  # load the next files' start/end while a scanner works
+        self.prefetch = _env_bool("PREFETCH", True)  # warm up the header cache while nothing is read
         self.upstream_timeout = float(_env("UPSTREAM_TIMEOUT_SECONDS", "30"))
         self.save_interval = float(_env("SAVE_INTERVAL_SECONDS", "300"))
 
@@ -294,7 +294,7 @@ MOUNT_HANG = float(os.environ.get("MOUNT_HANG_SECONDS", "60"))  # mount check un
 STREAM_WAIT = 10  # seconds a read may wait for a free upstream connection
 SHARE_WAIT = 2  # a second reader of a file waits this long for its own slot before replacing the first
 FILE_READERS = 2  # parallel upstream connections per file
-CACHE_HEAD = 4 * 1024 * 1024  # most of the start that is kept (media analysis plus rclone read-ahead)
+CACHE_HEAD = 8 * 1024 * 1024  # most of the start that is kept (media analysis plus rclone read-ahead)
 CACHE_HEAD_FIRST = 1024 * 1024  # fetched at first; grows when scanners read further
 CACHE_TAIL = 2 * 1024 * 1024  # MP4 index / MKV cues at the end of the file (at least this much)
 CACHE_TAIL_MAX = 16 * 1024 * 1024
@@ -479,7 +479,7 @@ def creds_path():
     return f"{urllib.parse.quote(C.user, safe='')}/{urllib.parse.quote(C.password, safe='')}"
 
 
-def probe_size(url, keep_head=None):
+def probe_size(url, keep_head=None, used=None):
     """Real size via HEAD, fallback GET Range 0-0. None = not determinable for this file.
     With keep_head(size) -> cache part name, the start of the file is fetched right away and
     kept in the header cache: the media server's first read then costs nothing.
@@ -492,7 +492,7 @@ def probe_size(url, keep_head=None):
                     size = int(m.group(1))
                     data = r.read(HC.head + 1)
                     if len(data) == min(HC.head, size):
-                        HC.put(keep_head(size), data)
+                        HC.put(keep_head(size), data, used)
                     return size
         except Exception as e:
             dlog("Range GET failed:", type(e).__name__)
@@ -613,6 +613,11 @@ class HeaderCache:
                     idx[e.name] = [st.st_size, st.st_mtime]
                 elif e.name.endswith(".tmp"):
                     os.remove(e.path)
+            try:  # the learned start size, so it doesn't start over at 1 MB after a restart
+                with open(os.path.join(self.dir, "head.txt")) as fh:
+                    self.head = max(CACHE_HEAD_FIRST, min(CACHE_HEAD, int(fh.read())))
+            except (OSError, ValueError):
+                pass
             with self.lock:
                 self.index = idx
                 self.total = sum(v[0] for v in idx.values())
@@ -623,17 +628,22 @@ class HeaderCache:
         except OSError as e:
             log("Header cache unavailable:", e)
 
-    def saw_head(self, grown):
-        """Learn the first fetch size: start bigger only when most scans need more."""
-        self.head_log = (getattr(self, "head_log", []) + [grown])[-20:]
+    def saw_head(self, upto):
+        """Learn the first fetch size from where the last 20 scans stopped reading (`upto`):
+        enough for three out of four of them, in steps of 512 KB, 1 MB at least. Readers that
+        need more grow the cached start themselves."""
+        self.head_log = (getattr(self, "head_log", []) + [upto])[-20:]
         if len(self.head_log) == 20:
-            share = sum(self.head_log) / 20
-            if share > 0.5:
-                self.head = min(CACHE_HEAD, self.head * 2)
-                self.head_log = []
-            elif share < 0.1 and self.head > CACHE_HEAD_FIRST:
-                self.head //= 2
-                self.head_log = []
+            need = sorted(self.head_log)[14]
+            need += -need % (512 * 1024)
+            head, self.head = self.head, max(CACHE_HEAD_FIRST, min(CACHE_HEAD, need))
+            self.head_log = []
+            if self.head != head:
+                try:
+                    with open(os.path.join(self.dir, "head.txt"), "w") as fh:
+                        fh.write(str(self.head))
+                except OSError:
+                    pass
 
     @staticmethod
     def region(size, start):
@@ -707,7 +717,39 @@ class HeaderCache:
         keep = max(CACHE_MIN_FREE, du.total * 0.05)
         return max(0, min(self.limit, self.total + du.free - keep))
 
-    def put(self, name, data):
+    def peek(self, name):
+        """A part's bytes without counting it as used."""
+        try:
+            with open(os.path.join(self.dir, name), "rb") as fh:
+                data = fh.read()
+                drop_page_cache(fh)
+                return data
+        except OSError:
+            return None
+
+    def make_room(self, n, used, budget):
+        """Push out warmed parts nobody has read that rank below `used` (oldest first) until `n`
+        more bytes fit into `budget`. Nothing is removed when that isn't enough."""
+        with self.lock:
+            need = self.total + n - budget
+            drop = []
+            for name, (size, t) in sorted(self.index.items(), key=lambda kv: kv[1][1]):
+                if need <= 0 or t >= min(used, WARM_BASE):
+                    break
+                drop.append(name)
+                need -= size
+            if need > 0:
+                return False
+            for name in drop:
+                self.total -= self.index.pop(name)[0]
+        for name in drop:
+            try:
+                os.remove(os.path.join(self.dir, name))
+            except OSError:
+                pass
+        return True
+
+    def put(self, name, data, used=None):
         if not self.loaded or not self.limit:
             return
         if self.room() < self.total + len(data):
@@ -726,6 +768,8 @@ class HeaderCache:
                 fh.flush()
                 os.fdatasync(fh.fileno())
                 drop_page_cache(fh)
+            if used:
+                os.utime(path + ".tmp", (used, used))  # the LRU order survives restarts
             os.replace(path + ".tmp", path)
         except OSError as e:
             dlog("Header cache write failed:", e)
@@ -733,7 +777,7 @@ class HeaderCache:
         with self.lock:
             old = self.index.get(name)
             self.total += len(data) - (old[0] if old else 0)
-            self.index[name] = [len(data), time.time()]
+            self.index[name] = [len(data), used or time.time()]
         if self.total > self.limit:
             self.trim()
 
@@ -762,7 +806,7 @@ class HeaderCache:
             out = {"enabled": bool(self.limit), "files": len(self.index), "bytes": self.total,
                    "limit": self.limit, "hit_rate": round(self.hits / n, 3) if n else None}
         # what the whole library would take: every start, and the end for about half the files
-        out["full_size"] = len(S.visible) * (self.head + CACHE_TAIL // 2)
+        out["full_size"] = len(S.visible) * (self.head + CACHE_TAIL)  # what the warm-up loads
         try:
             out["disk_free"] = shutil.disk_usage(self.dir).free
         except OSError:
@@ -776,16 +820,26 @@ HC = HeaderCache()
 class Activity:
     """What is being read right now, for the dashboard: playback, media scans, prefetch and
     size lookups, plus the last few finished ones."""
-    LABEL = {"play": "Playing", "scan": "Media scan", "prefetch": "Prefetch", "probe": "Size lookup"}
+    LABEL = {"play": "Playing", "scan": "Media scan", "prefetch": "Warm-up", "probe": "Size lookup"}
 
     def __init__(self):
         self.lock = threading.Lock()
         self.now = {}
+        self.last_busy = time.time()  # last read other than the warm-up
         self.recent = deque(maxlen=12)
         self.seq = 0
 
+    def quiet(self):
+        """Seconds since anything other than the warm-up read."""
+        with self.lock:
+            if any(a["kind"] != "prefetch" for a in self.now.values()):
+                return 0.0
+            return time.time() - self.last_busy
+
     def start(self, kind, f, cached=False):
         with self.lock:
+            if kind != "prefetch":
+                self.last_busy = time.time()
             self.seq += 1
             self.now[self.seq] = {"kind": kind, "path": f.get("path", ""), "start": time.time(),
                                   "bytes": 0, "src": 0, "cached": cached}
@@ -811,6 +865,8 @@ class Activity:
             a = self.now.pop(aid, None)
             if not a:
                 return
+            if a["kind"] != "prefetch":
+                self.last_busy = time.time()
             a["end"] = time.time()
             if a["kind"] in ("play", "scan") and "at" in a:
                 at, size = a["at"], a.get("size") or 0
@@ -818,6 +874,8 @@ class Activity:
                      f"{a['src']:,} from the source, {a['end'] - a['start']:.1f}s")
             if a["kind"] == "play" and a["bytes"] < 16 * 1024 * 1024:
                 a["kind"] = "scan"  # a short read past the cached start: a scanner, not a viewer
+            elif a["kind"] == "play":
+                threading.Thread(target=WARM.saw_play, args=(a["path"],), daemon=True).start()
             last = self.recent[0] if self.recent else None
             if last and last["path"] == a["path"] and last["kind"] == a["kind"] and a["end"] - last["end"] < 30:
                 last.update(end=a["end"], bytes=last["bytes"] + a["bytes"], src=last["src"] + a["src"],
@@ -867,10 +925,14 @@ class NoSlot(Exception):
     pass
 
 
-def load_part(f, name, first, stop, turn):
+LOADED = threading.local()  # .waited: the last load_part of this thread got another loader's part
+
+
+def load_part(f, name, first, stop, turn, used=None):
     """Bytes first..stop-1 of a file in one upstream request, stored in the header cache.
     `turn(f)` is a context manager that yields a truthy value once a connection slot is ours.
     Concurrent loaders of the same part wait for the first one. None = bad upstream answer."""
+    LOADED.waited = False
     while True:
         with HC.lock:
             ev = HC.inflight.get(name)
@@ -880,6 +942,7 @@ def load_part(f, name, first, stop, turn):
         ev.wait(60)
         data = HC.get(name)
         if data is not None and len(data) >= stop - first:
+            LOADED.waited = True  # another loader brought it
             return data
     try:
         with turn(f) as ok:
@@ -892,7 +955,7 @@ def load_part(f, name, first, stop, turn):
                 data = r.read(stop - first + 1)
             if len(data) != stop - first:
                 return None
-            HC.put(name, data)
+            HC.put(name, data, used)
             return data
     finally:
         with HC.lock:
@@ -900,66 +963,251 @@ def load_part(f, name, first, stop, turn):
         ev.set()
 
 
-class Prefetcher:
-    """Library scanners read file after file in listing order. While one file is analysed,
-    load the start and end of the files after the next one over one idle connection, so the
-    scanner finds them in the cache. The very next file is left out: the scanner gets there
-    before a prefetch would finish, both would only race. Pauses itself when the prefetched
-    parts don't get used."""
-    SKIP = 2   # first file to prefetch, counted from the scanner's position
-    AHEAD = 6  # how many files to prefetch beyond that at most
+def load_json(path, default):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def save_json(path, data):
+    try:
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(path + ".tmp", path)
+    except OSError as e:
+        dlog("Could not save", os.path.basename(path), e)
+
+
+EPISODE_RE = re.compile(r" - s(\d+)e(\d+)", re.I)
+WARM_BASE = 1.5e9  # cache parts with a last use before this were warmed and never read
+
+
+def _vint(b, i, marker=False):
+    """EBML variable-length number at b[i]: (value, next index). marker=True keeps the length
+    marker (element ids)."""
+    first, n = b[i], 1
+    while n <= 8 and not first & (0x100 >> n):
+        n += 1
+    if n > 8 or i + n > len(b):
+        raise ValueError("bad EBML number")
+    v = first if marker else first & ((0x100 >> n) - 1)
+    for k in range(1, n):
+        v = (v << 8) | b[i + k]
+    return v, i + n
+
+
+def index_start(head, size):
+    """Where the part a media analysis reads at the end of a file starts, found in the cached
+    start: MKV cues and tags (from the SeekHead), the MP4 index (moov) behind the media data.
+    `size` when nothing at the end is needed (MP4 index in front), None when unknown."""
+    try:
+        if head[:4] == b"\x1aE\xdf\xa3":  # Matroska
+            _, i = _vint(head, 0, True)
+            n, i = _vint(head, i)
+            eid, i = _vint(head, i + n, True)
+            if eid != 0x18538067:  # Segment
+                return None
+            _, i = _vint(head, i)
+            seg, found = i, []
+            while i < min(len(head), seg + 65536):
+                eid, j = _vint(head, i, True)
+                n, j = _vint(head, j)
+                if eid == 0x1F43B675:  # first cluster: no SeekHead before it
+                    break
+                if eid == 0x114D9B74:  # SeekHead
+                    if j + n > len(head):
+                        return None
+                    k = j
+                    while k < j + n:
+                        sid, k2 = _vint(head, k, True)
+                        sn, k2 = _vint(head, k2)
+                        if sid == 0x4DBB:  # Seek: SeekID + SeekPosition
+                            target = pos = None
+                            m = k2
+                            while m < k2 + sn:
+                                cid, m2 = _vint(head, m, True)
+                                cn, m2 = _vint(head, m2)
+                                if cid == 0x53AB:
+                                    target = int.from_bytes(head[m2:m2 + cn], "big")
+                                elif cid == 0x53AC:
+                                    pos = int.from_bytes(head[m2:m2 + cn], "big")
+                                m = m2 + cn
+                            if pos is not None and target in (0x1C53BB6B, 0x1254C367):  # Cues, Tags
+                                found.append(seg + pos)
+                        k = k2 + sn
+                    break
+                i = j + n
+            at_end = [p for p in found if size - CACHE_TAIL_MAX < p < size]
+            return min(at_end) if at_end else None
+        if head[4:8] == b"ftyp":  # MP4 / MOV
+            i = 0
+            while i + 8 <= len(head):
+                n, t = int.from_bytes(head[i:i + 4], "big"), head[i + 4:i + 8]
+                if n == 1:
+                    n = int.from_bytes(head[i + 8:i + 16], "big")
+                if t == b"moov":
+                    return size
+                if t == b"mdat":
+                    return i + n if 0 < size - (i + n) <= CACHE_TAIL_MAX else None
+                if n < 8:
+                    return None
+                i += n
+    except (ValueError, IndexError):
+        pass
+    return None
+
+
+class Warmup:
+    """When nothing is being read, load the start and end of files that aren't in the header
+    cache yet, one request at a time over one connection. Makes way the moment a reader comes
+    (scan, playback, size lookups) and pauses when the source is busy.
+    Order: new titles, the next episodes of what was played lately, watchlist and picked
+    titles, movies and the first episodes of every show (and of its newest season), then the
+    rest; newest first within each. The end is only loaded from where the index starts.
+    It fills at most 80 % of the cache. When that is used up, warmed parts nobody has read
+    yet make way for more important ones, never parts that were really read. Each file is
+    warmed once, also across restarts: nothing is loaded and pushed out in a circle."""
+    QUIET = float(_env("WARMUP_QUIET_SECONDS", "30"))  # seconds without reads before it starts
+    SHARE = 0.8  # of the cache size it fills at most; the rest stays for what readers load
+    AGAIN = 600  # seconds between rounds once everything is checked
 
     def __init__(self):
-        self.cv = threading.Condition()
-        self.queue = deque()
-        self.last = None
-        self.fetched = deque(maxlen=40)  # (name, time) of prefetched head parts
-        self.used = set()
-        self.paused_until = 0.0
-        self.tail = CACHE_TAIL  # learned: how far from the end scanners start reading
-        self.loading = None  # head part being prefetched right now
-        self.last_t = 0.0
+        self.state = "waiting"  # off, waiting, running, full, done
+        self.done = self.total = 0  # files handled / files with a size
+        self.full = False
+        self.warmed = None  # keys of files warmed once: never again, even when pushed out since
+        self.limit = 0  # cache size the warmed list belongs to; a bigger one starts over
+        self.played = None  # path -> time of playback through Mountarr in the last weeks
+        self.lock = threading.Lock()
 
-    def saw(self, path, name, hit):
-        """A reader asked for the start of `path` (cache part `name`)."""
-        if name == self.loading or (hit and name in {n for n, _ in self.fetched}):
-            self.used.add(name)
-        if path == self.last:
+    def path(self, name="warmed.txt"):
+        return os.path.join(C.data_dir, name)
+
+    def remember(self):
+        """Load the list of warmed files (kept across restarts). A bigger cache starts over."""
+        self.warmed, self.limit = set(), HC.limit
+        try:
+            with open(self.path()) as fh:
+                head = fh.readline().strip()
+                if head.startswith("limit=") and int(head[6:]) >= HC.limit:
+                    self.limit = int(head[6:])
+                    self.warmed = {line.strip() for line in fh if line.strip()}
+        except (OSError, ValueError):
+            pass
+        if not self.warmed:
+            self.save([], new=True)
+
+    def save(self, keys, new=False):
+        try:
+            with open(self.path(), "w" if new else "a") as fh:
+                if new:
+                    fh.write(f"limit={self.limit}\n")
+                fh.writelines(k + "\n" for k in keys)
+        except OSError as e:
+            dlog("Cache warm-up list not saved:", e)
+
+    def saw_play(self, path):
+        """Someone watched `path`: its next episodes go to the front of the warm-up."""
+        if not EPISODE_RE.search(path.rsplit("/", 1)[-1]):
             return
-        # a scanner moves from file to file; a single header read (a player opening one
-        # title) doesn't start prefetching
+        with self.lock:
+            played = self.played if self.played is not None else load_json(self.path("played.json"), {})
+            now = time.time()
+            played[path] = now
+            self.played = dict(sorted(((p, t) for p, t in played.items() if now - t < 28 * 86400),
+                                      key=lambda x: x[1])[-300:])
+            save_json(self.path("played.json"), self.played)
+
+    @staticmethod
+    def stamp(tier, f):
+        """Last-use time for a warmed part nobody has read yet: before WARM_BASE, lower for a
+        lower rank and an older title, so a full cache pushes those out first."""
+        age = max(0.0, time.time() - ((f or {}).get("mtime") or 0))
+        return WARM_BASE - tier * 1e8 - min(age, 9e9) / 100
+
+    def ranked(self, files):
+        """files [(file, size)] in warm-up order, each with its stamp."""
         now = time.time()
-        scanning = self.last is not None and now - self.last_t < 60
-        self.last, self.last_t = path, now
-        if not scanning:
-            return
+        with self.lock:
+            if self.played is None:
+                self.played = load_json(self.path("played.json"), {})
+            played = list(self.played)
         with S.lock:
-            i = S.order_idx.get(path)
-            nxt = S.order[i + self.SKIP:i + self.SKIP + self.AHEAD] if i is not None else []
-        with self.cv:
-            self.queue = deque(nxt)  # the scanner's newest position wins
-            self.cv.notify()
+            order, idx = S.order, S.order_idx
+            nextup = set()
+            for p in played:
+                i = idx.get(p)
+                show = p.split("/")[:2]
+                for q in order[i + 1:i + 4] if i is not None else []:
+                    if q.split("/")[:2] == show:
+                        nextup.add(q)
+        newest = {}  # show folder -> highest season
+        eps = {}
+        for f, _ in files:
+            m = EPISODE_RE.search(f["path"].rsplit("/", 1)[-1])
+            if m:
+                show = "/".join(f["path"].split("/")[:2])
+                eps[f["path"]] = (show, int(m.group(1)), int(m.group(2)))
+                newest[show] = max(newest.get(show, 0), int(m.group(1)))
 
-    def stop(self):
-        """Playback started: drop what was queued."""
-        self.last = None
-        with self.cv:
-            self.queue.clear()
+        def tier(f):
+            if (f.get("mtime") or 0) > now - 7 * 86400:
+                return 1  # new: the media server reads it next
+            if f["path"] in nextup:
+                return 2
+            if f.get("prio"):
+                return 3
+            ep = eps.get(f["path"])
+            if not ep or (ep[2] <= 3 and (ep[1] <= 1 or ep[1] == newest[ep[0]])):
+                return 4  # movies, first episodes
+            return 5
+        out = [(f, n, self.stamp(tier(f), f)) for f, n in files]
+        out.sort(key=lambda x: -x[2])
+        return out
 
-    def saw_tail(self, size, start):
-        need = size - start
-        if need > self.tail:
-            self.tail = min(CACHE_TAIL_MAX, need + (-need) % (1024 * 1024))
+    @staticmethod
+    def idle():
+        with S.lock:
+            if S.streams or S.pending or S.in_flight:
+                return False
+        return ACT.quiet() >= Warmup.QUIET and time.time() >= S.down_until
 
-    def useful(self):
-        old = [n for n, t in self.fetched if time.time() - t > 120]  # had time to be used
-        if len(old) < 20:
-            return True
-        return sum(n in self.used for n in old) >= len(old) // 4
+    @staticmethod
+    def missing(f, size):
+        """(part, first, stop) still missing for a file. A start of any size counts: readers
+        grow it as far as they need. The end is looked up in the cached start."""
+        with HC.lock:
+            have_h = HC.name(f, size, "h") in HC.index
+            have_t = HC.name(f, size, "t") in HC.index
+        if not have_h:
+            return [("h", 0, min(HC.head, size))]
+        if have_t or size <= CACHE_HEAD:
+            return []
+        at = index_start(HC.peek(HC.name(f, size, "h")) or b"", size)
+        if at is None:  # unknown layout: the usual end part
+            _, first, stop = HC.region(size, max(size - CACHE_TAIL, CACHE_HEAD))
+        elif at >= size:
+            return []  # nothing needed at the end
+        else:
+            first, stop = max(CACHE_HEAD, at - at % 65536), size
+        return [("t", first, stop)]
+
+    def room_for(self, n, used):
+        """May `n` more bytes go into the cache, as a part with last use `used`? Within the
+        share yes; beyond it only by pushing out warmed parts nobody read that rank lower."""
+        budget = HC.room() * self.SHARE
+        ok = HC.total + n <= budget or HC.make_room(n, used, budget)
+        if not ok and not self.full:
+            log(f"Cache warm-up: the header cache is full, stopping at {self.done:,} of {self.total:,} files "
+                f"(all would need about {self.total * (HC.head + CACHE_TAIL) / 1e9:.0f} GB)")
+        self.full = not ok
+        return ok
 
     @contextlib.contextmanager
     def turn(self, f):
-        # never take the last free connection: a reader waiting for it would get a 503
+        # never take the last free connection
         with S.slots.cv:
             spare = S.slots.limit - S.slots.streams - S.slots.probes > 1
         got = spare and S.slots.try_acquire_probe()
@@ -969,64 +1217,88 @@ class Prefetcher:
             if got:
                 S.slots.release_probe()
 
+    def load(self, f, size, part, first, stop, used):
+        """Load one part once the source is idle. False: stop this round (off, cache full)."""
+        while True:
+            if not (C.prefetch and HC.limit and HC.loaded):
+                return False
+            if not self.idle():
+                self.state = "waiting"
+                time.sleep(5)
+                continue
+            if not self.room_for(stop - first, used):
+                self.state = "full"
+                return False
+            self.state = "running"
+            aid = ACT.start("prefetch", f)
+            try:
+                if load_part(f, HC.name(f, size, part), first, stop, self.turn, used=used):
+                    ACT.update(aid, add=stop - first)
+                self.errors = 0
+            except NoSlot:
+                time.sleep(5)
+                continue
+            except Exception as e:
+                dlog("Cache warm-up failed:", type(e).__name__)
+                if isinstance(e, urllib.error.HTTPError) and e.code in BUSY_CODES:
+                    S.mark_down(e, message=f"{BUSY_MSG} (HTTP {e.code}), pausing for 60s")
+                else:
+                    self.errors = getattr(self, "errors", 0) + 1
+                    if self.errors >= 10:
+                        log("Cache warm-up: 10 failures in a row, pausing for 10 minutes")
+                        self.errors = 0
+                        time.sleep(600)
+            finally:
+                ACT.end(aid)
+            time.sleep(max(0.5, C.probe_delay))  # go easy on the source
+            return True
+
     def loop(self):
         while True:
-            with self.cv:
-                while not self.queue:
-                    self.cv.wait()
-                path = self.queue.popleft()
-            if not C.prefetch or not HC.limit or not HC.loaded or time.time() < max(S.down_until, self.paused_until):
+            if not (C.prefetch and HC.limit and HC.loaded):
+                self.state = "off"
+                time.sleep(10)
                 continue
+            if not self.idle():  # also: size lookups still running
+                self.state = "waiting"
+                time.sleep(5)
+                continue
+            if self.warmed is None or HC.limit > self.limit:
+                self.remember()
             with S.lock:
-                playing = any(x.get("chunked") and not x["cancel"] for x in S.streams)
-            if playing:  # someone is watching: leave the source alone
-                self.stop()
-                continue
-            if not self.useful():
-                log("Prefetch: the scanner doesn't read in listing order, pausing prefetch for 30 minutes")
-                self.paused_until = time.time() + 1800
-                self.fetched.clear()
-                self.used.clear()
-                continue
-            with S.lock:
-                f = S.files.get(path)
-                size = S.sizes.get(f["key"]) if f else None
-            if not size or ACT.reading(path):  # a scanner or player already has it
-                continue
-            h = HC.region(size, 0)
-            parts = [(h[0], 0, min(HC.head, h[2]))]
-            if size > CACHE_HEAD:
-                parts.append(HC.region(size, max(size - self.tail, CACHE_HEAD)))
-            for part, first, stop in parts:
-                name = HC.name(f, size, part)
-                with HC.lock:
-                    have = HC.index.get(name)
-                if have and have[0] >= stop - first:
-                    continue
-                for _ in range(20):  # wait up to 10 s for an idle connection
-                    try:
-                        self.loading = name if part == "h" else None
-                        aid = ACT.start("prefetch", f)
-                        try:
-                            if load_part(f, name, first, stop, self.turn):
-                                ACT.update(aid, add=stop - first)
-                        finally:
-                            ACT.end(aid)
-                        if part == "h":
-                            self.fetched.append((name, time.time()))
+                order = S.order
+                files = [(f, S.sizes.get(f["key"])) for p, f in S.files.items() if p in S.visible]
+            files = self.ranked([(f, n) for f, n in files if n])
+            self.total, self.done, stopped = len(files), 0, False
+            for f, size, used in files:
+                key = HC.key(f)
+                tried = set()
+                while key not in self.warmed and not stopped:
+                    todo = self.missing(f, size)  # the start first, then the end found in it
+                    if not todo or todo[0][0] in tried:  # done, or that part failed
                         break
-                    except NoSlot:
-                        time.sleep(0.5)
-                    except Exception as e:
-                        dlog("Prefetch failed:", type(e).__name__)
-                        if isinstance(e, urllib.error.HTTPError) and e.code in BUSY_CODES:
-                            S.mark_down(e, message=f"{BUSY_MSG} (HTTP {e.code}), pausing size lookups for 60s")
-                        break
-                    finally:
-                        self.loading = None
+                    part, first, stop = todo[0]
+                    tried.add(part)
+                    if not self.load(f, size, part, first, stop, used):
+                        stopped = True
+                if stopped:
+                    break
+                if tried:  # tried once, loaded or not: never again
+                    self.warmed.add(key)
+                    self.save([key])
+                self.done += 1
+            if not stopped:
+                self.state = "done"
+            for _ in range(12 if stopped else self.AGAIN // 5):
+                time.sleep(5)
+                if S.order is not order:  # catalog changed: new titles first
+                    break
+
+    def info(self):
+        return {"state": self.state, "done": self.done, "total": self.total}
 
 
-PF = Prefetcher()
+WARM = Warmup()
 
 
 # --------------------------------------------------------------------------- #
@@ -1369,6 +1641,7 @@ class State:
         order = sorted(visible, key=lambda p: [x.lower() for x in p.split("/")])
 
         with self.lock:
+            changed = not initial and tree != self.tree
             if C.scan_enabled and not initial:
                 for p in visible - self.visible:
                     parts = p.split("/")
@@ -1377,6 +1650,8 @@ class State:
             self.order = order
             self.order_idx = {p: i for i, p in enumerate(order)}
             self.dirty_tree = self.structure_changed = False
+        if changed:
+            M.refresh()  # the mount's cached folder listings would hide new titles for --dir-cache-time
         if C.strm_enabled:
             strm_schedule(files)
         dlog(f"Tree rebuilt: {len(files)} files, {len(visible)} visible, {len(pending)} pending")
@@ -1644,6 +1919,17 @@ class Mount:
         if self.proc.poll() is None:
             self.proc.terminate()
         self.proc = None
+
+    def refresh(self):
+        """Make rclone drop its cached folder listings (SIGHUP), so a changed tree shows up at once
+        instead of after --dir-cache-time. Only the built-in mount: a host script's rclone is out of
+        reach, there new titles appear after at most 10 minutes."""
+        p = self.proc
+        if self.state == "mounted" and p and p.poll() is None:
+            try:
+                p.send_signal(signal.SIGHUP)
+            except OSError:
+                pass
 
     def loop(self):
         delay = 10
@@ -2198,13 +2484,13 @@ def probe_loop(idx):
                 S.pending.appendleft(f)
             time.sleep(1)
             continue
-        # new titles (queue short, cache not full): fetch the start right away
-        keep = None
-        if HC.limit and HC.loaded and len(S.pending) < 500 and HC.total < HC.limit:
+        # fetch the start right away while the warm-up may put it into the cache (new title)
+        keep, used = None, Warmup.stamp(1, f)
+        if C.prefetch and HC.limit and HC.loaded and WARM.room_for(HC.head, used):
             keep = lambda n, g=f: HC.name(g, n, "h")  # noqa: E731
         aid = ACT.start("probe", f)
         try:
-            size = probe_size(f["url"], keep)
+            size = probe_size(f["url"], keep, used)
         except UpstreamDown as e:
             busy = isinstance(e, UpstreamBusy)
             with S.lock:
@@ -2488,7 +2774,7 @@ class Handler(BaseHTTPRequestHandler):
                 if rec is None:
                     return self.send_simple(503)
                 if C.chunk_size > 0 and size:
-                    rec["chunked"] = True
+                    rec["chunked"] = time.time()  # when the stream from the source began
                     return self.stream_chunked(f, size, rec)
                 return self.stream_passthrough(f, rec)
         except Exception as e:
@@ -2561,7 +2847,10 @@ class Handler(BaseHTTPRequestHandler):
                 data = self.fetch_part(f, name, 0, min(HC.head, stop))
                 if data is None:
                     return
-                ACT.update(self.aid, src=len(data))
+                if LOADED.waited:
+                    ACT.update(self.aid, cached=True)
+                else:
+                    ACT.update(self.aid, src=len(data))
             pre = len(data)
             while start >= len(data) and len(data) < stop:
                 data = self.grow_head(f, name, data, stop)
@@ -2569,14 +2858,16 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_simple(502)
             first = 0
         else:
-            PF.saw_tail(size, start)
             for _ in range(3):
                 if data is not None and size - len(data) <= start:
                     break
                 data = self.fetch_part(f, name, first, stop)  # missing, or end part too short: (re)load
                 if data is None:
                     return
-                ACT.update(self.aid, src=len(data))
+                if LOADED.waited:
+                    ACT.update(self.aid, cached=True)
+                else:
+                    ACT.update(self.aid, src=len(data))
             else:
                 return self.send_simple(503)
             first = stop - len(data)
@@ -2604,14 +2895,11 @@ class Handler(BaseHTTPRequestHandler):
             if more is None:
                 break
             ACT.update(self.aid, src=len(more) - len(data))
-            data, grown = more, True
+            data = more
         if part == "h":
             # a scanner stops after the header, a player keeps reading: prefetch only for scanners
             if done:
-                PF.saw(path, name, hit)
-                HC.saw_head(grown)
-            else:
-                PF.stop()
+                HC.saw_head(pos)
         if done:
             return
         # the reader wants more than the cached part (playback): continue from the source
@@ -2620,7 +2908,7 @@ class Handler(BaseHTTPRequestHandler):
             if rec is None:
                 self.close_connection = True
                 return
-            rec["chunked"] = True
+            rec["chunked"] = time.time()  # when the stream from the source began
             self.stream_chunked(f, size, rec, pos, end)
 
     def parse_range(self, size):
@@ -2770,7 +3058,7 @@ def api_get(name, q):
     if name == "activity":
         out = ACT.info()
         out["cache"] = HC.info()
-        out["prefetch_paused"] = PF.paused_until > time.time()
+        out["warmup"] = WARM.info()
         return out
     if name == "settings":
         d = C.editable()
@@ -3061,7 +3349,7 @@ def main():
     signal.signal(signal.SIGINT, stop)
 
     threading.Thread(target=HC.load, daemon=True).start()
-    threading.Thread(target=PF.loop, daemon=True).start()
+    threading.Thread(target=WARM.loop, daemon=True).start()
     threading.Thread(target=WL.loop, daemon=True).start()
     threading.Thread(target=COL.loop, daemon=True).start()
     threading.Thread(target=maintenance_loop, daemon=True).start()

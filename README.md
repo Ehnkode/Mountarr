@@ -75,7 +75,7 @@ If Mountarr finds a working mount from the host it leaves it alone.
 
 - Turn off *Scan my library automatically* and *Run a partial scan when changes are detected* for the Mountarr libraries, because FUSE mounts send no change events. Use Mountarr's partial scans instead: set `PLEX_URL`, `PLEX_TOKEN` and `PLEX_LIBRARY_PATH` (the mount path as Plex sees it, e.g. `/mountarr/vod`). Library IDs are detected automatically.
 - Turn off *Empty trash automatically after every scan* (Settings → Library). If the mount is ever unavailable during a scan, Plex would otherwise drop those titles from the library instead of just greying them out. Empty the trash by hand now and then, when Mountarr shows "All done".
-- Turn off *Generate video preview thumbnails*, *intro/credits detection* and *chapter thumbnails* for these libraries. Each of those reads whole files over your source.
+- Turn off *Generate video preview thumbnails*, *intro/credits detection*, *chapter thumbnails*, *loudness analysis* and *voice activity detection* for these libraries, and *Perform extensive media analysis during maintenance* (Settings → Scheduled Tasks). Each of those reads whole files over your source.
 - `PLEX_SCAN_DELAY_MINUTES` (default 15) must be longer than rclone's `--dir-cache-time` (10 min).
 
 ## Jellyfin / Emby / Kodi
@@ -118,7 +118,7 @@ Everything except the paths and passwords can also be changed in the web UI. Sav
 | `PROBE_DELAY_SECONDS` | `0.5` | Pause between lookups per worker |
 | `CHUNK_MB` | `8` | Upstream range size; `0` passes client ranges through unchanged |
 | `HEADER_CACHE_GB` | `20` | Disk space for the header cache in `/data/cache` (about 2 to 5 MB per file); `0` turns it off |
-| `PREFETCH` | `true` | Load the start and end of the next files while the media server analyses one |
+| `PREFETCH` | `true` | Warm up the header cache: while nothing is read, load the start and end of files, newest first, up to 80 % of the cache |
 | `CATALOG_REFRESH_HOURS` | `6` | How often the catalog is reloaded |
 | `PLEX_URL`, `PLEX_TOKEN`, `PLEX_LIBRARY_PATH` | | Enable automatic partial scans |
 | `PLEX_SECTION_MOVIES`, `PLEX_SECTION_SERIES` | auto | Library IDs, if auto-detection picks the wrong ones |
@@ -132,9 +132,25 @@ Everything except the paths and passwords can also be changed in the web UI. Sav
 
 </details>
 
+## How it works
+
+```
+Plex / Jellyfin ──read──▶ rclone mount (in Mountarr) ──HTTP──▶ Mountarr ──ranges──▶ Xtream source
+                                                    │
+                                 catalog, sizes, header cache (/data)
+```
+
+1. **Catalog:** `player_api.php` provides movies, series and categories. Series episode lists load in the background.
+2. **Sizes:** each file is probed once, titles you picked first. New titles keep their first megabytes in the header cache right away. Results survive a source that re-numbers its streams.
+3. **Listing:** the built-in rclone reads plain HTML directory listings. Only files with a known size are listed.
+4. **Header cache:** media analysis reads the start of a file (1 to 8 MB, learned from what scanners read) and its index at the end. Both are kept in `/data/cache`, so a scan needs about one request per file and a rescan none. When the cache is full, the least recently used parts go first.
+5. **Warm-up:** while nothing is being read, one connection fills the cache: new titles, the next episodes of what you watched lately, watchlist and picked titles, movies and first episodes, then the rest. The end is only fetched from where the index starts (MKV cues, MP4 index). It uses at most 80 % of the cache, never pushes out what was really read and warms each file once.
+6. **Playback:** a client range is fetched as a series of closed upstream ranges (`CHUNK_MB`), each read to the end. A seek cancels the older request. One connection always stays free for playback, and readers above `CONNECTION_LIMIT` wait for a slot.
+7. **.strm (optional):** one small file per title, pointing at the source or at Mountarr.
+
 ## Good to know
 
-- **Connection limit:** set `CONNECTION_LIMIT` to the streams your source really has free for Mountarr. With 3 or more, the next files are prefetched while Plex scans.
+- **Connection limit:** set `CONNECTION_LIMIT` to the streams your source really has free for Mountarr. The cache warm-up uses one connection, and only while nothing else is read.
 - **Request volume:** each file's size is looked up once, paced over hours. If your source limits requests, keep the defaults.
 - **Tested with Dispatcharr.** Other Xtream Codes servers should work too, if not please open an issue with the log.
 - **Set `UI_PASSWORD`** if the port is reachable by anyone but you.

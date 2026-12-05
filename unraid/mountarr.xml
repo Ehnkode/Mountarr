@@ -21,6 +21,16 @@ Mounts the tree itself: map /mnt/addons/mountarr into Plex as /mountarr (Read On
   <Icon>https://raw.githubusercontent.com/Ehnkode/Mountarr/main/docs/logo.png</Icon>
   <Requires>Nothing extra: rclone is built in. In Plex/Jellyfin/Emby add the path /mnt/addons/mountarr as /mountarr with access mode Read Only - Slave.</Requires>
   <Changes>
+### 1.5.2
+- Cache warm-up replaces prefetch: while nothing is read (no scan, no playback, size lookups done), one connection fills the header cache. It makes way the moment a reader comes, never takes the last free connection and pauses on busy answers from the source
+- Warm-up order: new titles, the next episodes of what was played lately, watchlist and picked titles, movies and first episodes (also of the newest season), then the rest, newest first
+- Fills at most 80 % of the cache and warms each file once, also across restarts. When the cache is full, warmed parts nobody read make way for higher-ranked ones, never parts that were really read
+- The end of a file is only loaded from where its index starts (MKV cues/tags, MP4 index), nothing for MP4 with the index in front
+- Size lookups keep the start of the file while the cache has room; the learned start size (up to 8 MB) survives restarts
+- Activity shows the warm-up progress; the setting is now called Warm up cache (PREFETCH)
+- Mount: re-included and new titles show up in the mount right away instead of after up to 10 minutes (rclone's folder cache is flushed when the tree changes)
+- README: How it works is back, more Plex settings that read whole files
+
 ### 1.5.1
 - Header cache: parts of titles that are gone from the library are removed every 6 hours
 - Header cache: never fills the disk, keeps at least 10 GB / 5 % free and trims when space runs low

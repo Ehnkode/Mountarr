@@ -247,27 +247,6 @@ class TestStreaming(AppCase):
         self.assertTrue(hc["enabled"])
         self.assertGreaterEqual(hc["files"], 2)
 
-    def test_prefetch_runs_ahead(self):
-        """While a scanner goes file by file, the prefetch loads the ends of the files after the
-        next one, not the one the scanner reaches anyway."""
-        self.wait_sizes(6)
-        H, N = mock_xtream.MockHandler, mock_xtream.SIZE
-        time.sleep(0.5)
-        H.requests = []
-        # listing order: movies 2, 3, 1, then episodes 100, 101, 102
-        m3 = "Movies/The%20Movie%20(2020)%20%7Btmdb-123%7D/The%20Movie%20(2020)%20-%20m3.mkv"
-        for path in (self.F, m3):
-            get(self.url(path), {"Range": "bytes=0-99999"})
-        end = time.time() + 15
-        while time.time() < end:
-            tails = {p.rsplit("/", 1)[-1] for m, p, r in H.requests
-                     if m == "GET" and r and r.endswith(f"-{N - 1}")}
-            if {"100.mkv", "101.mkv", "102.mp4"} <= tails:
-                break
-            time.sleep(0.2)
-        self.assertLessEqual({"100.mkv", "101.mkv", "102.mp4"}, tails)
-        self.assertNotIn("1.mkv", tails)  # the scanner's next file: left to the scanner
-
     def test_auth_token(self):
         self.stop_app()
         self.start_app(AUTH_TOKEN="s3cret")
@@ -665,3 +644,91 @@ class TestBuiltinMount(AppCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestWarmup(AppCase):
+    env = {"WARMUP_QUIET_SECONDS": "1"}
+
+    def ends(self):
+        N = mock_xtream.SIZE
+        return {p.rsplit("/", 1)[-1] for m, p, r in mock_xtream.MockHandler.requests
+                if m == "GET" and r and r.endswith(f"-{N - 1}")}
+
+    def warm(self, state, timeout=40):
+        end = time.time() + timeout
+        while time.time() < end:
+            w = json.loads(get(self.url("api/activity"))[2])["warmup"]
+            if w["state"] == state and (state != "done" or w["total"] == 7):
+                return w
+            time.sleep(0.5)
+        self.fail(f"warm-up never got to {state}: {w}")
+
+    def test_fills_the_cache_when_idle(self):
+        """Once nothing is read, start and end of every file go into the cache, and a scan
+        afterwards needs no request to the source."""
+        self.wait_sizes(6)
+        w = self.warm("done")
+        self.assertEqual((w["done"], w["total"]), (7, 7))
+        self.assertEqual(self.ends(), {"1.mkv", "2.mp4", "3.mkv", "4.mp4", "100.mkv", "101.mkv", "102.mp4"})
+        H, N, D = mock_xtream.MockHandler, mock_xtream.SIZE, mock_xtream.DATA
+        H.requests = []
+        f = "Movies/Other%20Film%20(2019)/Other%20Film%20(2019).mp4"
+        self.assertEqual(get(self.url(f), {"Range": "bytes=0-99999"})[2], D[:100000])
+        self.assertEqual(get(self.url(f), {"Range": f"bytes={N - 50000}-"})[2], D[N - 50000:N])
+        self.assertEqual([r for m, p, r in H.requests if "/movie/" in p or "/series/" in p], [])
+
+    def test_stops_at_the_cache_size(self):
+        """A small cache gets filled up to its share and then left alone, nothing pushed out."""
+        self.stop_app()
+        self.start_app(HEADER_CACHE_GB="0.012")  # 80 % = 9.6 MB: seven 1 MB starts, one 2 MB end
+        self.wait_sizes(6)
+        self.warm("full")
+        hc = self.status()["header_cache"]
+        self.assertLessEqual(hc["bytes"], 0.012e9 * 0.8)
+        self.assertGreaterEqual(len(self.ends()), 1)
+        # then it stays put: no more loading, nothing pushed out
+        def ranged():
+            return [r for m, p, r in mock_xtream.MockHandler.requests if r]
+        files, n = hc["files"], len(ranged())
+        time.sleep(4)
+        self.assertEqual(self.status()["header_cache"]["files"], files)
+        self.assertEqual(len(ranged()), n)
+
+    def test_never_warms_a_file_twice(self):
+        """Parts pushed out of the cache are not loaded again, also not after a restart: no
+        circle of loading and cleaning up."""
+        self.wait_sizes(6)
+        self.warm("done")
+        self.stop_app()
+        cache = os.path.join(self.data, "cache")
+        for n in os.listdir(cache):  # as if a cleanup had pushed everything out
+            os.remove(os.path.join(cache, n))
+        mock_xtream.MockHandler.requests = []
+        self.start_app()
+        self.wait_sizes(6)
+        self.warm("done")
+        time.sleep(3)
+        self.assertEqual(self.ends(), set())
+
+    def test_next_episodes_first(self):
+        """After an episode was watched, its next episodes are warmed before everything else."""
+        self.stop_app()
+        self.start_app(WARMUP_QUIET_SECONDS="6")
+        self.wait_sizes(7)
+        D = mock_xtream.DATA
+        ep = "TV%20Shows/My%20Show%20(2018)%20%7Btmdb-999%7D/Season%2001/My%20Show%20(2018)%20-%20s01e01.mkv"
+        self.assertEqual(get(self.url(ep), {"Range": "bytes=0-17999999"}, timeout=60)[2], D[:18000000])
+        H, N = mock_xtream.MockHandler, mock_xtream.SIZE
+        H.requests = []
+        self.warm("done")
+        order = [p.rsplit("/", 1)[-1] for m, p, r in H.requests if m == "GET" and r and r.endswith(f"-{N - 1}")]
+        self.assertEqual(set(order[:2]), {"101.mkv", "102.mp4"}, order)  # s01e02, s02e01
+        self.assertTrue(os.path.exists(os.path.join(self.data, "played.json")))
+
+    def test_off_without_cache(self):
+        self.stop_app()
+        self.start_app(HEADER_CACHE_GB="0")
+        self.wait_sizes(6)
+        self.warm("off")
+        time.sleep(2)
+        self.assertEqual(self.ends(), set())
