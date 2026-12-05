@@ -411,7 +411,7 @@
             <span class="unit"><input type="number" step="1" min="0" name="chunk_mb"><em>MB</em></span></div>
           <div class="field inline"><label>Header cache<span class="hint">Keeps the start and end of every file, so library scans need almost no connections. 0 turns it off.<b id="hc-need" style="font-weight:600"></b></span></label>
             <span class="unit"><input type="number" step="1" min="0" name="header_cache_gb"><em>GB</em></span></div>
-          <div class="field inline"><label>Prefetch<span class="hint">While the media server analyses one file, the start and end of the next ones are loaded over idle connections.</span></label>
+          <div class="field inline"><label>Warm up cache<span class="hint">While nothing is being read, the start and end of files go into the header cache, newest titles first, over one connection. Fills at most 80% of the cache.</span></label>
             <label class="switch"><input type="checkbox" name="prefetch"><i></i></label></div>
         </div>
 
@@ -876,6 +876,11 @@ $('#sform').addEventListener('submit', async ev => {
 });
 
 // ---------- start ----------
+function warmText(w) {
+  if (!w || w.state === 'off' || !w.total) return '';
+  const n = `${fmt(w.done)} of ${fmt(w.total)} files`;
+  return ' · warm-up: ' + ({ running: n, waiting: n + ', waits while something reads', full: n + ', cache full', done: 'complete' })[w.state];
+}
 async function loadActivity() {
   let a;
   try { a = await api('activity'); } catch (e) { return; }
@@ -902,7 +907,7 @@ async function loadActivity() {
   const c = a.cache || {};
   const gb = c.bytes >= 1e9 ? (c.bytes / 1e9).toFixed(1) + ' GB' : Math.round((c.bytes || 0) / 1e6) + ' MB';
   $('#act-head').textContent = !c.enabled ? 'Header cache off'
-    : `Header cache: ${fmt(c.files || 0)} files, ${gb}` + (a.prefetch_paused ? ' · prefetch paused' : '');
+    : `Header cache: ${fmt(c.files || 0)} files, ${gb}` + warmText(a.warmup);
   $('#act-head').title = c.enabled ? 'Start and end of these files are on disk. A file read for the first time comes from the source once, after that from the cache.' : '';
 }
 $('#act-card').classList.toggle('closed', localStorage.getItem('act-closed') === '1');

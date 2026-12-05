@@ -118,7 +118,7 @@ Everything except the paths and passwords can also be changed in the web UI. Sav
 | `PROBE_DELAY_SECONDS` | `0.5` | Pause between lookups per worker |
 | `CHUNK_MB` | `8` | Upstream range size; `0` passes client ranges through unchanged |
 | `HEADER_CACHE_GB` | `20` | Disk space for the header cache in `/data/cache` (about 2 to 5 MB per file); `0` turns it off |
-| `PREFETCH` | `true` | Load the start and end of the next files while the media server analyses one |
+| `PREFETCH` | `true` | Warm up the header cache: while nothing is read, load the start and end of files, newest first, up to 80 % of the cache |
 | `CATALOG_REFRESH_HOURS` | `6` | How often the catalog is reloaded |
 | `PLEX_URL`, `PLEX_TOKEN`, `PLEX_LIBRARY_PATH` | | Enable automatic partial scans |
 | `PLEX_SECTION_MOVIES`, `PLEX_SECTION_SERIES` | auto | Library IDs, if auto-detection picks the wrong ones |
@@ -134,7 +134,7 @@ Everything except the paths and passwords can also be changed in the web UI. Sav
 
 ## Good to know
 
-- **Connection limit:** set `CONNECTION_LIMIT` to the streams your source really has free for Mountarr. With 3 or more, the next files are prefetched while Plex scans.
+- **Connection limit:** set `CONNECTION_LIMIT` to the streams your source really has free for Mountarr. The cache warm-up uses one connection, and only while nothing else is read.
 - **Request volume:** each file's size is looked up once, paced over hours. If your source limits requests, keep the defaults.
 - **Tested with Dispatcharr.** Other Xtream Codes servers should work too, if not please open an issue with the log.
 - **Set `UI_PASSWORD`** if the port is reachable by anyone but you.
