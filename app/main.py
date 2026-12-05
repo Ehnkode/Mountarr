@@ -290,6 +290,7 @@ SECURITY_HEADERS = {
                                "style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'",
 }
 FIRST_PIECE = 512 * 1024  # first upstream piece of every read, doubled until CHUNK_MB
+MOUNT_HANG = float(os.environ.get("MOUNT_HANG_SECONDS", "60"))  # mount check unanswered this long = hung
 STREAM_WAIT = 10  # seconds a read may wait for a free upstream connection
 SHARE_WAIT = 2  # a second reader of a file waits this long for its own slot before replacing the first
 FILE_READERS = 2  # parallel upstream connections per file
@@ -1565,18 +1566,33 @@ class Mount:
         except OSError:
             return False
 
-    def _alive(self):
-        """True if something is mounted there and answers (a dead FUSE mount raises ENOTCONN)."""
-        try:
-            os.listdir(self.point)
-            return True
-        except OSError:
-            return False
+    def _alive(self, timeout=None):
+        """True if something is mounted there and answers (a dead FUSE mount raises ENOTCONN).
+        A hung mount never answers and would block the caller for good, so the check runs in its
+        own thread and counts as failed after the timeout; a check still hanging is not repeated."""
+        def check():
+            try:
+                os.listdir(self.point)
+                self._probe["ok"] = True
+            except OSError:
+                self._probe["ok"] = False
+            self._probe["done"].set()
+
+        if not getattr(self, "_probe", None) or self._probe["done"].is_set():
+            self._probe = {"ok": False, "done": threading.Event(), "since": time.time()}
+            threading.Thread(target=check, daemon=True).start()
+        probe = self._probe
+        left = probe["since"] + (timeout or MOUNT_HANG) - time.time()
+        return probe["done"].wait(max(0, left)) and probe["ok"]
 
     def _unmount(self):
         for cmd in (["fusermount3", "-uz"], ["fusermount", "-uz"], ["umount", "-l"]):
             if shutil.which(cmd[0]):
-                subprocess.run(cmd + [self.point], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                try:
+                    subprocess.run(cmd + [self.point], stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, timeout=10)
+                except subprocess.TimeoutExpired:
+                    pass
                 if not self._mounted():
                     return
 
@@ -1646,7 +1662,13 @@ class Mount:
                 elif self.state == "mounted" and not self._alive():
                     log("Mount: the mount stopped answering, mounting again")
                     if self.proc and self.proc.poll() is None:
-                        self.proc.terminate()
+                        # kill, not terminate: a hung rclone may ignore SIGTERM, and only its exit
+                        # releases every process waiting on the mount (they get an error instead)
+                        self.proc.kill()
+                        try:
+                            self.proc.wait(10)
+                        except subprocess.TimeoutExpired:
+                            pass
                     self.proc, self.state = None, "error"
                     self._unmount()
                     delay = 10

@@ -2,6 +2,7 @@
 import json
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -632,6 +633,19 @@ class TestBuiltinMount(AppCase):
         subprocess.run(["pkill", "-f", "rclone mount :http: " + self.vod])
         time.sleep(1)
         self.wait(lambda: _mounted(self.vod) and os.listdir(self.vod), 60)
+
+    def test_recovers_from_a_hung_mount(self):
+        self.stop_app()
+        self.start_app(MOUNT_HANG_SECONDS="3")
+        self.wait(lambda: _mounted(self.vod) and os.listdir(self.vod))
+        rclone = subprocess.run(["pgrep", "-f", "rclone mount :http: " + self.vod],
+                                capture_output=True, text=True).stdout.split()[0]
+        os.kill(int(rclone), signal.SIGSTOP)  # rclone stops answering, readers hang in the kernel
+        started = time.time()
+        reader = subprocess.Popen(["ls", "-R", self.vod], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        reader.wait(60)  # released by the watchdog instead of hanging for good
+        self.assertLess(time.time() - started, 60)
+        self.wait(lambda: os.listdir(self.vod), 60)
 
     def test_leaves_an_outside_mount_alone(self):
         self.stop_app()
