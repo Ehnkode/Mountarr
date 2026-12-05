@@ -34,6 +34,7 @@ class MockHandler(BaseHTTPRequestHandler):
     posts = []  # (path, X-Emby-Token, json body) - fake Jellyfin/Emby API
     colls = {}  # fake Plex collections: ratingKey -> {"title", "items", "section"}
     plex_calls = []
+    plex_playing = []  # files the fake Plex plays right now (/status/sessions)
 
     def log_message(self, *a):
         pass
@@ -82,10 +83,14 @@ class MockHandler(BaseHTTPRequestHandler):
     def _plex(self, method, u):
         """Fake Plex Media Server, just the collection endpoints. True when handled."""
         q = dict(urllib.parse.parse_qsl(u.query))
-        if q.get("X-Plex-Token") != "plextok" or not (u.path == "/" or u.path.startswith("/library/")):
+        if q.get("X-Plex-Token") != "plextok" or not (u.path in ("/", "/status/sessions")
+                                                         or u.path.startswith("/library/")):
             return False
         H, p = MockHandler, u.path
         H.plex_calls.append((method, p, q))
+        if method == "GET" and p == "/status/sessions":
+            meta = [{"Media": [{"Part": [{"file": f}]}]} for f in H.plex_playing]
+            return self._json({"MediaContainer": {"size": len(meta), "Metadata": meta}}) or True
         keys = lambda: q["uri"].rsplit("/", 1)[-1].split(",")
         m = re.match(r"/library/sections/(\d+)/all$", p)
         if method == "GET" and p == "/":

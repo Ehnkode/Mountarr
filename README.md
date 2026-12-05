@@ -67,7 +67,7 @@ Map `/mnt/mountarr` into your media server container with **rslave** propagation
 
 - Turn off *Scan my library automatically* and *Run a partial scan when changes are detected* for the Mountarr libraries, because FUSE mounts send no change events. Use Mountarr's partial scans instead: set `PLEX_URL`, `PLEX_TOKEN` and `PLEX_LIBRARY_PATH` (the mount path as Plex sees it, e.g. `/mountarr/vod`). Library IDs are detected automatically.
 - Turn off *Empty trash automatically after every scan* (Settings → Library). If the mount is ever unavailable during a scan, Plex would otherwise drop those titles from the library instead of just greying them out. Empty the trash by hand now and then, when Mountarr shows "All done".
-- Turn off *Generate video preview thumbnails*, *intro/credits detection*, *chapter thumbnails*, *loudness analysis* and *voice activity detection* for these libraries, and *Perform extensive media analysis during maintenance* (Settings → Scheduled Tasks). Each of those reads whole files over your source.
+- Turn off *Generate video preview thumbnails*, *intro/credits detection*, *chapter thumbnails*, *loudness analysis* and *voice activity detection* for these libraries, and *Perform extensive media analysis during maintenance* (Settings → Scheduled Tasks). Each of those reads whole files over your source. The activity view shows such reads as *Analysis*.
 
 ## Jellyfin / Emby / Kodi
 
@@ -138,7 +138,7 @@ Plex / Jellyfin ──read──▶ rclone mount (in Mountarr) ──HTTP──�
 2. **Sizes:** each file is probed once, titles you picked first. New titles keep their first megabytes in the header cache right away. Results survive a source that re-numbers its streams.
 3. **Listing:** the built-in rclone reads plain HTML directory listings. Only files with a known size are listed.
 4. **Header cache:** media analysis reads the start of a file (1 to 8 MB, learned from what scanners read) and its index at the end. Both are kept in `/data/cache`, so a scan needs about one request per file and a rescan none. When the cache is full, warmed parts nobody read go first, then the least recently used.
-5. **Warm-up:** after 30 s without reads, one connection fills the cache: new titles, the next episodes of what you watched lately, watchlist and picked titles, movies and first episodes, then the rest. The end is only fetched from where the index starts (MKV cues, MP4 index). It uses at most 80 % of the cache, never pushes out what was really read and warms each file once.
+5. **Warm-up:** after 30 s without reads, one connection fills the cache: new titles, the next episodes of what you watched lately (with `PLEX_URL`/`PLEX_TOKEN` or Jellyfin/Emby set, only what they really played, not their analysis), watchlist and picked titles, movies and first episodes, then the rest. The end is only fetched from where the index starts (MKV cues, MP4 index). It uses at most 80 % of the cache, never pushes out what was really read and warms each file once.
 6. **Playback:** a client range is fetched as a series of closed upstream ranges (`CHUNK_MB`), each read to the end. A seek cancels the older request. One connection always stays free for playback, and readers above `CONNECTION_LIMIT` wait for a slot.
 7. **.strm (optional):** one small file per title, pointing at the source or at Mountarr.
 

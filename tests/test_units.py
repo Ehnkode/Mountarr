@@ -158,3 +158,40 @@ class TestMountRefresh(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPlaybackOrAnalysis(unittest.TestCase):
+    """A long read is playback only when the media server plays the file, or, with none to
+    ask, when the file is read for minutes."""
+
+    def setUp(self):
+        self.act = M.Activity()
+        self.saw = []
+        self.orig = M.WARM.saw_play
+        M.WARM.saw_play = self.saw.append
+        self.addCleanup(setattr, M.WARM, "saw_play", self.orig)
+
+    def read(self, seconds, played, n=32 * 1024 * 1024):
+        self.act.played = lambda path: played
+        aid = self.act.start("play", {"path": "Show/Season 01/Show - s01e01.mkv"})
+        self.act.now[aid]["start"] -= seconds
+        self.act.update(aid, add=n)
+        self.act.end(aid)
+        time.sleep(0.05)
+        return self.act.recent[0]["kind"]
+
+    def test_short_read_is_a_scan(self):
+        self.assertEqual(self.read(5, True, n=4 * 1024 * 1024), "scan")
+
+    def test_media_server_decides(self):
+        self.assertEqual(self.read(20, False), "analysis")
+        self.assertEqual(self.saw, [])
+        self.act.recent.clear()
+        self.assertEqual(self.read(20, True), "play")
+        self.assertEqual(len(self.saw), 1)
+
+    def test_without_media_server_minutes_of_reading(self):
+        self.assertEqual(self.read(40, None), "analysis")
+        self.act.recent.clear()
+        self.act.runs.clear()
+        self.assertEqual(self.read(400, None), "play")

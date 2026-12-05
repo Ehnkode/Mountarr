@@ -820,7 +820,10 @@ HC = HeaderCache()
 class Activity:
     """What is being read right now, for the dashboard: playback, media scans, prefetch and
     size lookups, plus the last few finished ones."""
-    LABEL = {"play": "Playing", "scan": "Media scan", "prefetch": "Warm-up", "probe": "Size lookup"}
+    LABEL = {"play": "Playing", "scan": "Media scan", "analysis": "Analysis", "prefetch": "Warm-up",
+             "probe": "Size lookup"}
+    BIG = 16 * 1024 * 1024  # a read this long is playback or a media server's analysis, not a scan
+    LONG = 300  # seconds of reading one file that count as playback when no media server can be asked
 
     def __init__(self):
         self.lock = threading.Lock()
@@ -828,6 +831,9 @@ class Activity:
         self.last_busy = time.time()  # last read other than the warm-up
         self.recent = deque(maxlen=12)
         self.seq = 0
+        self.runs = {}  # path -> [start, end] of reading it without a longer break
+        self.watching = {}  # path -> when the media server last said it is played
+        self.sessions = (0.0, None)  # (when asked, file names the media server plays, None: unknown)
 
     def quiet(self):
         """Seconds since anything other than the warm-up read."""
@@ -860,6 +866,50 @@ class Activity:
                 if cached is not None:
                     a["cached"] = cached
 
+    @staticmethod
+    def _played_files():
+        """File names Plex or Jellyfin/Emby play right now, None when neither is set up or answers.
+        Their own analysis (thumbnails, intro/credits markers, loudness) is no playback session."""
+        names, asked = set(), False
+        if C.plex_url and C.plex_token:
+            try:
+                url = f"{C.plex_url}/status/sessions?{urllib.parse.urlencode({'X-Plex-Token': C.plex_token})}"
+                req = urllib.request.Request(url, headers={"Accept": "application/json", "X-Plex-Product": APP_NAME,
+                                                           "X-Plex-Client-Identifier": APP_NAME.lower()})
+                with urllib.request.urlopen(req, timeout=5) as r:
+                    mc = json.loads(r.read() or b"{}").get("MediaContainer") or {}
+                for m in mc.get("Metadata") or []:
+                    for media in m.get("Media") or []:
+                        for part in media.get("Part") or []:
+                            names.add(os.path.basename(part.get("file") or ""))
+                asked = True
+            except Exception as e:
+                dlog("Plex sessions not read:", type(e).__name__)
+        if C.jellyfin_url and C.jellyfin_api_key:
+            try:
+                req = urllib.request.Request(f"{C.jellyfin_url}/Sessions", headers={
+                    "X-Emby-Token": C.jellyfin_api_key, "User-Agent": USER_AGENT,
+                    "Authorization": f'MediaBrowser Token="{C.jellyfin_api_key}"'})
+                with urllib.request.urlopen(req, timeout=5) as r:
+                    for ses in json.loads(r.read() or b"[]"):
+                        names.add(os.path.basename(((ses or {}).get("NowPlayingItem") or {}).get("Path") or ""))
+                asked = True
+            except Exception as e:
+                dlog("Jellyfin/Emby sessions not read:", type(e).__name__)
+        names.discard("")
+        return names if asked else None
+
+    def played(self, path):
+        """True/False: the media server does or doesn't play `path` right now, None: can't tell.
+        Asked at most every 10 s, the answer serves all reads in between."""
+        t, names = self.sessions
+        if time.time() - t > 10:
+            names = self._played_files()
+            self.sessions = (time.time(), names)
+        if names is None:
+            return None
+        return os.path.basename(path) in names
+
     def end(self, aid):
         with self.lock:
             a = self.now.pop(aid, None)
@@ -868,14 +918,33 @@ class Activity:
             if a["kind"] != "prefetch":
                 self.last_busy = time.time()
             a["end"] = time.time()
-            if a["kind"] in ("play", "scan") and "at" in a:
-                at, size = a["at"], a.get("size") or 0
-                dlog(f"Read {self.title(a['path'])}: from byte {at:,} of {size:,}, {a['bytes']:,} bytes sent, "
-                     f"{a['src']:,} from the source, {a['end'] - a['start']:.1f}s")
-            if a["kind"] == "play" and a["bytes"] < 16 * 1024 * 1024:
+            run = None
+            if a["kind"] == "play":
+                p = a["path"]
+                r = self.runs.get(p)
+                if r and a["start"] - r[1] < 30:
+                    r[1] = max(r[1], a["end"])
+                else:
+                    self.runs = {k: v for k, v in self.runs.items() if a["end"] - v[1] < 60}
+                    r = self.runs[p] = [a["start"], a["end"]]
+                run = r[1] - r[0]
+        if a["kind"] in ("play", "scan") and "at" in a:
+            at, size = a["at"], a.get("size") or 0
+            dlog(f"Read {self.title(a['path'])}: from byte {at:,} of {size:,}, {a['bytes']:,} bytes sent, "
+                 f"{a['src']:,} from the source, {a['end'] - a['start']:.1f}s")
+        if a["kind"] == "play":
+            if a["bytes"] < self.BIG:
                 a["kind"] = "scan"  # a short read past the cached start: a scanner, not a viewer
-            elif a["kind"] == "play":
-                threading.Thread(target=WARM.saw_play, args=(a["path"],), daemon=True).start()
+            else:
+                # long reads come from players and from the media server's own analysis: only what
+                # it really plays (or, with no media server to ask, reads for minutes) is playback
+                seen = self.played(a["path"])
+                if seen if seen is not None else run >= self.LONG:
+                    self.watching[a["path"]] = a["end"]
+                    threading.Thread(target=WARM.saw_play, args=(a["path"],), daemon=True).start()
+                else:
+                    a["kind"] = "analysis"
+        with self.lock:
             last = self.recent[0] if self.recent else None
             if last and last["path"] == a["path"] and last["kind"] == a["kind"] and a["end"] - last["end"] < 30:
                 last.update(end=a["end"], bytes=last["bytes"] + a["bytes"], src=last["src"] + a["src"],
@@ -898,11 +967,12 @@ class Activity:
         with self.lock:
             now = sorted(self.now.values(), key=lambda a: a["start"])
             recent = [a for a in self.recent if t - a["end"] < 120]  # older lines only clutter the view
+            watching = {p for p, w in self.watching.items() if t - w < 120}
 
         def row(a, done):
             label = self.LABEL.get(a["kind"], a["kind"])
-            if a["kind"] == "play" and not done and a["bytes"] < 16 * 1024 * 1024:
-                label = "Reading"  # too early to tell playback from a scanner
+            if a["kind"] == "play" and not done and a["path"] not in watching:
+                label = "Reading"  # not yet known: playback, a scanner or the media server's analysis
             return {"kind": a["kind"], "label": label, "title": self.title(a["path"]),
                     "path": a["path"], "bytes": a["bytes"], "src": a.get("src", 0), "cached": a["cached"],
                     "ats": sorted(set(a.get("ats", [])))[:6], "size": a.get("size"),

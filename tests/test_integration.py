@@ -710,20 +710,48 @@ class TestWarmup(AppCase):
         time.sleep(3)
         self.assertEqual(self.ends(), set())
 
+    EP = "TV%20Shows/My%20Show%20(2018)%20%7Btmdb-999%7D/Season%2001/My%20Show%20(2018)%20-%20s01e01.mkv"
+
+    def read_line(self):
+        """The finished read of the episode in the activity list (not the warm-up's)."""
+        end = time.time() + 10
+        while True:
+            lines = [r for r in json.loads(get(self.url("api/activity"))[2])["recent"]
+                     if r["title"].endswith("s01e01") and r["kind"] not in ("prefetch", "probe")]
+            if lines or time.time() > end:
+                return lines[0]
+            time.sleep(0.2)
+
+    def start_with_plex(self):
+        self.stop_app()
+        self.start_app(WARMUP_QUIET_SECONDS="6", PLEX_URL=f"http://127.0.0.1:{self.mock.server_port}",
+                       PLEX_TOKEN="plextok")
+        self.wait_sizes(7)
+
     def test_next_episodes_first(self):
         """After an episode was watched, its next episodes are warmed before everything else."""
-        self.stop_app()
-        self.start_app(WARMUP_QUIET_SECONDS="6")
-        self.wait_sizes(7)
+        mock_xtream.MockHandler.plex_playing = ["/x/TV Shows/My Show (2018) {tmdb-999}/Season 01/My Show (2018) - s01e01.mkv"]
+        self.addCleanup(setattr, mock_xtream.MockHandler, "plex_playing", [])
+        self.start_with_plex()
         D = mock_xtream.DATA
-        ep = "TV%20Shows/My%20Show%20(2018)%20%7Btmdb-999%7D/Season%2001/My%20Show%20(2018)%20-%20s01e01.mkv"
-        self.assertEqual(get(self.url(ep), {"Range": "bytes=0-17999999"}, timeout=60)[2], D[:18000000])
+        self.assertEqual(get(self.url(self.EP), {"Range": "bytes=0-17999999"}, timeout=60)[2], D[:18000000])
         H, N = mock_xtream.MockHandler, mock_xtream.SIZE
         H.requests = []
         self.warm("done")
         order = [p.rsplit("/", 1)[-1] for m, p, r in H.requests if m == "GET" and r and r.endswith(f"-{N - 1}")]
         self.assertEqual(set(order[:2]), {"101.mkv", "102.mp4"}, order)  # s01e02, s02e01
         self.assertTrue(os.path.exists(os.path.join(self.data, "played.json")))
+        self.assertEqual(self.read_line()["label"], "Playing")
+
+    def test_analysis_is_no_playback(self):
+        """A long read Plex doesn't play (thumbnails, intro markers, loudness) is its analysis:
+        shown as such, and no next episodes are moved up for it."""
+        self.start_with_plex()
+        D = mock_xtream.DATA
+        self.assertEqual(get(self.url(self.EP), {"Range": "bytes=0-17999999"}, timeout=60)[2], D[:18000000])
+        line = self.read_line()
+        self.assertEqual((line["kind"], line["label"]), ("analysis", "Analysis"))
+        self.assertFalse(os.path.exists(os.path.join(self.data, "played.json")))
 
     def test_off_without_cache(self):
         self.stop_app()
