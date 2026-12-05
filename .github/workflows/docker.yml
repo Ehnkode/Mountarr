@@ -4,7 +4,7 @@ on:
   push:
     branches: [main, dev]  # dev builds only the :dev test image, never :latest
     tags: ["v*"]
-    paths-ignore: ["**.md", "docs/**", "unraid/**", "ca_profile.xml", "scripts/**"]
+    paths-ignore: ["**.md", "docs/**", "unraid/**", "ca_profile.xml"]
   pull_request:
 
 permissions:
