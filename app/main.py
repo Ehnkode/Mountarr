@@ -1641,6 +1641,7 @@ class State:
         order = sorted(visible, key=lambda p: [x.lower() for x in p.split("/")])
 
         with self.lock:
+            changed = not initial and tree != self.tree
             if C.scan_enabled and not initial:
                 for p in visible - self.visible:
                     parts = p.split("/")
@@ -1649,6 +1650,8 @@ class State:
             self.order = order
             self.order_idx = {p: i for i, p in enumerate(order)}
             self.dirty_tree = self.structure_changed = False
+        if changed:
+            M.refresh()  # the mount's cached folder listings would hide new titles for --dir-cache-time
         if C.strm_enabled:
             strm_schedule(files)
         dlog(f"Tree rebuilt: {len(files)} files, {len(visible)} visible, {len(pending)} pending")
@@ -1916,6 +1919,17 @@ class Mount:
         if self.proc.poll() is None:
             self.proc.terminate()
         self.proc = None
+
+    def refresh(self):
+        """Make rclone drop its cached folder listings (SIGHUP), so a changed tree shows up at once
+        instead of after --dir-cache-time. Only the built-in mount: a host script's rclone is out of
+        reach, there new titles appear after at most 10 minutes."""
+        p = self.proc
+        if self.state == "mounted" and p and p.poll() is None:
+            try:
+                p.send_signal(signal.SIGHUP)
+            except OSError:
+                pass
 
     def loop(self):
         delay = 10

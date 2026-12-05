@@ -97,5 +97,64 @@ class TestMakeRoom(unittest.TestCase):
         self.assertLess(M.Warmup.stamp(1, new), M.WARM_BASE)
 
 
+class TestMountRefresh(unittest.TestCase):
+    """A changed tree must reach the mount at once: rclone's cached folder listing would
+    otherwise hide re-included or new titles for --dir-cache-time (10 min)."""
+
+    class Proc:
+        def __init__(self):
+            self.signals = []
+
+        def poll(self):
+            return None
+
+        def send_signal(self, sig):
+            self.signals.append(sig)
+
+    def setUp(self):
+        self.saved = (M.C.mode, M.C.excluded_titles, M.C.enable_series, M.C.strm_enabled,
+                      M.C.list_unknown_size, M.M.proc, M.M.state)
+        M.C.mode, M.C.excluded_titles, M.C.enable_series, M.C.strm_enabled = "all", [], False, False
+        M.C.list_unknown_size = False
+        self.proc = M.M.proc = self.Proc()
+        M.M.state = "mounted"
+        self.s = M.State()
+        self.s.movies = [{"id": 1, "name": "Alpha", "year": "2020", "ext": "mkv"},
+                         {"id": 2, "name": "Beta", "year": "2021", "ext": "mkv"}]
+        self.s.sizes = {"m1": 10, "m2": 20}
+        self.s.rebuild(initial=True)
+
+    def tearDown(self):
+        (M.C.mode, M.C.excluded_titles, M.C.enable_series, M.C.strm_enabled,
+         M.C.list_unknown_size, M.M.proc, M.M.state) = self.saved
+
+    def test_exclude_and_include_again_flush_the_listing(self):
+        self.assertEqual(self.proc.signals, [])  # nothing to flush at start
+        M.C.excluded_titles = ["m:beta (2021)"]
+        self.s.rebuild()
+        self.assertNotIn("Beta (2021)", self.s.tree[M.C.movies_dir])
+        self.assertEqual(self.proc.signals, [M.signal.SIGHUP])
+        M.C.excluded_titles = []
+        self.s.rebuild()
+        self.assertIn("Beta (2021)", self.s.tree[M.C.movies_dir])
+        self.assertEqual(len(self.proc.signals), 2)
+
+    def test_new_title_flushes_unchanged_tree_does_not(self):
+        self.s.rebuild()
+        self.assertEqual(self.proc.signals, [])
+        self.s.movies.append({"id": 3, "name": "Gamma", "year": "2022", "ext": "mkv"})
+        self.s.rebuild()
+        self.assertEqual(self.proc.signals, [])  # size unknown yet: not listed, nothing changed
+        self.s.sizes["m3"] = 30
+        self.s.rebuild()
+        self.assertEqual(self.proc.signals, [M.signal.SIGHUP])
+
+    def test_only_a_running_builtin_mount(self):
+        M.M.state = "external"
+        M.C.excluded_titles = ["m:beta (2021)"]
+        self.s.rebuild()
+        self.assertEqual(self.proc.signals, [])
+
+
 if __name__ == "__main__":
     unittest.main()
