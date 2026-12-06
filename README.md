@@ -20,10 +20,10 @@ Media servers want files, an Xtream VOD catalog is a list of stream URLs. `.strm
 - **Built-in mount:** rclone runs inside the container, unmounts cleanly and repairs itself.
 - **Kind to your source:** one connection limit for playback and lookups, one connection always free for playback, no hung sessions after seeks.
 - **Fast library scans:** the start and end of every file are kept in a header cache, so a scan needs about one request per file and a rescan none.
-- **Plex collections** from VOD categories with one click (same names become one collection, each can be renamed), your own collections picked from the poster browser, plus *On my watchlist*, *New arrivals*, *Top rated* and *New episodes* from the source's own data. [Rotatarr](https://github.com/Ehnkode/rotatarr) can rotate them on the home screen.
+- **Plex collections** on their own page: from VOD categories (same names become one collection, each can be renamed), your own collections picked from the poster browser, plus *On my watchlist*, *New arrivals*, *Top rated* and *New episodes* from the source's own data. [Rotatarr](https://github.com/Ehnkode/rotatarr) can rotate them on the home screen.
 - **Watchlist mode:** titles on your Plex watchlist or a public Trakt list show up by themselves.
 - **Versions:** the same movie in several languages or in 4K becomes one movie with versions (optional).
-- **Web UI:** dashboard with live activity, poster browser, category rules, logs and update notice.
+- **Web UI:** dashboard with live activity, poster browser with a detail window and a pop-out player (plays what your browser can play, no transcoding), category rules grouped the way your source names them, logs and update notice.
 - **Automatic scans** for Plex, Jellyfin and Emby, and a **.strm export** for Jellyfin, Emby and Kodi.
 
 ## Quick start (Docker)

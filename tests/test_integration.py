@@ -544,6 +544,33 @@ class TestWebUI(AppCase):
         self.assertEqual(self.api("custom_collections"), {})
         self.wait_for(lambda: not H.colls)
 
+    def test_title_details_collection_page_and_play(self):
+        self.wait_sizes(6)
+        key = self.api("titles?kind=movie&q=other")["items"][0]["key"]
+        d = self.api(f"title?kind=movie&key={urllib.parse.quote(key)}")
+        self.assertEqual(d["title"], "Other Film")
+        self.assertTrue(d["visible"])
+        self.assertEqual(d["categories"], ["English"])
+        f = d["files"][0]
+        self.assertEqual((f["size"], f["state"]), (mock_xtream.SIZE, "ready"))
+        rel = urllib.parse.quote(f["path"])
+        st, h, body = get(self.url("api/play/" + rel), {"Range": "bytes=10-19"})
+        self.assertEqual(st, 206)
+        self.assertEqual(body, mock_xtream.DATA[10:20])
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            get(self.url("api/play/Movies/nope.mkv"))
+        self.assertEqual(cm.exception.code, 404)
+        # a collection straight from a source category, then its page
+        cid = self.api("collections", {"create": {"category": "6", "kind": "movie"}})["id"]
+        self.assertEqual(cid, "movie:c:english")
+        page = self.api("collections_page")
+        row = next(r for r in page["list"] if r["id"] == cid)
+        self.assertTrue(row["on"])
+        c = self.api("collection?id=" + urllib.parse.quote(cid))
+        self.assertIn(key, [i["key"] for i in c["items"]])
+        self.assertEqual(c["total"], len(c["items"]))
+        self.assertIn(cid, [x["id"] for x in self.api(f"title?kind=movie&key={urllib.parse.quote(key)}")["collections"]])
+
     def test_settings_roundtrip_and_secrets(self):
         s = self.api("settings")
         self.assertEqual(s["password"], "********")

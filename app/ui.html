@@ -169,40 +169,100 @@
   .switch input:focus-visible + i { outline: 2px solid var(--accent); outline-offset: 2px; }
 
   /* categories */
-  .mode-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-  .mode-card { text-align: left; background: var(--panel); border: 1.5px solid var(--line); border-radius: var(--radius); padding: 18px; cursor: pointer; transition: .15s; }
-  .mode-card:hover { border-color: var(--line2); }
-  .mode-card.on { border-color: var(--accent); background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--panel); }
-  .mode-card b { display: block; font-size: 15px; margin-bottom: 4px; }
-  .mode-card span { color: var(--muted); font-size: 13px; }
-  .cats { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px; }
-  .catrow { display: flex; align-items: center; gap: 12px; padding: 11px 14px; border-radius: 10px; background: var(--panel2); border: 1px solid transparent; cursor: pointer; }
-  .catrow:hover { border-color: var(--line2); }
-  .catrow .n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .catrow .c { color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; }
-  .catrow.off .n { color: var(--muted); }
-  .coll { font: inherit; font-size: 11px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line2); background: transparent; color: var(--dim); cursor: pointer; white-space: nowrap; }
-  .coll:hover { color: var(--text); }
-  .coll.on { background: var(--accent); border-color: var(--accent); color: #fff; }
-  .col-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; }
-  .col-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 14px; align-items: center; padding: 8px 14px; border-radius: 10px; background: var(--panel2); }
-  .col-row input.col-name { grid-column: 1; background: transparent; border-color: transparent; padding: 4px 6px; margin-left: -7px; font: inherit; font-weight: 500; color: var(--text); min-width: 0; }
-  .col-row input.col-name:hover { border-color: var(--line2); }
-  .col-row .col-meta { grid-column: 1; color: var(--dim); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .col-row .switch { grid-column: 2; grid-row: 1 / 3; }
-  .col-row.off input.col-name { color: var(--muted); }
-  .col-row .col-end { grid-column: 2; grid-row: 1 / 3; display: flex; align-items: center; gap: 10px; }
-  .col-del { background: none; border: 0; color: var(--dim); cursor: pointer; font-size: 16px; padding: 2px 6px; border-radius: 6px; }
-  .col-del:hover { color: var(--bad); background: var(--bad-soft); }
-  .col-new { display: flex; gap: 10px; align-items: center; margin-bottom: 16px; flex-wrap: wrap; }
-  .col-new input { flex: 1; min-width: 160px; }
   .selecting .pc { cursor: pointer; } .selecting .pc .ov, .selecting .pc .rate { display: none; }
   .pc .chk { display: none; position: absolute; top: 8px; right: 8px; z-index: 3; width: 22px; height: 22px; border-radius: 50%; background: rgba(0,0,0,.5); border: 2px solid rgba(255,255,255,.85); color: #fff; font-size: 13px; font-weight: 700; align-items: center; justify-content: center; }
   .selecting .pc .chk { display: flex; }
   .pc.sel .chk { background: var(--accent); border-color: var(--accent); }
   .pc.sel .art { outline: 3px solid var(--accent); outline-offset: 2px; }
-  #selbar select { max-width: 220px; } #selbar input { width: 200px; }
-  #cmenu { position: fixed; z-index: 20; background: var(--panel2); border: 1px solid var(--line2); border-radius: 12px; padding: 6px; width: 230px; box-shadow: 0 14px 40px rgba(0,0,0,.55); }
+  #selbar { z-index: 8; } #selbar select { max-width: 220px; } #selbar input { width: 200px; }
+  /* library rules */
+  .lr-sub { margin: -14px 0 18px; color: var(--muted); }
+  .lr-sum { color: var(--muted); font-size: 13px; white-space: nowrap; }
+  .lr-grp { border-top: 1px solid var(--line); }
+  .lr-grp:first-child { border-top: 0; }
+  .grp-h { display: flex; align-items: center; gap: 10px; padding: 13px 2px; cursor: pointer; user-select: none; }
+  .grp-h b { font-size: 14px; font-weight: 600; }
+  .grp-h .n { color: var(--dim); font-size: 12px; }
+  .grp-h .r { margin-left: auto; display: flex; gap: 12px; align-items: center; color: var(--dim); font-size: 12px; }
+  .grp-h .chev { color: var(--muted); transition: transform .2s; flex: none; }
+  .closed > .grp-h .chev { transform: rotate(-90deg); }
+  .closed > .grp-b { display: none; }
+  .grp-b { padding: 0 0 18px; }
+  .lr-list { columns: 3 270px; column-gap: 28px; }
+  .lr-row { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 8px; break-inside: avoid; cursor: pointer; }
+  .lr-row:hover { background: var(--panel); }
+  .lr-row .nm { flex: 1; min-width: 0; font-size: 13px; line-height: 1.3; }
+  .lr-row .c { color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .lr-row.off .nm { color: var(--dim); }
+  .sw-s { transform: scale(.82); transform-origin: right center; }
+  /* collections page */
+  .co-wrap { display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; align-items: start; }
+  .co-wrap.panel { grid-template-columns: minmax(0, 1fr) 360px; }
+  .co-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 20px 16px; }
+  .ct { cursor: pointer; }
+  .ct .cov { position: relative; aspect-ratio: 3 / 2; border-radius: 12px; overflow: hidden; display: grid; grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(2, 1fr); gap: 2px; background: var(--panel2); box-shadow: 0 6px 18px rgba(0,0,0,.35); transition: transform .18s, box-shadow .18s; }
+  .ct:hover .cov { transform: translateY(-3px); box-shadow: 0 12px 26px rgba(0,0,0,.5); }
+  .ct .cov i { display: block; background: linear-gradient(160deg, hsla(var(--h), 45%, 32%, 1), hsla(calc(var(--h) + 40), 40%, 14%, 1)); background-size: cover; background-position: center; }
+  .ct .cov .flag { position: absolute; top: 8px; left: 8px; padding: 3px 8px; border-radius: 99px; font-size: 11px; font-weight: 600; background: rgba(0,0,0,.65); color: #fff; }
+  .ct.off .cov::after { content: ""; position: absolute; inset: 0; background: rgba(10,12,16,.62); }
+  .ct.sel .cov { outline: 3px solid var(--accent); outline-offset: 2px; }
+  .ct .m { padding: 8px 2px 0; } .ct .t { font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .ct .y { color: var(--muted); font-size: 12px; }
+  .ct.new .cov { display: flex; align-items: center; justify-content: center; border: 2px dashed var(--line2); background: transparent; box-shadow: none; color: var(--muted); font-size: 28px; }
+  .co-new { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: -6px 0 18px; padding: 14px; border: 1px solid var(--line2); border-radius: 12px; background: var(--panel); }
+  .co-new[hidden], .co-panel[hidden] { display: none; }
+  .co-new input { flex: 1; min-width: 180px; } .co-new select { max-width: 280px; } .co-new .or { color: var(--dim); font-size: 12px; }
+  .co-panel { position: sticky; top: 16px; background: var(--panel); border: 1px solid var(--line2); border-radius: var(--radius); padding: 18px; max-height: calc(100vh - 32px); display: flex; flex-direction: column; }
+  .co-panel .ph1 { display: flex; align-items: center; gap: 10px; }
+  .co-panel input.nm { flex: 1; min-width: 0; font-size: 17px; font-weight: 650; background: transparent; border-color: transparent; padding: 4px 6px; margin-left: -7px; color: var(--text); }
+  .co-panel input.nm:hover { border-color: var(--line2); }
+  .co-panel .x { background: none; border: 0; color: var(--muted); font-size: 18px; cursor: pointer; padding: 2px 4px; }
+  .co-panel .sub { color: var(--muted); font-size: 12px; margin: 4px 0 14px; }
+  .co-panel .acts { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
+  .co-items { overflow-y: auto; margin: 0 -6px; padding: 0 6px; }
+  .co-item { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-top: 1px solid var(--line); }
+  .co-item .pi { width: 30px; height: 45px; border-radius: 5px; flex: none; background: var(--panel2) center / cover; }
+  .co-item span { flex: 1; min-width: 0; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .co-item small { color: var(--dim); display: block; }
+  .co-item button { background: none; border: 0; color: var(--dim); cursor: pointer; border-radius: 6px; padding: 2px 6px; } .co-item button:hover { color: var(--bad); background: var(--bad-soft); }
+  .co-panel .note { color: var(--dim); font-size: 12px; padding: 8px 0 0; }
+  .btn.danger { color: var(--bad); }
+  @media (max-width: 1100px) { .co-wrap.panel { grid-template-columns: 1fr; } .co-panel { position: static; max-height: none; } }
+  /* detail window */
+  .pp-back { position: fixed; inset: 0; background: rgba(5,6,9,.72); backdrop-filter: blur(3px); z-index: 30; display: flex; align-items: center; justify-content: center; padding: 20px; }
+  .pp { position: relative; width: 900px; max-width: 100%; max-height: 100%; overflow-y: auto; background: var(--panel); border: 1px solid var(--line2); border-radius: 18px; box-shadow: 0 30px 80px rgba(0,0,0,.6); }
+  .pp-x { position: absolute; right: 16px; top: 14px; background: none; border: 0; font-size: 20px; color: var(--muted); cursor: pointer; z-index: 2; }
+  .pp-top { display: grid; grid-template-columns: 220px 1fr; gap: 24px; padding: 24px; }
+  .pp-art { aspect-ratio: 2 / 3; border-radius: 12px; background: var(--panel2) center / cover; box-shadow: 0 10px 30px rgba(0,0,0,.5); }
+  .pp h2 { margin: 0 30px 10px 0; font-size: 24px; letter-spacing: -.2px; }
+  .pp-tags { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }
+  .pp-tags span { padding: 3px 9px; border-radius: 99px; font-size: 11px; font-weight: 600; background: var(--panel2); border: 1px solid var(--line2); color: var(--muted); }
+  .pp-tags .ok { background: var(--ok-soft); color: var(--ok); border-color: transparent; } .pp-tags .no { color: var(--dim); } .pp-tags .r { color: #fcd34d; }
+  .pp-plot { color: #d6d9df; line-height: 1.55; font-size: 14px; margin: 0 0 14px; }
+  .pp-kv { display: grid; grid-template-columns: 90px 1fr; gap: 5px 12px; font-size: 13px; } .pp-kv span:nth-child(odd) { color: var(--dim); }
+  .pp-act { display: flex; gap: 8px; margin-top: 16px; flex-wrap: wrap; }
+  #player { position: fixed; z-index: 50; display: flex; flex-direction: column; background: #000; border: 1px solid var(--line2); border-radius: 12px; overflow: hidden; box-shadow: 0 24px 70px rgba(0,0,0,.7); min-width: 320px; min-height: 220px; }
+  #player[hidden] { display: none; }
+  #player .pl-h { display: flex; align-items: center; gap: 4px; padding: 0 6px 0 14px; height: 40px; flex: none; background: var(--panel2); cursor: move; user-select: none; touch-action: none; }
+  #player .pl-h b { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #player .pl-h button { background: none; border: 0; color: var(--muted); cursor: pointer; width: 30px; height: 30px; border-radius: 7px; font-size: 15px; display: grid; place-items: center; }
+  #player .pl-h button:hover { color: var(--text); background: rgba(255,255,255,.08); }
+  #player video { flex: 1; min-height: 0; width: 100%; background: #000; display: block; }
+  #player .pl-err { position: absolute; left: 0; right: 0; top: 40px; padding: 10px 14px; background: rgba(0,0,0,.75); color: var(--warn); font-size: 13px; }
+  #player .rz { position: absolute; width: 16px; height: 16px; z-index: 2; touch-action: none; }
+  #player .rz.nw { left: 0; top: 0; cursor: nwse-resize; } #player .rz.ne { right: 0; top: 0; cursor: nesw-resize; }
+  #player .rz.sw { left: 0; bottom: 0; cursor: nesw-resize; } #player .rz.se { right: 0; bottom: 0; cursor: nwse-resize; }
+  #player .rz::after { content: ""; position: absolute; width: 9px; height: 9px; border-color: rgba(255,255,255,.55); border-style: solid; border-width: 0; }
+  #player .rz.nw::after { left: 3px; top: 3px; border-left-width: 2px; border-top-width: 2px; } #player .rz.ne::after { right: 3px; top: 3px; border-right-width: 2px; border-top-width: 2px; }
+  #player .rz.sw::after { left: 3px; bottom: 3px; border-left-width: 2px; border-bottom-width: 2px; } #player .rz.se::after { right: 3px; bottom: 3px; border-right-width: 2px; border-bottom-width: 2px; }
+  #player.drag video { pointer-events: none; }
+  .pp-bot { border-top: 1px solid var(--line); padding: 16px 24px 20px; display: grid; grid-template-columns: 1fr 1fr; gap: 24px; background: rgba(255,255,255,.015); }
+  .pp-bot h4 { margin: 0 0 8px; font-size: 11px; letter-spacing: .6px; text-transform: uppercase; color: var(--dim); }
+  .pp-file { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; padding: 6px 0; border-top: 1px solid var(--line); } .pp-file:first-of-type { border-top: 0; }
+  .pp-file span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; } .pp-file small { color: var(--dim); display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pp-chips { display: flex; gap: 6px; flex-wrap: wrap; } .pp-chips span, .pp-chips button { padding: 5px 11px; border-radius: 99px; font-size: 12px; background: var(--accent-soft); border: 1px solid var(--accent2); color: var(--text); }
+  .pp-chips button { background: transparent; border: 1px dashed var(--line2); color: var(--muted); cursor: pointer; font: inherit; font-size: 12px; }
+  .pp .muted { color: var(--dim); font-size: 13px; }
+  @media (max-width: 760px) { .pp-top { grid-template-columns: 1fr; } .pp-art { width: 160px; } .pp-bot { grid-template-columns: 1fr; } }
+  #cmenu { position: fixed; z-index: 40; background: var(--panel2); border: 1px solid var(--line2); border-radius: 12px; padding: 6px; width: 230px; box-shadow: 0 14px 40px rgba(0,0,0,.55); }
   #cmenu button { display: flex; gap: 8px; width: 100%; text-align: left; background: none; border: 0; color: var(--text); padding: 7px 10px; border-radius: 8px; cursor: pointer; font: inherit; font-size: 13px; }
   #cmenu button:hover { background: rgba(255,255,255,.07); }
   #cmenu button i { width: 14px; font-style: normal; color: var(--accent); flex: none; }
@@ -252,7 +312,7 @@
   dialog.guide code { background: var(--panel2); border: 1px solid var(--line2); border-radius: 6px; padding: 1px 6px; font-size: 12.5px; white-space: nowrap; }
   dialog.guide .small { color: var(--muted); }
   .alert .btn.sm { margin-left: 4px; }
-  #toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%) translateY(20px); background: var(--panel2); border: 1px solid var(--line2); padding: 11px 18px; border-radius: 12px; opacity: 0; transition: .25s; pointer-events: none; z-index: 10; box-shadow: 0 10px 30px rgba(0,0,0,.5); }
+  #toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%) translateY(20px); background: var(--panel2); border: 1px solid var(--line2); padding: 11px 18px; border-radius: 12px; opacity: 0; transition: .25s; pointer-events: none; z-index: 70; box-shadow: 0 10px 30px rgba(0,0,0,.5); }
   #toast.show { opacity: 1; transform: translateX(-50%); }
   .more { display: flex; justify-content: center; margin-top: 26px; }
   .update { display: block; margin-bottom: 10px; padding: 10px 12px; border-radius: 12px; background: var(--accent-soft); color: #fed7aa; font-size: 12px; font-weight: 600; text-decoration: none; border: 1px solid rgba(249,115,22,.3); }
@@ -273,7 +333,6 @@
     nav { flex-direction: row; overflow-x: auto; } nav button span { display: none; }
     main { margin-left: 0; padding: 18px 14px 50px; }
     .hero { grid-template-columns: 1fr; justify-items: center; text-align: center; } .kpis { justify-content: center; }
-    .mode-cards { grid-template-columns: 1fr; } .posters { grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); }
   }
 </style>
 </head>
@@ -283,6 +342,7 @@
   <symbol id="i-film" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 3v18M17 3v18M3 8h4M3 16h4M17 8h4M17 16h4M3 12h18"/></symbol>
   <symbol id="i-tv" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="14" rx="2"/><path d="m8 2 4 4 4-4"/></symbol>
   <symbol id="i-cats" viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h6"/><circle cx="18" cy="16" r="3"/></symbol>
+  <symbol id="i-coll" viewBox="0 0 24 24"><rect x="3" y="4" width="7" height="7" rx="1.5"/><rect x="14" y="4" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
   <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
   <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></symbol>
   <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.6-6.4L21 8"/><path d="M21 3v5h-5"/></symbol>
@@ -298,6 +358,7 @@
     <button data-tab="dash" class="active"><svg class="i"><use href="#i-home"/></svg><span>Dashboard</span></button>
     <button data-tab="movie"><svg class="i"><use href="#i-film"/></svg><span>Movies</span></button>
     <button data-tab="series"><svg class="i"><use href="#i-tv"/></svg><span>Series</span></button>
+    <button data-tab="colls"><svg class="i"><use href="#i-coll"/></svg><span>Collections</span></button>
     <button data-tab="cats"><svg class="i"><use href="#i-cats"/></svg><span>Library rules</span></button>
   </nav>
   <div class="side-bottom"><nav class="nav-bottom">
@@ -374,20 +435,30 @@
 
   <!-- LIBRARY RULES -->
   <section id="cats">
-    <div class="page-head"><div><h2>Library rules</h2><p>Decide what shows up in your media server. Changes apply within a minute.</p></div></div>
-    <div class="mode-cards" id="mode">
-      <button class="mode-card" data-mode="all"><b>Everything</b><span>Add the whole catalog. Switch off categories or exclude single titles you don't want.</span></button>
-      <button class="mode-card" data-mode="selected"><b>Only what I pick</b><span>Start empty. Switch on categories or include single titles from Movies and Series.</span></button>
+    <div class="page-head"><div><h2>Library rules</h2><p>What shows up in your media server. Changes apply within a minute.</p></div>
+      <div class="seg" id="mode"><button type="button" data-mode="all">Everything</button><button type="button" data-mode="selected">Only what I pick</button></div></div>
+    <p class="lr-sub" id="mode-hint"></p>
+    <div class="toolbar">
+      <div class="seg" id="cat-kind"><button data-kind="movie" class="on">Movies</button><button data-kind="series">Series</button></div>
+      <div class="search"><svg class="i"><use href="#i-search"/></svg><input type="text" id="cat-q" placeholder="Filter categories…"></div>
+      <div class="seg" id="cat-show"><button data-show="" class="on">All</button><button data-show="on">On</button><button data-show="off">Off</button></div>
+      <span class="lr-sum" id="cat-sum"></span>
     </div>
-    <div class="card mt">
-      <h3><span>Categories</span>
-        <span style="display:flex;gap:8px;align-items:center;text-transform:none;letter-spacing:0">
-          <div class="seg" id="cat-kind"><button data-kind="movie" class="on">Movies</button><button data-kind="series">Series</button></div>
-          <button class="btn small" id="cat-all">All on</button><button class="btn small" id="cat-none">All off</button>
-        </span></h3>
-      <div class="search" style="margin-bottom:14px"><svg class="i"><use href="#i-search"/></svg><input type="text" id="cat-q" placeholder="Filter categories…"></div>
-      <div class="cats" id="catlist"></div>
-    </div>
+    <div id="catlist"></div>
+  </section>
+
+  <!-- COLLECTIONS -->
+  <section id="colls">
+    <div class="page-head"><div><h2>Collections</h2><p id="co-sub">Plex collections Mountarr keeps up to date every hour</p></div>
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+        <div class="seg" id="co-kind"><button data-kind="movie" class="on">Movies</button><button data-kind="series">TV shows</button></div>
+        <div class="search" style="width:200px"><svg class="i"><use href="#i-search"/></svg><input type="text" id="co-q" placeholder="Filter…"></div>
+        <button class="btn primary" id="co-newbtn">+ New collection</button></div></div>
+    <div class="co-new" id="co-new" hidden>
+      <input type="text" id="co-name" placeholder="Name of your collection" spellcheck="false">
+      <span class="or">or</span><select id="co-cat"><option value="">a source category …</option></select>
+      <button class="btn primary" id="co-create">Create</button><button class="btn" id="co-cancel">Cancel</button></div>
+    <div class="co-wrap" id="co-wrap"><div id="co-groups"></div><div class="co-panel" id="co-panel" hidden></div></div>
   </section>
 
   <!-- LOGS -->
@@ -501,11 +572,7 @@
 
         <div class="pane" data-pane="coll">
           <h3>Plex collections</h3>
-          <p class="hint" style="margin:0 0 12px">Kept up to date every hour. Categories become collections under Library rules. Click a name to rename it, the same name twice makes one collection.</p>
-          <div class="col-list" id="col-list"></div>
-          <div class="col-new" id="col-new"><input type="text" id="col-new-name" placeholder="New collection" spellcheck="false">
-            <div class="seg" id="col-new-kind"><button type="button" data-kind="movie" class="on">Movies</button><button type="button" data-kind="series">TV shows</button></div>
-            <button type="button" class="btn" id="col-new-add">Add</button></div>
+          <p class="hint" style="margin:0 0 12px">Make and edit collections under Collections in the sidebar.</p>
           <div class="field inline"><label>Status<span class="hint" id="col-state"></span></label>
             <button type="button" class="btn" id="col-now">Update now</button></div>
         </div>
@@ -571,6 +638,7 @@ function show(t) {
   $$('section').forEach(s => s.classList.toggle('active', s.id === sec));
   if (sec === 'browse') openBrowse(t);
   if (t === 'cats') loadCats();
+  if (t === 'colls') loadColls();
   if (t === 'set') loadSettings();
   if (t === 'dash') loadRails();
   if (t === 'logs') loadLogs(true);
@@ -631,6 +699,141 @@ document.addEventListener('click', async e => {
         toast(r.retrying ? 'Looking it up again now' : 'Nothing to retry'); }
   catch (err) { b.disabled = false; toast('Error: ' + err.message); }
 });
+// detail window: a click on a poster (not on its buttons)
+let ppCur = null;
+document.addEventListener('click', e => {
+  const pc = e.target.closest('.pc');
+  if (!pc || e.target.closest('button') || selecting && pc.closest('#grid')) return;
+  openDetail(pc.dataset.kind, pc.dataset.key);
+});
+function closeDetail() { const b = $('#pp'); if (b) b.remove(); ppCur = null; }
+async function openDetail(kind, key) {
+  closeDetail();
+  ppCur = {kind, key};
+  const t = ITEMS.get(kind + '|' + key) || {title: '', key};
+  const back = document.createElement('div'); back.className = 'pp-back'; back.id = 'pp';
+  back.innerHTML = ppHtml({kind, key, title: t.title, year: t.year, rating: t.rating, poster: t.poster, loading: true});
+  document.body.appendChild(back);
+  try { const d = await api(`title?kind=${kind}&key=${encodeURIComponent(key)}`); if (ppCur && ppCur.key === key) { back.innerHTML = ppHtml(d); ppCur.d = d; } }
+  catch (err) { back.querySelector('.pp-plot').textContent = 'Details could not be loaded.'; }
+}
+function ppHtml(d) {
+  const i = d.info || {};
+  const tags = [d.year, i.runtime, d.rating ? `<span class="r">★ ${esc(d.rating)}</span>` : '', ...(i.genre ? i.genre.split(/,\s*/).slice(0, 3) : [])]
+    .filter(Boolean).map(x => String(x).startsWith('<span') ? x : `<span>${esc(x)}</span>`);
+  if (!d.loading) tags.push(d.visible ? '<span class="ok">● In your library</span>' : '<span class="no">Not in your library</span>');
+  const kv = [['Director', i.director], ['Cast', i.cast], ['Country', i.country], ['Category', (d.categories || []).join(', ')],
+    ['Added', d.added ? new Date(d.added * 1000).toLocaleDateString() + ' at the source' : '']].filter(x => x[1]);
+  const picking = d.mode === 'selected';
+  const pick = d.picked === (picking ? 'include' : 'exclude') ? d.picked : '';
+  const files = d.files || [];
+  const playable = d.kind === 'movie' && files.find(f => f.visible && f.state === 'ready');
+  const acts = d.loading ? '' : [playable ? `<button class="btn primary" data-pp="play" data-path="${esc(playable.path)}">▶ Play</button>` : '',
+    picking ? `<button class="btn" data-pp="${pick ? 'reset' : 'include'}">${pick ? '✓ Included' : 'Include in library'}</button>`
+      : `<button class="btn" data-pp="${pick ? 'reset' : 'exclude'}">${pick ? '✕ Excluded' : 'Exclude from library'}</button>`,
+    d.failed ? '<button class="btn" data-pp="retry">↻ Retry now</button>' : ''].join('');
+  const fileHtml = d.kind === 'movie' ? (files.map(f => `<div class="pp-file"><span>${esc(f.path.split('/').pop())}<small>${esc(f.path.split('/').slice(0, -1).join('/'))}</small></span>
+      <span style="text-align:right;white-space:nowrap">${f.size ? size(f.size) : '–'}<small>${f.state === 'ready' ? (f.cached ? 'start + end cached' : 'ready') : f.state === 'waiting' ? 'waiting for size' : 'unreachable'}${f.visible ? '' : ' · hidden'}</small></span></div>`).join('') || '<div class="muted">No files.</div>')
+    : d.episodes ? `<div class="muted">${fmt(d.episodes.seasons)} ${d.episodes.seasons === 1 ? 'season' : 'seasons'} · ${fmt(d.episodes.total)} episodes, ${fmt(d.episodes.ready)} ready</div>` : '';
+  return `<div class="pp"><button class="pp-x" data-pp="close" title="Close">✕</button><div class="pp-top">
+    <div class="pp-art" style="${d.poster ? `background-image:url('/${esc(d.poster)}')` : `background:linear-gradient(160deg,hsl(${hue(d.title || '')},50%,36%),hsl(${(hue(d.title || '') + 40) % 360},45%,15%))`}"></div><div>
+    <h2>${esc(d.title)}</h2><div class="pp-tags">${tags.join('')}</div>
+    <p class="pp-plot">${d.loading ? '<span class="muted">Loading details …</span>' : esc(i.plot || '') || '<span class="muted">No description from the source.</span>'}</p>
+    ${kv.length ? `<div class="pp-kv">${kv.map(([k, v]) => `<span>${k}</span><span>${esc(v)}</span>`).join('')}</div>` : ''}
+    <div class="pp-act">${acts}</div></div></div>
+    ${d.loading ? '' : `<div class="pp-bot"><div><h4>${d.kind === 'movie' ? 'Files' : 'Episodes'}</h4>${fileHtml}</div>
+      <div><h4>Collections</h4><div class="pp-chips">${(d.collections || []).map(c => `<span>${esc(c.title)}</span>`).join('')}
+      <button data-addcoll="1" data-kind="${esc(d.kind)}" data-key="${esc(d.key)}">+ Add</button></div></div></div>`}</div>`;
+}
+document.addEventListener('click', async e => {
+  const back = $('#pp'); if (!back) return;
+  if (e.target === back) return closeDetail();
+  const b = e.target.closest('[data-pp]'); if (!b || !back.contains(b)) return;
+  const a = b.dataset.pp, d = ppCur && ppCur.d;
+  if (a === 'close') return closeDetail();
+  if (!d) return;
+  if (a === 'play') return play(b.dataset.path, d.title + (d.year ? ` (${d.year})` : ''));
+  if (['include', 'exclude', 'reset', 'retry'].includes(a)) {
+    try { const r = await api('titles', {key: d.key, action: a}); if (a === 'retry') toast(r.retrying ? 'Looking it up again now' : 'Nothing to retry'); }
+    catch (err) { return toast('Error: ' + err.message); }
+    if (a !== 'retry') toast(a === 'reset' ? 'Back to the category rule' : a === 'include' ? 'Included – it will appear shortly' : 'Excluded from your library');
+    const t = ITEMS.get(d.kind + '|' + d.key);
+    if (t && a !== 'retry') { t.picked = a === 'reset' ? '' : a; if (a !== 'reset') t.visible = a === 'include'; $$(`.pc[data-key="${CSS.escape(d.key)}"]`).forEach(pc => pc.outerHTML = card(t, d.kind)); }
+    return openDetail(d.kind, d.key);
+  }
+});
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('#pp') && !$('#cmenu')) closeDetail(); });
+
+// pop-out player: drag it by its title bar, resize it at the corners, full screen from the bar or the video
+function playerEl() {
+  let P = $('#player');
+  if (P) return P;
+  P = document.createElement('div'); P.id = 'player'; P.hidden = true;
+  P.innerHTML = `<div class="pl-h"><b></b><button data-pl="fs" title="Full screen">⛶</button><button data-pl="x" title="Close">✕</button></div>
+    <video controls autoplay playsinline preload="metadata"></video><div class="pl-err" hidden></div>
+    <i class="rz nw" data-rz="nw"></i><i class="rz ne" data-rz="ne"></i><i class="rz sw" data-rz="sw"></i><i class="rz se" data-rz="se"></i>`;
+  document.body.appendChild(P);
+  const v = P.querySelector('video'), err = P.querySelector('.pl-err');
+  const say = t => { err.textContent = t; err.hidden = false; };
+  v.addEventListener('error', () => { if (v.getAttribute('src')) say('This browser can\'t play this file (video or audio format). Plex or Jellyfin can.'); });
+  v.addEventListener('loadedmetadata', () => { if (!v.videoWidth) say('Only the sound plays here: the browser can\'t show this video format.'); });
+  P.addEventListener('click', e => {
+    const b = e.target.closest('[data-pl]'); if (!b) return;
+    if (b.dataset.pl === 'x') return stopPlayer();
+    if (document.fullscreenElement) document.exitFullscreen(); else v.requestFullscreen().catch(() => {});
+  });
+  P.querySelector('.pl-h').addEventListener('dblclick', e => { if (!e.target.closest('button')) v.requestFullscreen().catch(() => {}); });
+  P.addEventListener('pointerdown', e => {
+    const rz = e.target.closest('[data-rz]');
+    if (!rz && (!e.target.closest('.pl-h') || e.target.closest('button'))) return;
+    e.preventDefault();
+    const mode = rz ? rz.dataset.rz : '', r = P.getBoundingClientRect(), x0 = e.clientX, y0 = e.clientY;
+    P.classList.add('drag');
+    const move = ev => {
+      const dx = ev.clientX - x0, dy = ev.clientY - y0;
+      let {left: L, top: T, width: W, height: H} = r;
+      if (!mode) { L += dx; T += dy; }  // moving; else a corner: n, s, e, w
+      if (mode.includes('e')) W = Math.max(320, r.width + dx);
+      if (mode.includes('s')) H = Math.max(220, r.height + dy);
+      if (mode.includes('w')) { W = Math.max(320, r.width - dx); L = r.right - W; }
+      if (mode.includes('n')) { H = Math.max(220, r.height - dy); T = r.bottom - H; }
+      placePlayer({L, T, W, H});
+    };
+    const up = () => {
+      P.classList.remove('drag'); removeEventListener('pointermove', move); removeEventListener('pointerup', up);
+      const q = P.getBoundingClientRect();
+      try { localStorage.setItem('mountarr.player', JSON.stringify({L: q.left, T: q.top, W: q.width, H: q.height})); } catch (x) {}
+    };
+    addEventListener('pointermove', move); addEventListener('pointerup', up);
+  });
+  return P;
+}
+function placePlayer({L, T, W, H}) {
+  const P = $('#player');
+  W = Math.min(W, innerWidth - 16); H = Math.min(H, innerHeight - 16);
+  L = Math.min(Math.max(8, L), innerWidth - W - 8); T = Math.min(Math.max(8, T), innerHeight - H - 8);
+  Object.assign(P.style, {left: L + 'px', top: T + 'px', width: W + 'px', height: H + 'px'});
+}
+function play(path, title) {
+  const P = playerEl(), v = P.querySelector('video');
+  P.querySelector('.pl-h b').textContent = title;
+  P.querySelector('.pl-err').hidden = true;
+  let pos = null;
+  try { pos = JSON.parse(localStorage.getItem('mountarr.player')); } catch (x) {}
+  if (!pos) { const W = Math.min(960, innerWidth - 48), H = Math.round(W * 9 / 16) + 40; pos = {L: (innerWidth - W) / 2, T: (innerHeight - H) / 2, W, H}; }
+  P.hidden = false; placePlayer(pos);
+  v.src = '/api/play/' + path.split('/').map(encodeURIComponent).join('/');
+  v.play().catch(() => {});
+}
+function stopPlayer() {
+  const P = $('#player'); if (!P) return;
+  const v = P.querySelector('video');
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  v.pause(); v.removeAttribute('src'); v.load();  // frees the connection to the source
+  P.hidden = true;
+}
+addEventListener('resize', () => { const P = $('#player'); if (P && !P.hidden) { const q = P.getBoundingClientRect(); placePlayer({L: q.left, T: q.top, W: q.width, H: q.height}); } });
+
 // own collections: add the title from its poster
 let CUSTOM = null;
 function closeMenu() { const m = $('#cmenu'); if (m) m.remove(); }
@@ -645,7 +848,7 @@ document.addEventListener('click', async e => {
   if (!b) { if (!e.target.closest('#cmenu')) closeMenu(); return; }
   e.stopPropagation();
   closeMenu();
-  const pc = b.closest('.pc'), kind = pc.dataset.kind, key = pc.dataset.key;
+  const pc = b.closest('.pc'), kind = b.dataset.kind || pc.dataset.kind, key = b.dataset.key || pc.dataset.key;
   const m = document.createElement('div'); m.id = 'cmenu'; m.dataset.kind = kind; m.dataset.key = key;
   document.body.appendChild(m);
   await drawMenu(m, kind, key);
@@ -802,13 +1005,17 @@ async function loadPage(append) {
 }
 function refreshBrowse() { bOff = 0; loadPage(false); }
 // select mode: click posters, then save them as a collection (new or existing)
-let selecting = false, selKeys = new Set();
-async function startSelect() {
-  selecting = true; selKeys = new Set(); CUSTOM = await api('custom_collections');
+let selecting = false, selKeys = new Set(), selReturn = null;
+async function startSelect(preset) {
+  selecting = true; selKeys = new Set(); selReturn = preset || null; CUSTOM = await api('custom_collections');
   const mine = Object.entries(CUSTOM).filter(([, c]) => c.kind === bKind);
   $('#sel-target').innerHTML = '<option value="">New collection</option>'
     + mine.map(([id, c]) => `<option value="${esc(id)}">${esc(c.title)}</option>`).join('');
   $('#sel-new').style.display = ''; $('#sel-new').value = '';
+  if (preset && CUSTOM[preset]) {
+    $('#sel-target').value = preset; $('#sel-new').style.display = 'none';
+    CUSTOM[preset].keys.forEach(k => selKeys.add(k));
+  }
   $('#grid').classList.add('selecting'); $('#selbar').classList.add('show');
   $('#sel-toggle').classList.add('primary');
   selDraw();
@@ -823,7 +1030,7 @@ function selDraw() {
   $$('#grid .pc').forEach(p => p.classList.toggle('sel', selKeys.has(p.dataset.key)));
 }
 $('#sel-toggle').addEventListener('click', () => selecting ? stopSelect() : startSelect());
-$('#sel-cancel').addEventListener('click', stopSelect);
+$('#sel-cancel').addEventListener('click', () => { const back = selReturn; stopSelect(); if (back) { coOpen = back; show('colls'); } });
 $('#grid').addEventListener('click', e => {
   if (!selecting) return;
   const pc = e.target.closest('.pc'); if (!pc) return;
@@ -846,8 +1053,10 @@ $('#sel-save').addEventListener('click', async () => {
     if (!id) id = (await api('collections', {create: {title: name, kind: bKind}})).id;
     await api('collections', {id, keys: [...selKeys]});
   } catch (err) { return toast('Error: ' + err.message); }
+  const back = selReturn;
   CUSTOM = null; stopSelect();
   toast(`${name}: ${fmt(selKeys.size)} titles, in Plex within a minute`);
+  if (back) { coOpen = id; show('colls'); }
 });
 let qT;
 $('#q').addEventListener('input', () => { clearTimeout(qT); qT = setTimeout(refreshBrowse, 280); });
@@ -857,8 +1066,13 @@ $('#more').addEventListener('click', () => { bOff += PAGE; loadPage(true); });
 // ---------- library rules ----------
 let curMode = 'all';
 let mode = 'all', cKind = 'movie', catData = null;
-function setMode(m) { mode = m; $$('#mode .mode-card').forEach(b => b.classList.toggle('on', b.dataset.mode === m)); }
-$$('#mode .mode-card').forEach(b => b.addEventListener('click', async () => {
+const MODE_HINT = {all: 'Everything: the whole catalog. Switch off the categories you don\'t want, or exclude single titles.',
+  selected: 'Only what I pick: switch on categories, include single titles, or let your watchlist fill the library.'};
+function setMode(m) {
+  mode = m; $$('#mode button').forEach(b => b.classList.toggle('on', b.dataset.mode === m));
+  $('#mode-hint').textContent = MODE_HINT[m] || '';
+}
+$$('#mode button').forEach(b => b.addEventListener('click', async () => {
   if (b.dataset.mode === mode) return;
   await api('settings', {mode: b.dataset.mode}); setMode(b.dataset.mode); catsCache = null; loadCats();
   toast(b.dataset.mode === 'all' ? 'Everything mode – the full catalog is added' : 'Pick mode – only what you choose is added');
@@ -866,40 +1080,195 @@ $$('#mode .mode-card').forEach(b => b.addEventListener('click', async () => {
 $$('#cat-kind button').forEach(b => b.addEventListener('click', () => {
   cKind = b.dataset.kind; $$('#cat-kind button').forEach(x => x.classList.toggle('on', x === b)); drawCats();
 }));
+let catShow = '';
+const openGrp = new Set(['']);
+$$('#cat-show button').forEach(b => b.addEventListener('click', () => {
+  catShow = b.dataset.show; $$('#cat-show button').forEach(x => x.classList.toggle('on', x === b)); drawCats();
+}));
 async function loadCats() { catData = await api('categories'); catsCache = catData; setMode(catData.mode); drawCats(); }
+// groups come from the names the source uses: a shared start ("Ultra HD - 2024", "Alle Filme (2023)")
+// or a shared end ("Bond - Collection"); a start that most categories share is a language tag: what follows it counts
+function catGroups(rows) {
+  const SEP = /\s+[-–|:]\s+/;
+  const norm = x => x.toLowerCase().replace(/\s+/g, ' ').trim();
+  const head = n => SEP.test(n) ? n.split(SEP)[0].trim() : /\(?(19|20)\d\d\)?\s*$/.test(n) ? n.replace(/\s*\(?(19|20)\d\d\)?\s*$/, '').trim() : '';
+  const tail = n => SEP.test(n) ? n.split(SEP).pop().trim() : '';
+  const big = Math.max(4, rows.length / 2);
+  const lead = {};
+  rows.forEach(c => { const p = c.name.split(SEP); if (p.length > 1) lead[norm(p[0])] = (lead[norm(p[0])] || 0) + 1; });
+  const nm = c => { const p = c.name.split(SEP); return p.length > 1 && lead[norm(p[0])] >= big ? p.slice(1).join(' - ') : c.name; };
+  const hc = {}, tc = {};
+  rows.forEach(c => { const n = nm(c), h = norm(head(n)), t = norm(tail(n)); if (h) hc[h] = (hc[h] || 0) + 1; if (t) tc[t] = (tc[t] || 0) + 1; });
+  rows.forEach(c => { const n = norm(nm(c)); if (hc[n] >= 1) hc[n] += 1; });  // "Ultra HD" joins "Ultra HD - 2024"
+  const groups = new Map([['', {name: 'Categories', rows: []}]]);
+  for (const c of rows) {
+    const n = nm(c);
+    let h = head(n), k = norm(h);
+    if (!(k && hc[k] >= 2 && hc[k] < big)) { h = hc[norm(n)] >= 2 && hc[norm(n)] < big ? n : ''; k = norm(h); }
+    const t = tail(n), tk = norm(t);
+    let gk = '', gn = 'Categories';
+    if (k && hc[k] >= 2) { gk = 'h:' + k; gn = h; }
+    else if (tk && tc[tk] >= 3 && tc[tk] < big) { gk = 't:' + tk; gn = '… ' + t; }
+    if (!groups.has(gk)) groups.set(gk, {name: gn, rows: []});
+    groups.get(gk).rows.push(c);
+  }
+  const list = [...groups.entries()].filter(([, g]) => g.rows.length);
+  const main = list.filter(([k]) => !k), rest = list.filter(([k]) => k).sort((a, b) => b[1].rows.length - a[1].rows.length || a[1].name.localeCompare(b[1].name));
+  return main.concat(rest);
+}
+const CHEV = '<svg class="chev" viewBox="0 0 24 24" width="14" height="14"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 function drawCats() {
+  const all = catData[cKind] || [];
   const f = $('#cat-q').value.toLowerCase();
-  const rows = (catData[cKind] || []).filter(c => !f || c.name.toLowerCase().includes(f));
-  $('#catlist').innerHTML = rows.map(c => `<label class="catrow ${c.on ? '' : 'off'}"><span class="n" title="${esc(c.name)}">${esc(c.name)}</span>
-      <span class="c">${fmt(c.count)}</span>${catData.plex ? `<button type="button" class="coll ${c.coll ? 'on' : ''}" data-coll="${esc(c.id)}" title="Make a Plex collection of this category">Collection</button>` : ''}<span class="switch"><input type="checkbox" data-cat="${esc(c.id)}" ${c.on ? 'checked' : ''}><i></i></span></label>`).join('')
-    || '<div class="empty">No categories yet – the catalog is still loading.</div>';
+  const on = all.filter(c => c.on);
+  $('#cat-sum').textContent = all.length ? `${fmt(on.length)} of ${fmt(all.length)} on · ${fmt(on.reduce((n, c) => n + c.count, 0))} titles` : '';
+  const groups = catGroups(all);
+  const html = groups.map(([k, g]) => {
+    const rows = g.rows.filter(c => (!f || c.name.toLowerCase().includes(f)) && (!catShow || (catShow === 'on') === c.on));
+    if (!rows.length) return '';
+    const n = g.rows.filter(c => c.on).length, open = f || catShow || openGrp.has(k);
+    return `<div class="lr-grp ${open ? '' : 'closed'}" data-grp="${esc(k)}"><div class="grp-h">${CHEV}<b>${esc(g.name)}</b><span class="n">${g.rows.length} ${g.rows.length === 1 ? 'category' : 'categories'}</span>
+      <span class="r">${n} of ${g.rows.length} on<label class="switch sw-s"><input type="checkbox" data-grpsw="${esc(k)}" ${n === g.rows.length ? 'checked' : ''}><i></i></label></span></div>
+      <div class="grp-b"><div class="lr-list">${rows.map(c => `<label class="lr-row ${c.on ? '' : 'off'}"><span class="nm">${esc(c.name)}</span><span class="c">${fmt(c.count)}</span>
+      <span class="switch sw-s"><input type="checkbox" data-cat="${esc(c.id)}" ${c.on ? 'checked' : ''}><i></i></span></label>`).join('')}</div></div></div>`;
+  }).join('');
+  $('#catlist').innerHTML = html || `<div class="empty">${all.length ? 'No category matches.' : 'No categories yet – the catalog is still loading.'}</div>`;
 }
 $('#cat-q').addEventListener('input', drawCats);
-$('#catlist').addEventListener('click', async e => {
-  const b = e.target.closest('.coll'); if (!b) return;
-  e.preventDefault();
-  const on = !b.classList.contains('on');
-  await api('categories', {kind: cKind, id: b.dataset.coll, collection: on});
-  b.classList.toggle('on', on);
-  const c = catData[cKind].find(x => x.id === b.dataset.coll); if (c) c.coll = on;
-  toast(on ? 'Plex collection will be created' : 'Plex collection will be removed');
+$('#catlist').addEventListener('click', e => {
+  const h = e.target.closest('.grp-h'); if (!h || e.target.closest('.switch')) return;
+  const g = h.parentElement, k = g.dataset.grp;
+  g.classList.toggle('closed');
+  if (g.classList.contains('closed')) openGrp.delete(k); else openGrp.add(k);
 });
 $('#catlist').addEventListener('change', async e => {
+  if (e.target.dataset.grpsw !== undefined) {
+    const k = e.target.dataset.grpsw, g = catGroups(catData[cKind] || []).find(([x]) => x === k);
+    if (!g) return;
+    await api('categories', {kind: cKind, ids: g[1].rows.map(c => c.id), on: e.target.checked});
+    catsCache = null; await loadCats();
+    return toast(`${g[1].name}: ${g[1].rows.length} categories ${e.target.checked ? 'on' : 'off'}`);
+  }
   const id = e.target.dataset.cat; if (id === undefined) return;
   await api('categories', {kind: cKind, id, on: e.target.checked});
-  e.target.closest('.catrow').classList.toggle('off', !e.target.checked);
   const c = catData[cKind].find(x => x.id === id); if (c) c.on = e.target.checked;
-  catsCache = null;
+  catsCache = null; drawCats();
   toast(e.target.checked ? 'Category on' : 'Category off');
 });
-async function bulk(on) {
-  const f = $('#cat-q').value.toLowerCase();
-  const ids = (catData[cKind] || []).filter(c => !f || c.name.toLowerCase().includes(f)).map(c => c.id);
-  await api('categories', {kind: cKind, ids, on}); await loadCats();
-  toast(`${ids.length} categories ${on ? 'on' : 'off'}`);
+
+// ---------- collections ----------
+let coKind = 'movie', coData = null, coOpen = null;
+const coClosed = new Set(['auto']);
+const COL_SUB = {'auto:new_movies': 'Added in the last 30 days', 'auto:top_movies': 'The 100 best rated', 'auto:new_episodes': 'New episodes, last 14 days'};
+async function loadColls() {
+  coData = await api('collections_page');
+  $('#co-sub').textContent = !coData.plex ? 'Connect Plex under Settings › Media servers so these show up in Plex'
+    : `${fmt(coData.list.filter(r => r.on).length)} collections on · Plex is updated every hour` + (coData.status && coData.status.startsWith('failed') ? ' · last run ' + coData.status : '');
+  drawColls();
+  if (coOpen) openColl(coOpen, true);
 }
-$('#cat-all').addEventListener('click', () => bulk(true));
-$('#cat-none').addEventListener('click', () => bulk(false));
+function coCover(r) {
+  const c = r.covers || [];
+  return [0, 1, 2, 3, 4, 5].map(i => c[i] ? `<i style="background-image:url('/${esc(c[i])}')"></i>` : `<i style="--h:${(hue(r.title) + i * 37) % 360}"></i>`).join('');
+}
+function drawColls() {
+  const q = $('#co-q').value.trim().toLowerCase();
+  const rows = (coData ? coData.list : []).filter(r => r.kind === coKind && (!q || r.title.toLowerCase().includes(q)));
+  const tile = r => {
+    const sub = !r.on ? 'off' : r.own && !r.titles ? 'empty' : `${fmt(r.titles)} ${r.titles === 1 ? 'title' : 'titles'}` + (r.in_plex != null ? ` · ${fmt(r.in_plex)} in Plex` : '');
+    const flag = r.id.startsWith('wl:') ? 'Watchlist' : r.auto ? 'Auto' : r.own ? '' : 'Category';
+    return `<div class="ct ${r.on ? '' : 'off'} ${coOpen === r.id ? 'sel' : ''}" data-co="${esc(r.id)}"><div class="cov">${coCover(r)}${flag ? `<span class="flag">${flag}</span>` : ''}</div>
+      <div class="m"><div class="t">${esc(r.title)}</div><div class="y">${esc((COL_SUB[r.id] && r.on ? COL_SUB[r.id] + ' · ' : '') + sub)}</div></div></div>`;
+  };
+  const groups = [['own', 'Yours', r => r.own], ['cat', 'From categories', r => r.id.includes(':c:')], ['auto', 'Automatic', r => r.auto || r.id.startsWith('wl:')]];
+  $('#co-groups').innerHTML = groups.map(([k, name, fn]) => {
+    const g = rows.filter(fn);
+    if (!g.length && k !== 'own') return '';
+    const on = g.filter(r => r.on).length;
+    const newTile = k === 'own' && !q ? `<div class="ct new" data-conew="1"><div class="cov">+</div><div class="m"><div class="t">New collection</div><div class="y">then pick its titles</div></div></div>` : '';
+    return `<div class="lr-grp ${coClosed.has(k) && !q ? 'closed' : ''}" data-cogrp="${k}"><div class="grp-h">${CHEV}<b>${name}</b><span class="n">${g.length} ${g.length === 1 ? 'collection' : 'collections'}${k === 'auto' ? ` · ${on} on` : ''}</span></div>
+      <div class="grp-b"><div class="co-tiles">${g.map(tile).join('')}${newTile}</div></div></div>`;
+  }).join('') || '<div class="empty">No collection matches.</div>';
+}
+$$('#co-kind button').forEach(b => b.addEventListener('click', () => {
+  coKind = b.dataset.kind; $$('#co-kind button').forEach(x => x.classList.toggle('on', x === b)); closeColl(); drawColls();
+}));
+$('#co-q').addEventListener('input', drawColls);
+$('#co-groups').addEventListener('click', e => {
+  const h = e.target.closest('.grp-h');
+  if (h) { const g = h.parentElement, k = g.dataset.cogrp; g.classList.toggle('closed'); g.classList.contains('closed') ? coClosed.add(k) : coClosed.delete(k); return; }
+  if (e.target.closest('[data-conew]')) return newForm(true);
+  const t = e.target.closest('[data-co]'); if (t) openColl(t.dataset.co);
+});
+async function newForm(show) {
+  $('#co-new').hidden = !show;
+  if (!show) return;
+  const cats = (await api('categories'))[coKind] || [];
+  const used = new Set(cats.filter(c => c.coll).map(c => c.id));
+  $('#co-cat').innerHTML = '<option value="">a source category …</option>' + cats.filter(c => !used.has(c.id)).map(c => `<option value="${esc(c.id)}">${esc(c.name)} (${fmt(c.count)})</option>`).join('');
+  $('#co-name').value = ''; $('#co-name').focus();
+}
+$('#co-newbtn').addEventListener('click', () => newForm($('#co-new').hidden));
+$('#co-cancel').addEventListener('click', () => newForm(false));
+$('#co-name').addEventListener('input', () => { if ($('#co-name').value) $('#co-cat').value = ''; });
+$('#co-cat').addEventListener('change', () => { if ($('#co-cat').value) $('#co-name').value = ''; });
+async function createColl() {
+  const name = $('#co-name').value.trim(), cat = $('#co-cat').value;
+  if (!name && !cat) return toast('Give it a name or pick a category');
+  const r = await api('collections', {create: cat ? {category: cat, kind: coKind} : {title: name, kind: coKind}});
+  newForm(false); CUSTOM = null; coOpen = r.id;
+  toast(cat ? 'Collection from the category added' : 'Collection added – now add its titles');
+  await loadColls();
+}
+$('#co-create').addEventListener('click', createColl);
+$('#co-name').addEventListener('keydown', e => { if (e.key === 'Enter') createColl(); });
+function closeColl() { coOpen = null; $('#co-panel').hidden = true; $('#co-wrap').classList.remove('panel'); $$('#co-groups .ct.sel').forEach(x => x.classList.remove('sel')); }
+async function openColl(id, quiet) {
+  let d;
+  try { d = await api('collection?id=' + encodeURIComponent(id)); } catch (e) { return closeColl(); }
+  coOpen = id;
+  $$('#co-groups .ct').forEach(x => x.classList.toggle('sel', x.dataset.co === id));
+  const src = d.own ? 'Your pick' : d.auto ? (COL_SUB[id] || 'Automatic') : d.source;
+  const P = $('#co-panel');
+  P.innerHTML = `<div class="ph1"><input type="text" class="nm" id="cp-name" value="${esc(d.title)}" data-default="${esc(d.default)}" title="Click to rename" spellcheck="false">
+      <label class="switch"><input type="checkbox" id="cp-on" ${d.on ? 'checked' : ''}><i></i></label><button class="x" id="cp-close" title="Close">✕</button></div>
+    <div class="sub">${esc([src, fmt(d.total) + (d.total === 1 ? ' title' : ' titles'), d.in_plex != null ? fmt(d.in_plex) + ' in Plex' : ''].filter(Boolean).join(' · '))}</div>
+    <div class="acts">${d.own ? `<button class="btn sm" id="cp-add">Add titles</button><button class="btn sm danger" id="cp-del" style="margin-left:auto">Delete</button>` : ''}
+      ${!d.own && !d.auto && !id.startsWith('wl:') ? `<button class="btn sm danger" id="cp-del">Remove collection</button>` : ''}</div>
+    <div class="co-items">${d.items.map(it => `<div class="co-item"><div class="pi" style="${it.poster ? `background-image:url('/${esc(it.poster)}')` : `background:linear-gradient(160deg,hsl(${hue(it.title)},45%,32%),hsl(${(hue(it.title) + 40) % 360},40%,14%))`}"></div>
+      <span>${esc(it.title)}<small>${esc(it.year || '')}</small></span>${d.own ? `<button data-rm="${esc(it.key)}" title="Remove from this collection">✕</button>` : ''}</div>`).join('')
+      || `<div class="note">${d.own ? 'Empty. Add titles to fill it.' : d.on ? 'No titles right now.' : 'Switched off.'}</div>`}
+      ${d.total > d.items.length ? `<div class="note">+ ${fmt(d.total - d.items.length)} more</div>` : ''}
+      ${d.missing ? `<div class="note">${fmt(d.missing)} picked ${d.missing === 1 ? 'title is' : 'titles are'} not in your library right now</div>` : ''}</div>`;
+  P.hidden = false; $('#co-wrap').classList.add('panel');
+  P.dataset.kind = d.kind;
+  if (!quiet && innerWidth <= 1100) P.scrollIntoView({behavior: 'smooth'});
+}
+$('#co-panel').addEventListener('click', async e => {
+  const id = coOpen; if (!id) return;
+  if (e.target.id === 'cp-close') return closeColl();
+  if (e.target.id === 'cp-add') return addTitles(id, $('#co-panel').dataset.kind);
+  if (e.target.id === 'cp-del') {
+    if (id.startsWith('my:')) await api('collections', {id, delete: true}); else await api('collections', {id, on: false});
+    CUSTOM = null; closeColl(); toast('Collection removed'); return loadColls();
+  }
+  const rm = e.target.closest('[data-rm]');
+  if (rm) { await api('collections', {id, remove: rm.dataset.rm}); CUSTOM = null; toast('Removed from the collection'); return loadColls(); }
+});
+$('#co-panel').addEventListener('change', async e => {
+  const id = coOpen; if (!id) return;
+  if (e.target.id === 'cp-on') { await api('collections', {id, on: e.target.checked}); toast(e.target.checked ? 'Collection on' : 'Collection off'); return loadColls(); }
+  if (e.target.id === 'cp-name') {
+    const v = e.target.value.trim();
+    await api('collections', {id, title: v === e.target.dataset.default ? '' : v}); toast('Collection renamed'); return loadColls();
+  }
+});
+$('#co-panel').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'cp-name') e.target.blur(); });
+// "Add titles": the movie or series browser in select mode, with what is in the collection already picked
+function addTitles(id, kind) {
+  show(kind === 'series' ? 'series' : 'movie');
+  startSelect(id);
+}
 
 // ---------- logs ----------
 let logN = 0, logLines = [];
@@ -948,57 +1317,9 @@ function colState(d) {
   $('#col-state').textContent = !(d.plex_url && d.plex_token) ? 'Connect Plex under Media servers first'
     : !c.on && !c.collections.length ? 'Off' : c.status || 'Waiting for the first run';
 }
-const COL_INFO = {'wl:movie': 'Watchlist', 'wl:series': 'Watchlist', 'auto:new_movies': 'Added at the source in the last 30 days',
-  'auto:top_movies': 'The 100 best rated', 'auto:new_episodes': 'New episodes in the last 14 days'};
-const colSource = r => r.own ? (r.titles ? 'Your pick' : 'Add titles with + Collection in ' + (r.kind === 'movie' ? 'Movies' : 'Series')) : COL_INFO[r.id] || r.source;
-function colList(d) {
-  const rows = (d._readonly.collections || {}).list || [];
-  $('#col-list').innerHTML = rows.map(r => `<div class="col-row ${r.on ? '' : 'off'}">
-    <input type="text" class="col-name" data-id="${esc(r.id)}" data-default="${esc(r.default)}" value="${esc(r.title)}" placeholder="${esc(r.default)}" spellcheck="false">
-    <span class="col-meta">${esc([r.kind === 'movie' ? 'Movies' : 'TV shows', colSource(r),
-      (r.on && !r.own) || r.titles ? fmt(r.titles) + (r.titles === 1 ? ' title' : ' titles') : '', r.in_plex != null ? fmt(r.in_plex) + ' in Plex' : ''].filter(Boolean).join(' · '))}</span>
-    <span class="col-end">${r.own ? `<button type="button" class="col-del" data-del="${esc(r.id)}" title="Delete">✕</button>` : ''}
-    <label class="switch"><input type="checkbox" data-col="${esc(r.id)}" ${r.on ? 'checked' : ''}><i></i></label></span></div>`).join('');
-}
-$('#col-list').addEventListener('click', async e => {
-  const b = e.target.closest('[data-del]'); if (!b) return;
-  await api('collections', {id: b.dataset.del, delete: true}); toast('Collection deleted');
-  const d = await api('settings'); colList(d);
-});
-let newKind = 'movie';
-$$('#col-new-kind button').forEach(b => b.addEventListener('click', () => {
-  newKind = b.dataset.kind; $$('#col-new-kind button').forEach(x => x.classList.toggle('on', x === b));
-}));
-async function addCollection() {
-  const v = $('#col-new-name').value.trim(); if (!v) return;
-  await api('collections', {create: {title: v, kind: newKind}});
-  $('#col-new-name').value = ''; CUSTOM = null;
-  toast(`Collection added – fill it with + Collection in ${newKind === 'movie' ? 'Movies' : 'Series'}`);
-  const d = await api('settings'); colList(d);
-}
-$('#col-new-add').addEventListener('click', addCollection);
-$('#col-new').addEventListener('input', e => e.stopPropagation());
-$('#col-new-name').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addCollection(); } });
-$('#col-list').addEventListener('input', e => e.stopPropagation());  // not part of the settings form
-$('#col-list').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); } });
-$('#col-list').addEventListener('change', async e => {
-  const t = e.target;
-  e.stopPropagation();
-  try {
-    if (t.dataset.col) {
-      await api('collections', {id: t.dataset.col, on: t.checked});
-      toast(t.checked ? 'Collection will be created' : 'Collection will be removed');
-    } else if (t.dataset.id) {
-      const v = t.value.trim();
-      await api('collections', {id: t.dataset.id, title: v === t.dataset.default ? '' : v});
-      toast('Collection renamed');
-    }
-    const d = await api('settings'); colList(d); colState(d);
-  } catch (err) { toast('Error: ' + err.message); }
-});
 $('#col-now').addEventListener('click', async () => {
   await api('action', {action: 'collections'}); toast('Updating Plex collections');
-  setTimeout(async () => { const d = await api('settings'); colState(d); colList(d); }, 8000);
+  setTimeout(async () => { const d = await api('settings'); colState(d); }, 8000);
 });
 function wlState(d) {
   const wl = d._readonly.watchlist || {};
@@ -1013,7 +1334,7 @@ async function loadSettings() {
   const d = await api('settings'); setLoaded = d; fillSettings(d);
   const r = d._readonly;
 
-  wlState(d); colState(d); colList(d);
+  wlState(d); colState(d);
   const hc = r.header_cache;
   $('#hc-need').textContent = (hc && hc.full_size ? ` Whole library: about ${Math.ceil(hc.full_size / 1e9).toLocaleString('en-US')} GB.` : '')
     + (hc && hc.disk_free != null ? ` Free on this disk: ${Math.floor(hc.disk_free / 1e9).toLocaleString('en-US')} GB, at least 10 GB always stay free.` : '');
@@ -1083,7 +1404,7 @@ $('#act-toggle').addEventListener('click', () => {
 });
 refresh(); setInterval(refresh, 5000);
 loadActivity(); setInterval(() => { if (tab === 'dash' && !document.hidden) loadActivity(); }, 2000);
-show(['dash', 'movie', 'series', 'cats', 'logs', 'set'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'dash');
+show(['dash', 'movie', 'series', 'cats', 'colls', 'logs', 'set'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'dash');
 </script>
 </body>
 </html>

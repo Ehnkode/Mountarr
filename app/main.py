@@ -2447,7 +2447,13 @@ class Collections:
             for cid, g in self.plan(kind, everything=True).items():
                 if cid.startswith("wl:") and not g["on"] and not WL.enabled():
                     continue  # no watchlist set up
-                rows.append({"id": cid, "kind": kind, "title": g["title"], "default": g["default"],
+                covers = []
+                for it in sorted(g["items"], key=lambda x: -(x.get("added") or 0)):
+                    if it.get("img") and len(covers) < 6:
+                        ref = f"api/poster/{kind}/{urllib.parse.quote(str(it['id']))}"
+                        if ref not in covers:
+                            covers.append(ref)
+                rows.append({"id": cid, "kind": kind, "title": g["title"], "default": g["default"], "covers": covers,
                              "source": g["source"], "on": g["on"], "auto": cid.startswith("auto:"),
                              "own": cid.startswith("my:"),
                              "titles": len({S.title_key(kind, it) for it in g["items"]}),
@@ -2456,9 +2462,56 @@ class Collections:
         rows.sort(key=lambda r: (rank.get(r["id"].split(":")[0], 0), r["kind"] != "movie", r["title"].casefold()))
         return rows
 
+    def titles(self, cid):
+        """The titles of one collection for its edit panel: one entry per title, newest first."""
+        kind = cid.split(":")[1] if cid.startswith("wl:") else "series" if cid == "auto:new_episodes" else \
+            C.collection_custom.get(cid, {}).get("kind") or cid.split(":")[0]
+        if kind not in ("movie", "series"):
+            raise KeyError(cid)
+        g = self.plan(kind, everything=True).get(cid)
+        if g is None:
+            raise KeyError(cid)
+        seen, out = set(), []
+        for it in sorted(g["items"], key=lambda x: -(x.get("added") or 0)):
+            k = S.title_key(kind, it)
+            if k in seen:
+                continue
+            seen.add(k)
+            title, year = title_year(it["name"], it.get("year"), S.strip_re)
+            out.append({"key": k, "title": title, "year": year,
+                        "poster": f"api/poster/{kind}/{urllib.parse.quote(str(it['id']))}" if it.get("img") else ""})
+        missing = []  # own picks that are not in the library (excluded, or gone from the source)
+        if cid.startswith("my:"):
+            missing = [k for k in C.collection_custom.get(cid, {}).get("keys") or [] if k not in seen]
+        return {"id": cid, "kind": kind, "title": g["title"], "default": g["default"], "on": g["on"],
+                "own": cid.startswith("my:"), "auto": cid.startswith("auto:"), "source": ", ".join(dict.fromkeys(g["source"]))
+                if isinstance(g["source"], list) else g["source"], "cats": g["cats"],
+                "in_plex": self.counts.get(cid) if cid in self.mine else None,
+                "total": len(out), "items": out[:400], "missing": len(missing)}
+
+    def of_title(self, kind, key):
+        """The collections a title is in."""
+        out = []
+        for cid, g in self.plan(kind).items():
+            if any(S.title_key(kind, it) == key for it in g["items"]) or \
+                    (cid.startswith("my:") and key in (C.collection_custom.get(cid, {}).get("keys") or [])):
+                out.append({"id": cid, "title": g["title"], "own": cid.startswith("my:")})
+        return out
+
     def change(self, cid, body):
         """Rename a collection or switch it on/off from the settings page; make, fill and delete our
         own collections. Returns the collection id."""
+        if "create" in body and isinstance(body["create"], dict) and body["create"].get("category"):
+            c = body["create"]  # {"create": {"category", "kind"}}: a collection of a source category
+            kind = "series" if c.get("kind") == "series" else "movie"
+            cat = str(c["category"])
+            lst = {str(x) for x in C.collection_categories.get(kind, [])} | {cat}
+            C.collection_categories = dict(C.collection_categories, **{kind: sorted(lst)})
+            save_settings()
+            self.wake.set()
+            raw = S.categories.get(kind, {}).get(cat, cat)
+            name = (S.strip_re.sub("", raw).strip() if S.strip_re else raw.strip()) or raw
+            return f"{kind}:c:{self.group_key(name)}"
         if "create" in body:  # {"create": {"title", "kind"}}
             c = body["create"] if isinstance(body["create"], dict) else {}
             title = str(c.get("title") or "").strip()[:120]
@@ -2973,6 +3026,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.ask_auth()
             if path.startswith("api/poster/"):
                 return self.send_poster(path[len("api/poster/"):], head)
+            if path.startswith("api/play/"):  # the player in the detail window, behind the UI login
+                rel = path[len("api/play/"):]
+                with S.lock:
+                    f = S.files.get(rel) if rel in S.visible else None
+                if f is None:
+                    return self.send_simple(404, "text/plain", b"not found\n", head)
+                return self.send_file_head(f) if head else self.stream_file(f, rel)
             if path.startswith("api/"):
                 try:
                     q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))
@@ -3372,6 +3432,97 @@ def _mark_changed(catalog=False):
             S.last_catalog = 0.0
 
 
+_info_cache = {}  # (kind, id) -> (when, info) from get_vod_info / get_series_info
+
+
+def source_info(kind, sid):
+    """Plot, genre, runtime, director and cast from the source, asked once per title and kept a day."""
+    k = (kind, str(sid))
+    hit = _info_cache.get(k)
+    if hit and time.time() - hit[0] < 86400:
+        return hit[1]
+    action, param = ("get_vod_info", "vod_id") if kind == "movie" else ("get_series_info", "series_id")
+    q = {"username": C.user, "password": C.password, "action": action, param: sid}
+    with upstream_request(f"{C.xtream_url}/player_api.php?{urllib.parse.urlencode(q)}", timeout=15) as r:
+        d = json.loads(r.read().decode("utf-8", "replace") or "{}")
+    i = (d.get("info") if isinstance(d, dict) else None) or {}
+    if not isinstance(i, dict):
+        i = {}
+
+    def first(*names):
+        for n in names:
+            v = i.get(n)
+            if isinstance(v, list):
+                v = ", ".join(str(x) for x in v if x)
+            if v not in (None, "", "0", 0):
+                return str(v).strip()
+        return ""
+
+    runtime = ""
+    secs = first("duration_secs")
+    if secs.isdigit() and int(secs) > 0:
+        runtime = f"{int(secs) // 3600} h {int(secs) % 3600 // 60} min" if int(secs) >= 3600 else f"{int(secs) // 60} min"
+    elif first("duration"):
+        hms = first("duration").split(":")
+        if len(hms) == 3 and all(x.isdigit() for x in hms):
+            h, m = int(hms[0]), int(hms[1])
+            runtime = f"{h} h {m} min" if h else f"{m} min"
+    elif first("episode_run_time").isdigit():
+        runtime = f"{first('episode_run_time')} min per episode"
+    info = {"plot": first("plot", "description"), "genre": first("genre"), "runtime": runtime,
+            "director": first("director"), "cast": first("cast", "actors"), "country": first("country"),
+            "released": first("releasedate", "releaseDate", "release_date")}
+    _info_cache[k] = (time.time(), info)
+    while len(_info_cache) > 500:
+        _info_cache.pop(next(iter(_info_cache)))
+    return info
+
+
+def title_details(kind, key):
+    with S.lock:
+        S._prepare_selection()
+        items = [it for it in (S.movies if kind == "movie" else S.series) if S.title_key(kind, it) == key]
+        if not items:
+            raise KeyError(key)
+        names = S.categories.get(kind, {})
+        it0 = sorted(items, key=lambda x: (not x.get("img"), id_sort(x)))[0]
+        title, year = title_year(it0["name"], it0.get("year"), S.strip_re)
+        if kind == "movie":
+            keys = {f"m{it['id']}" for it in items}
+        else:
+            keys = {f"e{e['id']}" for it in items for e in (S.series_info.get(str(it["id"])) or {}).get("eps", [])}
+        files = []
+        for path, f in S.files.items():
+            if f["key"] in keys:
+                size = S.sizes.get(f["key"])
+                hk = HC.key(f) + "-"
+                files.append({"path": path, "size": size, "visible": path in S.visible,
+                              "state": "ready" if size else "unreachable" if f["key"] in S.failures else "waiting",
+                              "cached": bool(size) and any(n.startswith(hk) for n in list(HC.index))})
+        d = {"key": key, "kind": kind, "title": title, "year": year, "rating": next((it.get("rating") for it in items
+             if it.get("rating")), None), "poster": f"api/poster/{kind}/{urllib.parse.quote(str(it0['id']))}"
+             if it0.get("img") else "", "categories": sorted({names.get(str(it.get("cat")), "") for it in items} - {""}),
+             "added": max(it.get("added") or 0 for it in items), "visible": any(S.selected(kind, it) for it in items),
+             "picked": "include" if key in S._inc_titles else "exclude" if key in S._exc_titles else "",
+             "plot": it0.get("plot") or "", "mode": C.mode}
+    files.sort(key=lambda x: x["path"])
+    if kind == "movie":
+        d["files"] = files
+    else:
+        d["episodes"] = {"total": len(files), "ready": sum(1 for x in files if x["state"] == "ready"),
+                         "seasons": len({x["path"].split("/")[2] for x in files if x["path"].count("/") >= 3})}
+    d["failed"] = sum(1 for x in files if x["state"] == "unreachable")
+    d["collections"] = COL.of_title(kind, key)
+    try:
+        d["info"] = source_info(kind, it0["id"])
+    except Exception as e:
+        dlog("Title info not read:", type(e).__name__)
+        d["info"] = {}
+    if not d["info"].get("plot") and d["plot"]:
+        d["info"]["plot"] = d["plot"]
+    return d
+
+
 def api_get(name, q):
     if name == "status":
         return status()
@@ -3408,6 +3559,12 @@ def api_get(name, q):
         out["mode"] = C.mode
         out["plex"] = bool(C.plex_url and C.plex_token)
         return out
+    if name == "title":  # the detail window of a poster
+        return title_details("series" if q.get("kind") == "series" else "movie", q.get("key", ""))
+    if name == "collections_page":
+        return {"list": COL.overview(), "status": COL.status, "plex": bool(C.plex_url and C.plex_token)}
+    if name == "collection":
+        return COL.titles(q.get("id", ""))
     if name == "custom_collections":  # our own collections, for the poster browser
         return {cid: {"title": c.get("title"), "kind": c.get("kind"), "keys": c.get("keys") or []}
                 for cid, c in C.collection_custom.items()}
