@@ -39,7 +39,7 @@ class AppCase(unittest.TestCase):
     def setUp(self):
         H = mock_xtream.MockHandler
         H.head_supported, H.broken_ids, H.stall_on_abort, H.id_offset = False, set(), 0, 0
-        H.busy_ids = set()
+        H.busy_ids, H.sizes = set(), {}
         H.stalled_until, H.requests, H.posts = 0.0, [], []
         H.colls, H.plex_calls = {}, []
         self.mock = mock_xtream.start()
@@ -254,6 +254,25 @@ class TestStreaming(AppCase):
             get(self.url("_status"))
         self.assertEqual(cm.exception.code, 401)
         self.assertEqual(get(self.url("s3cret/_status"))[0], 200)
+        self.assertEqual(get(self.url("healthz"))[0], 200)
+
+
+class TestSizeChange(AppCase):
+    F = "Movies/Other%20Film%20(2019)/Other%20Film%20(2019).mp4"
+
+    def head_size(self):
+        req = urllib.request.Request(self.url(self.F), method="HEAD")
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return int(r.headers["Content-Length"])
+
+    def test_replaced_file_gets_new_size(self):
+        self.wait_sizes(6)
+        self.assertEqual(self.head_size(), mock_xtream.SIZE)
+        mock_xtream.MockHandler.sizes = {2: mock_xtream.SIZE - 3_000_000}  # the source swapped the file
+        get(self.url(self.F), {"Range": "bytes=5000000-5999999"})  # past the cached start
+        self.assertEqual(self.head_size(), mock_xtream.SIZE - 3_000_000)
+
+    def test_healthz_without_mount(self):
         self.assertEqual(get(self.url("healthz"))[0], 200)
 
 

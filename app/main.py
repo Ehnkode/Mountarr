@@ -263,10 +263,46 @@ class Config:
 C = Config()
 
 
+def write_json(path, data, private=False, backup=False, **kw):
+    """Replace `path` so that a power cut leaves either the old or the new file, never a broken
+    one: written to .tmp, flushed to disk, then renamed. `backup` keeps the previous file as .bak."""
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600 if private else 0o644)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, **kw)
+        f.flush()
+        os.fsync(f.fileno())
+    if backup and os.path.isfile(path) and os.path.getsize(path) > 0:
+        os.replace(path, path + ".bak")
+    os.replace(tmp, path)
+    try:
+        dfd = os.open(os.path.dirname(path) or ".", os.O_RDONLY)
+        try:
+            os.fsync(dfd)  # the rename itself is on disk
+        finally:
+            os.close(dfd)
+    except OSError:
+        pass
+
+
+def read_json(path):
+    """Contents of `path`, or of its .bak when the file is missing or broken. FileNotFoundError
+    when neither exists."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError) as e:
+        if not os.path.isfile(path + ".bak"):
+            raise
+        if not isinstance(e, FileNotFoundError):
+            log(f"{os.path.basename(path)} unreadable ({type(e).__name__}), using the backup")
+        with open(path + ".bak", encoding="utf-8") as f:
+            return json.load(f)
+
+
 def load_settings():
     try:
-        with open(C.settings_file, "r", encoding="utf-8") as f:
-            C.apply(json.load(f))
+        C.apply(read_json(C.settings_file))
     except FileNotFoundError:
         pass
     except Exception as e:
@@ -275,11 +311,7 @@ def load_settings():
 
 def save_settings():
     os.makedirs(C.data_dir, exist_ok=True)
-    tmp = C.settings_file + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # contains credentials
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(C.editable(hide_secrets=False), f, ensure_ascii=False, indent=2)
-    os.replace(tmp, C.settings_file)
+    write_json(C.settings_file, C.editable(hide_secrets=False), private=True, backup=True, indent=2)
 USER_AGENT = f"{APP_NAME.lower()}/{VERSION}"
 _poster_index = {}  # kind -> (catalog list, {id: poster url})
 _poster_cache = {}  # url -> (content type, bytes); small FIFO, browsers cache the rest
@@ -666,6 +698,19 @@ class HeaderCache:
     def key(f):
         return hashlib.sha1(f["url"].split("/", 3)[-1].encode()).hexdigest()[:20]
 
+    def forget(self, key, size):
+        """Delete the parts of the file `key` cached for any size other than `size` (the source
+        replaced the file)."""
+        with self.lock:
+            drop = [n for n in self.index if n.startswith(key + "-") and n.split("-")[1] != str(size)]
+            for n in drop:
+                self.total -= self.index.pop(n)[0]
+        for n in drop:
+            try:
+                os.remove(os.path.join(self.dir, n))
+            except OSError:
+                pass
+
     def prune(self, keep):
         """Delete the parts of files that are no longer in the library (`keep`: their keys)."""
         with self.lock:
@@ -834,6 +879,7 @@ class Activity:
         self.runs = {}  # path -> [start, end] of reading it without a longer break
         self.watching = {}  # path -> when the media server last said it is played
         self.sessions = (0.0, None)  # (when asked, file names the media server plays, None: unknown)
+        self.ask_lock = threading.Lock()
 
     def quiet(self):
         """Seconds since anything other than the warm-up read."""
@@ -901,11 +947,12 @@ class Activity:
 
     def played(self, path):
         """True/False: the media server does or doesn't play `path` right now, None: can't tell.
-        Asked at most every 10 s, the answer serves all reads in between."""
-        t, names = self.sessions
-        if time.time() - t > 10:
-            names = self._played_files()
-            self.sessions = (time.time(), names)
+        Asked at most every 10 s, the answer serves all reads in between (one question at a time)."""
+        with self.ask_lock:
+            t, names = self.sessions
+            if time.time() - t > 10:
+                names = self._played_files()
+                self.sessions = (time.time(), names)
         if names is None:
             return None
         return os.path.basename(path) in names
@@ -936,14 +983,24 @@ class Activity:
             if a["bytes"] < self.BIG:
                 a["kind"] = "scan"  # a short read past the cached start: a scanner, not a viewer
             else:
-                # long reads come from players and from the media server's own analysis: only what
-                # it really plays (or, with no media server to ask, reads for minutes) is playback
-                seen = self.played(a["path"])
-                if seen if seen is not None else run >= self.LONG:
-                    self.watching[a["path"]] = a["end"]
-                    threading.Thread(target=WARM.saw_play, args=(a["path"],), daemon=True).start()
-                else:
-                    a["kind"] = "analysis"
+                # asking the media server takes up to seconds: not in the reader's thread, whose
+                # connection carries the next read
+                threading.Thread(target=self._classify, args=(a, run), daemon=True).start()
+                return
+        self._finish(a)
+
+    def _classify(self, a, run):
+        """Long reads come from players and from the media server's own analysis: only what it
+        really plays (or, with no media server to ask, reads for minutes) is playback."""
+        seen = self.played(a["path"])
+        if seen if seen is not None else run >= self.LONG:
+            self.watching[a["path"]] = a["end"]
+            WARM.saw_play(a["path"])
+        else:
+            a["kind"] = "analysis"
+        self._finish(a)
+
+    def _finish(self, a):
         with self.lock:
             last = self.recent[0] if self.recent else None
             if last and last["path"] == a["path"] and last["kind"] == a["kind"] and a["end"] - last["end"] < 30:
@@ -998,6 +1055,25 @@ class NoSlot(Exception):
 LOADED = threading.local()  # .waited: the last load_part of this thread got another loader's part
 
 
+def check_size(f, r):
+    """Compare the total size in the source's answer with the known one. A source that replaced
+    a file (new encode, other release) gets the new size listed and the old cache parts dropped,
+    instead of a size that no longer fits and breaks playback near the end."""
+    m = re.search(r"/(\d+)\s*$", r.headers.get("Content-Range", ""))
+    if not m:
+        return
+    total, old = int(m.group(1)), S.sizes.get(f["key"])
+    if old and total != old and total >= MIN_VALID_SIZE:
+        log(f"Size changed at the source: {ACT.title(f['path']) if f.get('path') else f['key']} "
+            f"{old:,} -> {total:,} bytes, listing the new size")
+        S.record_size(f["key"], total)
+        HC.forget(HC.key(f), total)
+        if C.scan_enabled and f.get("path"):
+            with S.lock:  # the media server reads the new file's details at its next partial scan
+                S.plex_new.setdefault("/".join(f["path"].split("/")[:2]), time.time())
+        M.refresh()  # rclone would keep the old size for --attr-timeout
+
+
 def load_part(f, name, first, stop, turn, used=None):
     """Bytes first..stop-1 of a file in one upstream request, stored in the header cache.
     `turn(f)` is a context manager that yields a truthy value once a connection slot is ours.
@@ -1022,6 +1098,7 @@ def load_part(f, name, first, stop, turn, used=None):
                 if r.status != 206:
                     log("Upstream error: range request ignored (status", r.status, ")")
                     return None
+                check_size(f, r)
                 data = r.read(stop - first + 1)
             if len(data) != stop - first:
                 return None
@@ -1043,9 +1120,7 @@ def load_json(path, default):
 
 def save_json(path, data):
     try:
-        with open(path + ".tmp", "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False)
-        os.replace(path + ".tmp", path)
+        write_json(path, data)
     except OSError as e:
         dlog("Could not save", os.path.basename(path), e)
 
@@ -1562,8 +1637,7 @@ class State:
     # ----- persistence -----
     def load(self):
         try:
-            with open(C.state_file, "r", encoding="utf-8") as f:
-                d = json.load(f)
+            d = read_json(C.state_file)
             self.movies = d.get("movies", [])
             self.series = d.get("series", [])
             self.series_info = d.get("series_info", {})
@@ -1593,10 +1667,7 @@ class State:
                  "categories": {k: dict(v) for k, v in self.categories.items()}}
             self.dirty_state = False
         os.makedirs(C.data_dir, exist_ok=True)
-        tmp = C.state_file + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(d, f, ensure_ascii=False, separators=(",", ":"))
-        os.replace(tmp, C.state_file)
+        write_json(C.state_file, d, backup=True, separators=(",", ":"))
         dlog("State saved")
 
     # ----- tree -----
@@ -2219,10 +2290,7 @@ class Collections:
             self.mine = {}
 
     def save(self):
-        tmp = self.file + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(self.mine, f)
-        os.replace(tmp, self.file)
+        write_json(self.file, self.mine)
 
     @staticmethod
     def enabled():
@@ -2720,6 +2788,8 @@ class Handler(BaseHTTPRequestHandler):
     def route(self, head):
         path = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path).strip("/")
         if path == "healthz":
+            if M.state == "error":  # Docker/Unraid show the container as unhealthy
+                return self.send_simple(503, "text/plain", f"mount: {M.error or 'not mounted'}\n".encode(), head)
             return self.send_simple(200, "text/plain", b"ok\n", head)
         if path in ("ui", "favicon.ico") or path.startswith("ui/") or path.startswith("api/"):
             if not self.ui_auth_ok():
@@ -2895,6 +2965,7 @@ class Handler(BaseHTTPRequestHandler):
                 with upstream_request(f["url"], "GET", {"Range": f"bytes={len(data)}-{want - 1}"}) as r:
                     if r.status != 206:
                         return None
+                    check_size(f, r)
                     more = r.read(want - len(data) + 1)
             except Exception as e:
                 dlog("Header cache: growing the start failed:", type(e).__name__)
@@ -3019,6 +3090,8 @@ class Handler(BaseHTTPRequestHandler):
             if r.status != 206:
                 r.close()
                 raise IOError(f"upstream ignored range request (status {r.status})")
+            if pos == start:
+                check_size(f, r)  # once per read is enough
             return r, last
 
         try:

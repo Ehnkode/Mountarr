@@ -7,6 +7,7 @@ Behaviour switches (class attributes on MockHandler):
   stall_on_abort   - after a client aborts a transfer, block all requests for N seconds
                      (mimics Dispatcharr keeping a session hanging)
   id_offset        - added to every stream id (simulates upstream re-creating its VOD entries)
+  sizes            - stream id -> size other than SIZE (the source replaced the file)
 """
 import json
 import re
@@ -29,6 +30,7 @@ class MockHandler(BaseHTTPRequestHandler):
     busy_ids = set()
     stall_on_abort = 0
     id_offset = 0
+    sizes = {}
     stalled_until = 0.0
     requests = []
     posts = []  # (path, X-Emby-Token, json body) - fake Jellyfin/Emby API
@@ -197,23 +199,24 @@ class MockHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        size = MockHandler.sizes.get(sid, SIZE)
         if head:
             if MockHandler.head_supported:
                 self.send_response(200)
-                self.send_header("Content-Length", str(SIZE))
+                self.send_header("Content-Length", str(size))
             else:
                 self.send_response(405)
                 self.send_header("Content-Length", "0")
             self.end_headers()
             return
         rng = self.headers.get("Range")
-        s, e = 0, SIZE - 1
+        s, e = 0, size - 1
         if rng:
             mm = re.match(r"bytes=(\d+)-(\d*)", rng)
             s = int(mm.group(1))
-            e = min(int(mm.group(2)), SIZE - 1) if mm.group(2) else SIZE - 1
+            e = min(int(mm.group(2)), size - 1) if mm.group(2) else size - 1
             self.send_response(206)
-            self.send_header("Content-Range", f"bytes {s}-{e}/{SIZE}")
+            self.send_header("Content-Range", f"bytes {s}-{e}/{size}")
         else:
             self.send_response(200)
         self.send_header("Content-Length", str(e - s + 1))

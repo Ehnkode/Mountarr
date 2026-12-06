@@ -195,3 +195,30 @@ class TestPlaybackOrAnalysis(unittest.TestCase):
         self.act.recent.clear()
         self.act.runs.clear()
         self.assertEqual(self.read(400, None), "play")
+
+
+class TestWriteJson(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.path = os.path.join(self.dir, "state.json")
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def test_backup_used_when_file_is_broken(self):
+        M.write_json(self.path, {"n": 1}, backup=True)
+        M.write_json(self.path, {"n": 2}, backup=True)
+        self.assertEqual(M.read_json(self.path), {"n": 2})
+        with open(self.path, "w") as f:
+            f.write("")  # what a power cut during an unsynced write leaves behind
+        self.assertEqual(M.read_json(self.path), {"n": 1})
+        os.remove(self.path)
+        self.assertEqual(M.read_json(self.path), {"n": 1})
+
+    def test_missing_without_backup(self):
+        with self.assertRaises(FileNotFoundError):
+            M.read_json(self.path)
+
+    def test_private_file(self):
+        M.write_json(self.path, {}, private=True)
+        self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o600)
