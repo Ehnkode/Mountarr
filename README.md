@@ -8,6 +8,8 @@
 
 <p align="center"><img src="docs/screenshot-dashboard.jpg" width="49%" alt="Dashboard"> <img src="docs/screenshot-movies.jpg" width="49%" alt="Movie browser"></p>
 
+<p align="center"><img src="docs/screenshot-series.jpg" width="49%" alt="Series window with episodes"> <img src="docs/screenshot-collections.jpg" width="49%" alt="Collections"></p>
+
 ---
 
 ## Why
@@ -20,10 +22,10 @@ Media servers want files, an Xtream VOD catalog is a list of stream URLs. `.strm
 - **Built-in mount:** rclone runs inside the container, unmounts cleanly and repairs itself.
 - **Kind to your source:** one connection limit for playback and lookups, one connection always free for playback, no hung sessions after seeks.
 - **Fast library scans:** the start and end of every file are kept in a header cache, so a scan needs about one request per file and a rescan none.
-- **Collections for Plex, Jellyfin and Emby** on their own page: from VOD categories (same names become one collection, each can be renamed), your own collections picked from the poster browser, plus *On my watchlist*, *New arrivals*, *Top rated* and *New episodes* from the source's own data. [Rotatarr](https://github.com/Ehnkode/rotatarr) can rotate them on the home screen.
+- **Collections for Plex, Jellyfin and Emby** on their own page: from VOD categories (same names become one collection, each can be renamed), your own collections picked from the posters or with *Select titles*, plus *On my watchlist*, *New arrivals*, *Top rated* and *New episodes* from the source's own data. [Rotatarr](https://github.com/Ehnkode/rotatarr) can rotate them on the home screen.
 - **Watchlist mode:** titles on your Plex watchlist or a public Trakt list show up by themselves.
 - **Versions:** the same movie in several languages or in 4K becomes one movie with versions (optional).
-- **Web UI:** dashboard with live activity (what plays on which media server), poster browser with a detail window (series by season, every episode playable) and a pop-out player (plays what your browser can play, no transcoding), category rules grouped the way your source names them, logs and update notice.
+- **Web UI:** dashboard with live activity (what plays on which media server), poster browser with a detail window (series by season, every episode playable) and a pop-out player (plays what your browser can play, no transcoding), category rules grouped the way your source names them, settings with one page per topic, logs and update notice.
 - **Automatic scans** for Plex, Jellyfin and Emby, and a **.strm export** for Jellyfin, Emby and Kodi.
 
 ## Quick start (Docker)
@@ -138,7 +140,7 @@ Plex / Jellyfin ──read──▶ rclone mount (in Mountarr) ──HTTP──�
 2. **Sizes:** each file is probed once, titles you picked first. New titles keep their first megabytes in the header cache right away. Results survive a source that re-numbers its streams.
 3. **Listing:** the built-in rclone reads plain HTML directory listings. Only files with a known size are listed.
 4. **Header cache:** media analysis reads the start of a file (1 to 8 MB, learned from what scanners read) and its index at the end. Both are kept in `/data/cache`, so a scan needs about one request per file and a rescan none. When the cache is full, warmed parts nobody read go first, then the least recently used.
-5. **Warm-up:** after 30 s without reads, one connection fills the cache: new titles, the next episodes of what you watched lately (with `PLEX_URL`/`PLEX_TOKEN` or Jellyfin/Emby set, only what they really played, not their analysis), watchlist and picked titles, movies and first episodes, then the rest. The end is only fetched from where the index starts (MKV cues, MP4 index). It uses at most 80 % of the cache, never pushes out what was really read and warms each file once.
+5. **Warm-up:** after 30 s without reads, one connection fills the cache: new titles, the next episodes of what you watched lately (with `PLEX_URL`/`PLEX_TOKEN` or Jellyfin/Emby set, only what they really played, not their analysis), watchlist and picked titles, movies and first episodes, then the rest. The end is only fetched from where media analysis starts reading there (MKV cues, tags and attachments, MP4 index). It uses at most 80 % of the cache, never pushes out what was really read and warms each file once.
 6. **Playback:** a client range is fetched as a series of closed upstream ranges (`CHUNK_MB`), each read to the end. A seek cancels the older request. One connection always stays free for playback, and readers above `CONNECTION_LIMIT` wait for a slot.
 7. **.strm (optional):** one small file per title, pointing at the source or at Mountarr.
 
@@ -146,7 +148,8 @@ Plex / Jellyfin ──read──▶ rclone mount (in Mountarr) ──HTTP──�
 
 - **Connection limit:** set `CONNECTION_LIMIT` to the streams your source really has free for Mountarr. The cache warm-up uses one connection, and only while nothing else is read.
 - **Request volume:** each file's size is looked up once, paced over hours. If your source limits requests, keep the defaults.
-- **Tested with Dispatcharr.** Other Xtream Codes servers should work too, if not please open an issue with the log.
+- **Best with [Dispatcharr](https://github.com/Dispatcharr/Dispatcharr)** in front of your provider. A provider's Xtream login works directly too, with less reliable title matching. If something doesn't work, please open an issue with the log.
+- **Patchy source data:** a broken entry in the source's lists is skipped instead of stopping the catalog, and missing episode numbers, odd ratings or dates are read as well as they can be.
 - **Set `UI_PASSWORD`** if the port is reachable by anyone but you.
 
 ## Development
