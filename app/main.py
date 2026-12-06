@@ -868,6 +868,13 @@ class HeaderCache:
 HC = HeaderCache()
 
 
+def media_stem(path):
+    """File name without folder, extension and URL quoting: a media server playing
+    "/x/Movies/A (2020)/A (2020).mkv", ".../A (2020).strm" or "http://…/A%20(2020).mkv" plays the same file."""
+    name = urllib.parse.unquote(str(path or "").split("?")[0]).replace("\\", "/").rsplit("/", 1)[-1]
+    return os.path.splitext(name)[0].lower()
+
+
 class Activity:
     """What is being read right now, for the dashboard: playback, media scans, prefetch and
     size lookups, plus the last few finished ones."""
@@ -880,10 +887,10 @@ class Activity:
         self.lock = threading.Lock()
         self.now = {}
         self.last_busy = time.time()  # last read other than the warm-up
-        self.recent = deque(maxlen=12)
+        self.recent = deque(maxlen=30)
         self.seq = 0
-        self.runs = {}  # path -> [start, end] of reading it without a longer break
-        self.watching = {}  # path -> when the media server last said it is played
+        self.runs = {}  # path -> [start, end, bytes] of reading it without a longer break
+        self.plays = {}  # path -> {"since", "seen": when the media server last said so, "bytes", "server"}
         self.sessions = (0.0, None)  # (when asked, file names the media server plays, None: unknown)
         self.ask_lock = threading.Lock()
 
@@ -920,9 +927,9 @@ class Activity:
 
     @staticmethod
     def _played_files():
-        """File names Plex or Jellyfin/Emby play right now, None when neither is set up or answers.
-        Their own analysis (thumbnails, intro/credits markers, loudness) is no playback session."""
-        names, asked = set(), False
+        """Files Plex or Jellyfin/Emby play right now: {media_stem: server name}, None when neither is
+        set up or answers. Their own analysis (thumbnails, intro/credits markers, loudness) is no playback session."""
+        names, asked = {}, False
         if C.plex_url and C.plex_token:
             try:
                 url = f"{C.plex_url}/status/sessions?{urllib.parse.urlencode({'X-Plex-Token': C.plex_token})}"
@@ -933,7 +940,7 @@ class Activity:
                 for m in mc.get("Metadata") or []:
                     for media in m.get("Media") or []:
                         for part in media.get("Part") or []:
-                            names.add(os.path.basename(part.get("file") or ""))
+                            names[media_stem(part.get("file"))] = "Plex"
                 asked = True
             except Exception as e:
                 dlog("Plex sessions not read:", type(e).__name__)
@@ -943,16 +950,21 @@ class Activity:
                     "X-Emby-Token": C.jellyfin_api_key, "User-Agent": USER_AGENT,
                     "Authorization": f'MediaBrowser Token="{C.jellyfin_api_key}"'})
                 with urllib.request.urlopen(req, timeout=5) as r:
-                    for ses in json.loads(r.read() or b"[]"):
-                        names.add(os.path.basename(((ses or {}).get("NowPlayingItem") or {}).get("Path") or ""))
+                    sessions = json.loads(r.read() or b"[]")
+                name = jellyfin_name()
+                for ses in sessions:
+                    item = (ses or {}).get("NowPlayingItem") or {}
+                    names[media_stem(item.get("Path"))] = name  # a .strm file or a URL with .strm export
+                    for src in item.get("MediaSources") or []:
+                        names[media_stem((src or {}).get("Path"))] = name
                 asked = True
             except Exception as e:
                 dlog("Jellyfin/Emby sessions not read:", type(e).__name__)
-        names.discard("")
+        names.pop("", None)
         return names if asked else None
 
     def played(self, path):
-        """True/False: the media server does or doesn't play `path` right now, None: can't tell.
+        """The name of the media server that plays `path` right now, False: none does, None: can't tell.
         Asked at most every 10 s, the answer serves all reads in between (one question at a time)."""
         with self.ask_lock:
             t, names = self.sessions
@@ -961,7 +973,54 @@ class Activity:
                 self.sessions = (time.time(), names)
         if names is None:
             return None
-        return os.path.basename(path) in names
+        return names.get(media_stem(path)) or False
+
+    def peek(self, path):
+        """played() from the last answer, without waiting: an older one is renewed in the background."""
+        t, names = self.sessions
+        if time.time() - t > 10 and self.ask_lock.acquire(blocking=False):
+            def ask():
+                try:
+                    self.sessions = (time.time(), self._played_files())
+                finally:
+                    self.ask_lock.release()
+            threading.Thread(target=ask, daemon=True).start()
+        return None if names is None else names.get(media_stem(path)) or False
+
+    def _playing(self, path, server, start, read, t):
+        """The media server plays `path`: one playback while it keeps doing so (2 min of grace)."""
+        pl = self.plays.get(path)
+        if not pl or t - pl["seen"] > 120:
+            pl = self.plays[path] = {"since": start, "seen": t, "bytes": read, "server": server or ""}
+            self.plays = {k: v for k, v in self.plays.items() if t - v["seen"] < 600}
+        pl["seen"], pl["server"] = max(pl["seen"], t), server or pl["server"]
+        return pl
+
+    _meta = {}  # path -> meta(path), looked up once per file
+
+    @classmethod
+    def meta(cls, path):
+        """Kind, title key, poster and size of a file in the tree, for the dashboard."""
+        cache = cls._meta
+        m = cache.get(path)
+        if m is None:
+            parts = path.split("/")
+            kind = "series" if parts[0] == C.series_dir else "movie"
+            folder = parts[1] if len(parts) > 2 else os.path.splitext(parts[-1])[0]
+            tag = re.search(r"\{tmdb-(\d+)\}", folder)
+            key = kind[0] + ":" + re.sub(r"\s*\{tmdb-\d+\}", "", folder).strip().lower()
+            with S.lock:
+                items = S.movies if kind == "movie" else S.series
+                size = S.sizes.get((S.files.get(path) or {}).get("key"))
+            near = [it for it in items if tag and str(it.get("tmdb") or "") == tag.group(1)]
+            hit = [it for it in near or items if S.title_key(kind, it) == key]
+            art = next((it for it in hit if it.get("img")), None)
+            m = {"kind": kind, "key": key if hit else "", "size": size,
+                 "poster": f"api/poster/{kind}/{urllib.parse.quote(str(art['id']))}" if art else ""}
+            if len(cache) > 200:
+                cache.clear()
+            cache[path] = m
+        return m
 
     def end(self, aid):
         with self.lock:
@@ -976,11 +1035,11 @@ class Activity:
                 p = a["path"]
                 r = self.runs.get(p)
                 if r and a["start"] - r[1] < 30:
-                    r[1] = max(r[1], a["end"])
+                    r[1], r[2] = max(r[1], a["end"]), r[2] + a["bytes"]
                 else:
                     self.runs = {k: v for k, v in self.runs.items() if a["end"] - v[1] < 60}
-                    r = self.runs[p] = [a["start"], a["end"]]
-                run = r[1] - r[0]
+                    r = self.runs[p] = [a["start"], a["end"], a["bytes"]]
+                run = (r[1] - r[0], r[0], r[2])
         if a["kind"] in ("play", "scan") and "at" in a:
             at, size = a["at"], a.get("size") or 0
             dlog(f"Read {self.title(a['path'])}: from byte {at:,} of {size:,}, {a['bytes']:,} bytes sent, "
@@ -991,16 +1050,20 @@ class Activity:
             else:
                 # asking the media server takes up to seconds: not in the reader's thread, whose
                 # connection carries the next read
-                threading.Thread(target=self._classify, args=(a, run), daemon=True).start()
+                threading.Thread(target=self._classify, args=(a, *run), daemon=True).start()
                 return
         self._finish(a)
 
-    def _classify(self, a, run):
+    def _classify(self, a, run, start, read):
         """Long reads come from players and from the media server's own analysis: only what it
         really plays (or, with no media server to ask, reads for minutes) is playback."""
         seen = self.played(a["path"])
         if seen if seen is not None else run >= self.LONG:
-            self.watching[a["path"]] = a["end"]
+            with self.lock:
+                pl = self.plays.get(a["path"])
+                if pl and a["end"] - pl["seen"] <= 120:
+                    pl["bytes"] += a["bytes"]
+                self._playing(a["path"], seen if isinstance(seen, str) else "", start, read, a["end"])
             WARM.saw_play(a["path"])
         else:
             a["kind"] = "analysis"
@@ -1029,8 +1092,15 @@ class Activity:
         t = time.time()
         with self.lock:
             now = sorted(self.now.values(), key=lambda a: a["start"])
-            recent = [a for a in self.recent if t - a["end"] < 120]  # older lines only clutter the view
-            watching = {p for p, w in self.watching.items() if t - w < 120}
+            recent = [a for a in self.recent if t - a["end"] < 900]  # older lines only clutter the view
+            for a in now:  # a long read in progress: does the media server play it?
+                seen = self.peek(a["path"]) if a["kind"] == "play" and a["bytes"] >= self.BIG else None
+                if seen:
+                    r = self.runs.get(a["path"])
+                    cont = r and a["start"] - r[1] < 30
+                    self._playing(a["path"], seen, r[0] if cont else a["start"], r[2] if cont else 0, t)
+            plays = {p: dict(v) for p, v in self.plays.items() if t - v["seen"] < 120}
+            watching = set(plays)
 
         def row(a, done):
             label = self.LABEL.get(a["kind"], a["kind"])
@@ -1048,7 +1118,12 @@ class Activity:
             if k not in seen:
                 seen.add(k)
                 rows.append(row(a, False))
-        return {"now": rows, "recent": [row(a, True) for a in recent[:8]]}
+        playing = []
+        for p, pl in sorted(plays.items(), key=lambda x: x[1]["since"]):
+            live = [a for a in now if a["path"] == p and a["kind"] == "play"]
+            playing.append({"title": self.title(p), "path": p, "server": pl["server"], "seconds": round(t - pl["since"]),
+                            "bytes": pl["bytes"] + sum(a["bytes"] for a in live), **self.meta(p)})
+        return {"now": rows, "recent": [row(a, True) for a in recent[:20]], "playing": playing}
 
 
 ACT = Activity()
@@ -2272,41 +2347,55 @@ def plex_json(method, path, **params):
 
 
 class Collections:
-    """Plex collections from VOD categories, plus "On my watchlist".
-    Mountarr only touches collections it created itself (remembered in /data/collections.json),
-    so tools such as Rotatarr or Kometa can show and rotate them like any other collection."""
+    """Collections in Plex and in Jellyfin/Emby: from VOD categories, the watchlist, the source's data
+    and your own picks. Mountarr only touches collections it created itself (remembered in
+    /data/collections.json and collections_jellyfin.json), so tools such as Rotatarr or Kometa can show
+    and rotate them like any other collection."""
     EVERY = 3600
     BATCH = 100  # item ids per request, keeps the URL short
 
     def __init__(self):
         self.mine = {}  # our id ("movie:c:action", "wl:series", "auto:top_movies") -> {"key", "title", "sid"}
         self.counts = {}  # our id -> titles found in Plex at the last run
+        self.mine_jf, self.counts_jf = {}, {}  # the same for Jellyfin/Emby: our id -> {"key", "title"}
         self.wake = threading.Event()
-        self.status = ""
+        self.status = self.status_jf = ""
         self.last = 0.0
 
     @property
     def file(self):
         return os.path.join(C.data_dir, "collections.json")
 
+    @property
+    def file_jf(self):
+        return os.path.join(C.data_dir, "collections_jellyfin.json")
+
     def load(self):
-        try:
-            with open(self.file, encoding="utf-8") as f:
-                self.mine = json.load(f)
-        except (OSError, ValueError):
-            self.mine = {}
+        for attr, path in (("mine", self.file), ("mine_jf", self.file_jf)):
+            try:
+                with open(path, encoding="utf-8") as f:
+                    setattr(self, attr, json.load(f))
+            except (OSError, ValueError):
+                setattr(self, attr, {})
 
     def save(self):
         write_json(self.file, self.mine)
+        if self.mine_jf or os.path.exists(self.file_jf):
+            write_json(self.file_jf, self.mine_jf)
+
+    @staticmethod
+    def servers():
+        """The media servers collections go to."""
+        return [n for n, on in (("plex", C.plex_url and C.plex_token), ("jellyfin", C.jellyfin_url and C.jellyfin_api_key)) if on]
 
     # collections from the source's own data: id -> (kind, default title)
     AUTO = {"new_movies": ("movie", "New arrivals"), "top_movies": ("movie", "Top rated"),
             "new_episodes": ("series", "New episodes")}
     NEW_DAYS, EPISODE_DAYS, TOP = 30, 14, 100
 
-    @staticmethod
-    def enabled():
-        return bool(C.plex_url and C.plex_token and (
+    @classmethod
+    def enabled(cls):
+        return bool(cls.servers() and (
             any(C.collection_categories.get(k) for k in ("movie", "series")) or C.collection_watchlist
             or C.collection_auto or any(c.get("on", True) for c in C.collection_custom.values())))
 
@@ -2417,22 +2506,17 @@ class Collections:
             if not items or start >= int(mc.get("totalSize") or mc.get("size") or 0):
                 return by_tmdb, by_title
 
-    def wanted(self, kind, by_tmdb, by_title):
-        """Our collection id -> (title, set of Plex ratingKeys)."""
+    def wanted(self, kind, find, counts, mine=None):
+        """Our collection id -> (title, set of the media server's item keys). `find` gives the key of a
+        catalog entry, None while the server doesn't have it yet (added on a later run)."""
         out = {}
         for cid, g in self.plan(kind).items():
-            keys = set()
-            for it in g["items"]:
-                t = str(it.get("tmdb") or "").strip()
-                key = by_tmdb.get(t) if t and t != "0" else None
-                key = key or by_title.get(S.title_key(kind, it))
-                if key:  # else not in Plex yet: added on a later run
-                    keys.add(key)
-            self.counts[cid] = len(keys)
+            keys = {k for k in map(find, g["items"]) if k}
+            counts[cid] = len(keys)
             # collections made by 1.5 were kept per category id: carry them over instead of a new one
-            for old in [f"{kind}:{c}" for c in g["cats"]]:
-                if cid not in self.mine and old in self.mine:
-                    self.mine[cid] = self.mine.pop(old)
+            for old in [f"{kind}:{c}" for c in g["cats"]] if mine is not None else []:
+                if cid not in mine and old in mine:
+                    mine[cid] = mine.pop(old)
                     self.save()
             if keys:
                 out[cid] = (g["title"], keys)
@@ -2457,7 +2541,8 @@ class Collections:
                              "source": g["source"], "on": g["on"], "auto": cid.startswith("auto:"),
                              "own": cid.startswith("my:"),
                              "titles": len({S.title_key(kind, it) for it in g["items"]}),
-                             "in_plex": self.counts.get(cid) if cid in self.mine else None})
+                             "in_plex": self.counts.get(cid) if cid in self.mine else None,
+                             "in_jf": self.counts_jf.get(cid) if cid in self.mine_jf else None})
         rank = {"my": 1, "wl": 2, "auto": 3}  # categories, own collections, watchlist, automatic ones
         rows.sort(key=lambda r: (rank.get(r["id"].split(":")[0], 0), r["kind"] != "movie", r["title"].casefold()))
         return rows
@@ -2487,6 +2572,7 @@ class Collections:
                 "own": cid.startswith("my:"), "auto": cid.startswith("auto:"), "source": ", ".join(dict.fromkeys(g["source"]))
                 if isinstance(g["source"], list) else g["source"], "cats": g["cats"],
                 "in_plex": self.counts.get(cid) if cid in self.mine else None,
+                "in_jf": self.counts_jf.get(cid) if cid in self.mine_jf else None,
                 "total": len(out), "items": out[:400], "missing": len(missing)}
 
     def of_title(self, kind, key):
@@ -2588,7 +2674,12 @@ class Collections:
             sid = S.plex_sections.get(top)
             if not sid:
                 continue
-            for cid, (title, keys) in self.wanted(kind, *self._plex_items(sid, kind)).items():
+            by_tmdb, by_title = self._plex_items(sid, kind)
+
+            def find(it, kind=kind):
+                t = str(it.get("tmdb") or "").strip()
+                return (by_tmdb.get(t) if t and t != "0" else None) or by_title.get(S.title_key(kind, it))
+            for cid, (title, keys) in self.wanted(kind, find, self.counts, self.mine).items():
                 want_all[cid] = (title, keys, sid, kind)
         made = 0
         for cid, (title, keys, sid, kind) in want_all.items():
@@ -2635,24 +2726,121 @@ class Collections:
         if made:
             log(f"Plex: {made} collections created, {len(want_all)} kept up to date")
 
+    @staticmethod
+    def _jf_user():
+        """An administrator: Jellyfin and Emby list a collection's titles only for a user."""
+        users = jellyfin_json("GET", "/Users") or []
+        admin = [u for u in users if (u.get("Policy") or {}).get("IsAdministrator")]
+        if not (admin or users):
+            raise RuntimeError("no user on the server")
+        return str((admin or users)[0]["Id"])
+
+    @staticmethod
+    def _jf_pages(uid, **params):
+        """All items of one query, 500 at a time."""
+        start = 0
+        while True:
+            r = jellyfin_json("GET", "/Items", userId=uid, StartIndex=start, Limit=500, **params) or {}
+            items = r.get("Items") or []
+            yield from items
+            start += len(items)
+            if not items or start >= int(r.get("TotalRecordCount") or 0):
+                return
+
+    def _jf_items(self, uid, kind):
+        """{our title key: item id} from the folder names (Mountarr's own, the surest match),
+        {tmdb id: item id} and {title key: item id} from the server's metadata."""
+        by_folder, by_tmdb, by_title = {}, {}, {}
+        for it in self._jf_pages(uid, Recursive="true", IncludeItemTypes="Movie" if kind == "movie" else "Series",
+                                 Fields="ProviderIds,Path,ProductionYear"):
+            iid = str(it.get("Id") or "")
+            parts = str(it.get("Path") or "").replace("\\", "/").rstrip("/").split("/")
+            # a movie's path is its file, a series' path its folder; folder names have dots ("Mr. Robot")
+            folder = parts[-2] if kind == "movie" and len(parts) > 1 else parts[-1]
+            folder = re.sub(r"\s*\{tmdb-\d+\}", "", urllib.parse.unquote(folder)).strip().lower()
+            if folder:
+                by_folder.setdefault(f"{kind[0]}:{folder}", iid)
+            for k, v in (it.get("ProviderIds") or {}).items():
+                if k.lower() == "tmdb" and str(v).strip():
+                    by_tmdb.setdefault(str(v).strip(), iid)
+            if it.get("Name"):
+                tt, yy = title_year(re.sub(r"\s*\{tmdb-\d+\}", "", it["Name"]), it.get("ProductionYear"), None)
+                by_title.setdefault(f"{kind[0]}:{base_name(tt, yy).lower()}", iid)
+        return by_folder, by_tmdb, by_title
+
+    def sync_jf(self):
+        jellyfin_name()
+        uid = self._jf_user()
+        want_all = {}
+        for kind, on in (("movie", C.enable_movies), ("series", C.enable_series)):
+            if not on:
+                continue
+            by_folder, by_tmdb, by_title = self._jf_items(uid, kind)
+
+            def find(it, kind=kind):
+                key, t = S.title_key(kind, it), str(it.get("tmdb") or "").strip()
+                return by_folder.get(key) or (by_tmdb.get(t) if t and t != "0" else None) or by_title.get(key)
+            want_all.update(self.wanted(kind, find, self.counts_jf))
+        exists = {str(b.get("Id")) for b in self._jf_pages(uid, Recursive="true", IncludeItemTypes="BoxSet")}
+        made = 0
+        for cid, (title, keys) in want_all.items():
+            mine = self.mine_jf.get(cid)
+            if mine and mine["key"] not in exists:
+                mine = None  # deleted on the server: make it again
+            if mine:
+                have = {str(i.get("Id")) for i in self._jf_pages(uid, ParentId=mine["key"])}
+            else:
+                keys_l = sorted(keys)
+                key = str((jellyfin_json("POST", "/Collections", Name=title, Ids=",".join(keys_l[:self.BATCH])) or {}).get("Id") or "")
+                if not key:
+                    continue
+                mine = self.mine_jf[cid] = {"key": key, "title": title}
+                have = set(keys_l[:self.BATCH])
+                made += 1
+                self.save()
+            add, drop = sorted(keys - have), sorted(have - keys)
+            for i in range(0, len(add), self.BATCH):
+                jellyfin_json("POST", f"/Collections/{mine['key']}/Items", Ids=",".join(add[i:i + self.BATCH]))
+            for i in range(0, len(drop), self.BATCH):
+                jellyfin_json("DELETE", f"/Collections/{mine['key']}/Items", Ids=",".join(drop[i:i + self.BATCH]))
+            if mine.get("title") != title:  # renamed: the server takes its whole item back with the new name
+                item = jellyfin_json("GET", f"/Users/{uid}/Items/{mine['key']}")
+                item["Name"] = title
+                jellyfin_json("POST", f"/Items/{mine['key']}", item)
+                mine["title"] = title
+                self.save()
+        for cid in [c for c in self.mine_jf if c not in want_all]:  # switched off, or nothing left in it
+            if self.mine_jf[cid]["key"] in exists:
+                jellyfin_json("DELETE", f"/Items/{self.mine_jf[cid]['key']}")
+            del self.mine_jf[cid]
+            self.save()
+        self.status_jf = f"{len(want_all)} collections"
+        if made:
+            log(f"{jellyfin_name()}: {made} collections created, {len(want_all)} kept up to date")
+
     def info(self):
-        return {"on": self.enabled(), "status": self.status, "last": self.last,
-                "collections": sorted(v["title"] for v in self.mine.values()), "list": self.overview()}
+        return {"on": self.enabled(), "status": self.status, "status_jf": self.status_jf, "last": self.last,
+                "collections": sorted({v["title"] for v in [*self.mine.values(), *self.mine_jf.values()]}),
+                "list": self.overview()}
 
     def loop(self):
         self.load()
         self.wake.wait(60)  # let the catalog load first
         self.wake.clear()
         while True:
-            if self.enabled() or self.mine:
-                try:
-                    if C.plex_url and C.plex_token:
-                        self.sync()
+            for server in self.servers():
+                if self.enabled() or (self.mine if server == "plex" else self.mine_jf):  # or ours to clean up
+                    try:
+                        self.sync() if server == "plex" else self.sync_jf()
                         self.last = time.time()
-                except Exception as e:
-                    where = getattr(e, "where", "")
-                    self.status = f"failed ({getattr(e, 'code', None) or type(e).__name__}{', ' + where if where else ''})"
-                    log("Plex collections:", self.status)
+                    except Exception as e:
+                        where = getattr(e, "where", "")
+                        status = f"failed ({getattr(e, 'code', None) or type(e).__name__}{', ' + where if where else ''})"
+                        if server == "plex":
+                            self.status = status
+                        else:
+                            self.status_jf = status
+                        log(f"{'Plex' if server == 'plex' else jellyfin_name()} collections:", status)
             self.wake.wait(self.EVERY)
             self.wake.clear()
 
@@ -2682,13 +2870,41 @@ def plex_scan(paths):
     return True
 
 
-def jellyfin_post(path, body=None):
-    data = json.dumps(body).encode() if body is not None else b""
-    req = urllib.request.Request(f"{C.jellyfin_url}{path}", data=data, method="POST", headers={
-        "Content-Type": "application/json", "X-Emby-Token": C.jellyfin_api_key,
+def jellyfin_json(method, path, body=None, timeout=60, **params):
+    """Jellyfin and Emby share this API. Both headers: Emby reads X-Emby-Token, newer Jellyfin only
+    the Authorization one."""
+    url = f"{C.jellyfin_url}{path}" + (f"?{urllib.parse.urlencode(params, safe=',')}" if params else "")
+    data = json.dumps(body).encode() if body is not None else b"" if method == "POST" else None
+    req = urllib.request.Request(url, data=data, method=method, headers={
+        "Content-Type": "application/json", "Accept": "application/json", "X-Emby-Token": C.jellyfin_api_key,
         "Authorization": f'MediaBrowser Token="{C.jellyfin_api_key}"', "User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        r.read()
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw = r.read()
+    except urllib.error.HTTPError as e:
+        e.where = f"{method} {path}"  # which call the server refused, for the log
+        raise
+    return json.loads(raw) if raw.strip() else {}
+
+
+def jellyfin_post(path, body=None):
+    jellyfin_json("POST", path, body)
+
+
+_JF_NAMES = {}
+
+
+def jellyfin_name(ask=True):
+    """"Jellyfin" or "Emby": they share the API, only Jellyfin names itself in /System/Info/Public.
+    ask=False: only what an earlier question found out, never waits for the server."""
+    url = C.jellyfin_url
+    if url not in _JF_NAMES and ask:
+        try:
+            product = str(jellyfin_json("GET", "/System/Info/Public", timeout=5).get("ProductName") or "")
+            _JF_NAMES[url] = "Jellyfin" if "jellyfin" in product.lower() else "Emby"
+        except Exception:
+            pass
+    return _JF_NAMES.get(url, "Jellyfin/Emby")
 
 
 def jellyfin_scan(paths):
@@ -2696,10 +2912,10 @@ def jellyfin_scan(paths):
     if C.jellyfin_library_path and len(paths) <= 500:
         jellyfin_post("/Library/Media/Updated", {"Updates": [
             {"Path": f"{C.jellyfin_library_path}/{p}", "UpdateType": "Created"} for p in paths]})
-        log(f"Jellyfin/Emby: reported {len(paths)} new folder(s)")
+        log(f"{jellyfin_name()}: reported {len(paths)} new folder(s)")
     else:
         jellyfin_post("/Library/Refresh")
-        log(f"Jellyfin/Emby: library refresh triggered ({len(paths)} new folder(s))")
+        log(f"{jellyfin_name()}: library refresh triggered ({len(paths)} new folder(s))")
     return True
 
 
@@ -3562,7 +3778,10 @@ def api_get(name, q):
     if name == "title":  # the detail window of a poster
         return title_details("series" if q.get("kind") == "series" else "movie", q.get("key", ""))
     if name == "collections_page":
-        return {"list": COL.overview(), "status": COL.status, "plex": bool(C.plex_url and C.plex_token)}
+        servers = COL.servers()
+        return {"list": COL.overview(), "status": COL.status, "status_jf": COL.status_jf, "plex": "plex" in servers,
+                "jellyfin": "jellyfin" in servers,
+                "jf_name": jellyfin_name(ask=False) if "jellyfin" in servers else ""}
     if name == "collection":
         return COL.titles(q.get("id", ""))
     if name == "custom_collections":  # our own collections, for the poster browser
@@ -3791,7 +4010,7 @@ def status():
             "connection_limit": C.connection_limit, "probe_workers": C.probe_workers,
             "probes_per_minute": round(S.probed_total / max(1.0, (time.time() - S.started) / 60), 1),
             "plex_pending_folders": len(S.plex_new) if C.scan_enabled else None,
-            "scan_targets": [n for n, on in (("Plex", C.plex_enabled), ("Jellyfin/Emby", C.jellyfin_enabled)) if on],
+            "scan_targets": [n for n, on in (("Plex", C.plex_enabled), (jellyfin_name(ask=False), C.jellyfin_enabled)) if on],
             "latest_version": latest or None,
             "update_available": bool(latest) and version_tuple(latest) > version_tuple(VERSION),
             "last_catalog_refresh": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(S.last_catalog))

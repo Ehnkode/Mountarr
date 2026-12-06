@@ -197,6 +197,20 @@ class TestPlaybackOrAnalysis(unittest.TestCase):
         self.assertEqual(self.read(400, None), "play")
 
 
+class TestMediaStem(unittest.TestCase):
+    """What a media server says it plays matches the file Mountarr serves, also through .strm files."""
+
+    def test_same_file(self):
+        mine = M.media_stem("Movies/A Film (2020) {tmdb-1}/A Film (2020) {tmdb-1}.mkv")
+        for theirs in ("/x/Movies/A Film (2020) {tmdb-1}/A Film (2020) {tmdb-1}.mkv",
+                       "/strm/Movies/A Film (2020) {tmdb-1}/A Film (2020) {tmdb-1}.strm",
+                       "http://10.0.0.2:8899/tok/Movies/A%20Film%20(2020)%20%7Btmdb-1%7D/A%20Film%20(2020)%20%7Btmdb-1%7D.mkv?x=1",
+                       "D:\\Media\\A Film (2020) {tmdb-1}\\A Film (2020) {tmdb-1}.mkv"):
+            self.assertEqual(M.media_stem(theirs), mine, theirs)
+        self.assertNotEqual(M.media_stem("/x/Movies/B (2021)/B (2021).mkv"), mine)
+        self.assertEqual(M.media_stem(None), "")
+
+
 class TestWriteJson(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()

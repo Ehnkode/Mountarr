@@ -41,7 +41,7 @@ class AppCase(unittest.TestCase):
         H.head_supported, H.broken_ids, H.stall_on_abort, H.id_offset = False, set(), 0, 0
         H.busy_ids, H.sizes = set(), {}
         H.stalled_until, H.requests, H.posts = 0.0, [], []
-        H.colls, H.plex_calls = {}, []
+        H.colls, H.plex_calls, H.jf_colls, H.jf_calls = {}, [], {}, []
         self.mock = mock_xtream.start()
         self.data = tempfile.mkdtemp()
         self.start_app()
@@ -667,7 +667,42 @@ class TestJellyfin(AppCase):
         paths = [u["Path"] for p in posts for u in p[2]["Updates"]]
         self.assertTrue(all(p.startswith("/vod/") for p in paths))
         self.assertIn("/vod/Movies/Other Film (2019)", paths)
-        self.assertEqual(self.status()["scan_targets"], ["Jellyfin/Emby"])
+        self.assertEqual(self.status()["scan_targets"], ["Jellyfin"])  # named by the server itself
+
+    api, wait_for = TestWebUI.api, TestWebUI.wait_for
+
+    def test_collections(self):
+        """The same collections as in Plex, for Jellyfin and Emby."""
+        self.wait_sizes(6)
+        H = mock_xtream.MockHandler
+        self.api("categories", {"kind": "movie", "id": "6", "collection": True})   # English: 2, 3, 4
+        self.api("categories", {"kind": "series", "id": "7", "collection": True})  # Shows
+        self.wait_for(lambda: len(H.jf_colls) == 2)
+        by_name = {c["Name"]: c for c in H.jf_colls.values()}
+        self.assertEqual(by_name["English"]["items"], {"jm1", "jm2"})  # by TMDB id and by folder
+        self.assertEqual(by_name["Shows"]["items"], {"js1"})  # by title and year
+        page = self.api("collections_page")
+        self.assertEqual((page["plex"], page["jellyfin"], page["jf_name"]), (False, True, "Jellyfin"))
+        self.assertEqual(next(r for r in page["list"] if r["id"] == "movie:c:english")["in_jf"], 2)
+        # a title taken out of the library leaves the collection, a new name is taken over
+        key = self.api("titles?kind=movie&q=other")["items"][0]["key"]
+        self.api("titles", {"key": key, "action": "exclude"})
+        self.api("collections", {"id": "movie:c:english", "title": "Films"})
+        self.api("action", {"action": "collections"})
+        eng = by_name["English"]
+        self.wait_for(lambda: (eng["Name"], eng["items"]) == ("Films", {"jm1"}))
+        # deleted on the server: made again
+        del H.jf_colls[next(k for k, c in H.jf_colls.items() if c is eng)]
+        self.api("action", {"action": "collections"})
+        self.wait_for(lambda: sorted(c["Name"] for c in H.jf_colls.values()) == ["Films", "Shows"])
+        # switched off: only our collection is deleted
+        H.jf_colls["x1"] = {"Name": "Someone else's", "items": {"jm1"}}
+        self.api("categories", {"kind": "movie", "id": "6", "collection": False})
+        self.wait_for(lambda: "Films" not in [c["Name"] for c in H.jf_colls.values()])
+        self.assertIn("x1", H.jf_colls)
+        self.assertEqual(self.api("settings")["_readonly"]["collections"]["collections"], ["Shows"])
+        self.assertFalse(any(m == "GET" and p == "/Items" and "ParentId" in q and "userId" not in q
+                             for m, p, q in H.jf_calls))
 
 
 def _mounted(path):
@@ -860,6 +895,23 @@ class TestWarmup(AppCase):
         line = self.read_line()
         self.assertEqual((line["kind"], line["label"]), ("analysis", "Analysis"))
         self.assertFalse(os.path.exists(os.path.join(self.data, "played.json")))
+
+    def test_jellyfin_playback(self):
+        """Jellyfin and Emby name what they play in /Sessions: such a read is playback."""
+        H = mock_xtream.MockHandler
+        H.jf_playing = ["/vod/TV Shows/My Show (2018) {tmdb-999}/Season 01/My Show (2018) - s01e01.mkv"]
+        self.addCleanup(setattr, H, "jf_playing", [])
+        self.stop_app()
+        self.start_app(WARMUP_QUIET_SECONDS="6", JELLYFIN_URL=f"http://127.0.0.1:{self.mock.server_port}",
+                       JELLYFIN_API_KEY="jfkey")
+        self.wait_sizes(7)
+        D = mock_xtream.DATA
+        self.assertEqual(get(self.url(self.EP), {"Range": "bytes=0-17999999"}, timeout=60)[2], D[:18000000])
+        self.assertEqual(self.read_line()["label"], "Playing")
+        # the dashboard's tile: which server, what title, how much was read
+        p = json.loads(get(self.url("api/activity"))[2])["playing"]
+        self.assertEqual([(x["server"], x["title"], x["kind"], x["key"], x["bytes"]) for x in p],
+                         [("Jellyfin", "My Show (2018) - s01e01", "series", "s:my show (2018)", 18000000)])
 
     def test_off_without_cache(self):
         self.stop_app()

@@ -20,10 +20,10 @@ Media servers want files, an Xtream VOD catalog is a list of stream URLs. `.strm
 - **Built-in mount:** rclone runs inside the container, unmounts cleanly and repairs itself.
 - **Kind to your source:** one connection limit for playback and lookups, one connection always free for playback, no hung sessions after seeks.
 - **Fast library scans:** the start and end of every file are kept in a header cache, so a scan needs about one request per file and a rescan none.
-- **Plex collections** on their own page: from VOD categories (same names become one collection, each can be renamed), your own collections picked from the poster browser, plus *On my watchlist*, *New arrivals*, *Top rated* and *New episodes* from the source's own data. [Rotatarr](https://github.com/Ehnkode/rotatarr) can rotate them on the home screen.
+- **Collections for Plex, Jellyfin and Emby** on their own page: from VOD categories (same names become one collection, each can be renamed), your own collections picked from the poster browser, plus *On my watchlist*, *New arrivals*, *Top rated* and *New episodes* from the source's own data. [Rotatarr](https://github.com/Ehnkode/rotatarr) can rotate them on the home screen.
 - **Watchlist mode:** titles on your Plex watchlist or a public Trakt list show up by themselves.
 - **Versions:** the same movie in several languages or in 4K becomes one movie with versions (optional).
-- **Web UI:** dashboard with live activity, poster browser with a detail window and a pop-out player (plays what your browser can play, no transcoding), category rules grouped the way your source names them, logs and update notice.
+- **Web UI:** dashboard with live activity (what plays on which media server), poster browser with a detail window and a pop-out player (plays what your browser can play, no transcoding), category rules grouped the way your source names them, logs and update notice.
 - **Automatic scans** for Plex, Jellyfin and Emby, and a **.strm export** for Jellyfin, Emby and Kodi.
 
 ## Quick start (Docker)
@@ -71,7 +71,7 @@ Map `/mnt/mountarr` into your media server container with **rslave** propagation
 
 ## Jellyfin / Emby / Kodi
 
-You can use the mount exactly as with Plex. For automatic scans of new titles set `JELLYFIN_URL` and `JELLYFIN_API_KEY` (Dashboard → API Keys), plus `JELLYFIN_LIBRARY_PATH` (the mount path as Jellyfin/Emby sees it) so only the new folders are reported. Emby uses the same settings.
+You can use the mount exactly as with Plex. For automatic scans of new titles set `JELLYFIN_URL` and `JELLYFIN_API_KEY` (Dashboard → API Keys), plus `JELLYFIN_LIBRARY_PATH` (the mount path as Jellyfin/Emby sees it) so only the new folders are reported. Emby uses the same settings. With these set, the collections from the Collections page show up in Jellyfin and Emby too, and the dashboard shows what they play.
 
 - Map the parent folder, not `vod` itself: host `/mnt/addons/mountarr` → container `/mountarr`, access mode **Read Only – Slave**. If you map `vod` directly, Jellyfin sees an empty folder after the mount is rebuilt (restart, update, watchdog).
 - Slow start when transcoding: Jellyfin probes files with `-analyzeduration 200M -probesize 1G` and sometimes reads the full gigabyte first. Set `JELLYFIN_FFmpeg__probesize=50M` and `JELLYFIN_FFmpeg__analyzeduration=10M` on the Jellyfin container. Applies to the mount and .strm; direct play is not affected.
@@ -101,7 +101,7 @@ Most settings can also be changed in the web UI. Saved UI settings (`/data/setti
 | `NAME_STRIP_REGEX` | | Regex removed from titles, e.g. `^(?:DE\|EN)\s*-\s*` |
 | `ADD_TMDB_TAG` | `true` | Append `{tmdb-ID}` to folder names when known |
 | `MERGE_VERSIONS` | `false` | Movies with the same TMDB ID go into one folder as versions (`Title (Year) - DE 4K.mkv`) |
-| `COLLECTION_WATCHLIST`, `COLLECTION_WATCHLIST_TITLE` | `false`, `On my watchlist` | Plex collection of the titles on your watchlists |
+| `COLLECTION_WATCHLIST`, `COLLECTION_WATCHLIST_TITLE` | `false`, `On my watchlist` | Collection of the titles on your watchlists |
 | `WATCHLIST_PLEX` | `false` | Include titles from your Plex watchlist in *Only what I pick* mode (uses `PLEX_TOKEN`) |
 | `TRAKT_LIST`, `TRAKT_CLIENT_ID` | | A public Trakt list (user name, `user/list` or a trakt.tv link) used the same way; the client ID comes from trakt.tv/oauth/applications |
 | `CONNECTION_LIMIT` | `2` | Max parallel upstream connections (playback + probing) |
@@ -114,7 +114,7 @@ Most settings can also be changed in the web UI. Saved UI settings (`/data/setti
 | `CATALOG_REFRESH_HOURS` | `6` | How often the catalog is reloaded |
 | `PLEX_URL`, `PLEX_TOKEN`, `PLEX_LIBRARY_PATH` | | Enable automatic partial scans |
 | `PLEX_SECTION_MOVIES`, `PLEX_SECTION_SERIES` | auto | Library IDs, if auto-detection picks the wrong ones |
-| `JELLYFIN_URL`, `JELLYFIN_API_KEY`, `JELLYFIN_LIBRARY_PATH` | | Automatic scans for Jellyfin or Emby |
+| `JELLYFIN_URL`, `JELLYFIN_API_KEY`, `JELLYFIN_LIBRARY_PATH` | | Automatic scans and collections for Jellyfin or Emby |
 | `AUTO_SCAN` | `true` | `false` = only scan when you press the button in the UI (Plex and Jellyfin/Emby) |
 | `PLEX_SCAN_INTERVAL_MINUTES` / `PLEX_SCAN_DELAY_MINUTES` | `30` / `15` | Scan pacing |
 | `STRM_ENABLED`, `STRM_DIR`, `STRM_BASE_URL` | `false`, `/strm`, | .strm export |
