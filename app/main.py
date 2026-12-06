@@ -1226,7 +1226,8 @@ def _vint(b, i, marker=False):
 
 def index_start(head, size):
     """Where the part a media analysis reads at the end of a file starts, found in the cached
-    start: MKV cues and tags (from the SeekHead), the MP4 index (moov) behind the media data.
+    start: MKV cues, tags, attachments and a second SeekHead (all listed in the first one), the
+    MP4 index (moov) behind the media data.
     `size` when nothing at the end is needed (MP4 index in front), None when unknown."""
     try:
         if head[:4] == b"\x1aE\xdf\xa3":  # Matroska
@@ -1260,8 +1261,8 @@ def index_start(head, size):
                                 elif cid == 0x53AC:
                                     pos = int.from_bytes(head[m2:m2 + cn], "big")
                                 m = m2 + cn
-                            if pos is not None and target in (0x1C53BB6B, 0x1254C367):  # Cues, Tags
-                                found.append(seg + pos)
+                            if pos is not None and target != 0x1F43B675:  # all but clusters: cues,
+                                found.append(seg + pos)                    # tags, attachments, ...
                         k = k2 + sn
                     break
                 i = j + n

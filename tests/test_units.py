@@ -45,6 +45,11 @@ class TestIndexStart(unittest.TestCase):
         head, seg = mkv([(b"\x12\x54\xc3\x67", tags), (b"\x1c\x53\xbb\x6b", cues)], self.SIZE)
         self.assertEqual(M.index_start(head, self.SIZE), seg + cues)
 
+    def test_mkv_attachments_at_the_end_count_too(self):
+        cues, cover = self.SIZE - 400_000, self.SIZE - 1_600_000  # e.g. a cover picture behind the cues
+        head, seg = mkv([(b"\x1c\x53\xbb\x6b", cues), (b"\x19\x41\xa4\x69", cover)], self.SIZE)
+        self.assertEqual(M.index_start(head, self.SIZE), seg + cover)
+
     def test_mkv_cues_in_front_or_missing_is_unknown(self):
         head, _ = mkv([(b"\x1c\x53\xbb\x6b", 4000)], self.SIZE)
         self.assertIsNone(M.index_start(head, self.SIZE))
