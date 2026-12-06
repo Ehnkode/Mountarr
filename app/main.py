@@ -28,6 +28,7 @@ Key ideas
     is free: when a player/scanner seeks, the older connection is replaced
     instead of queued.
 """
+import base64
 import calendar
 import contextlib
 import hashlib
@@ -53,7 +54,7 @@ from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "Mountarr"
-VERSION = "1.5.2"
+VERSION = "1.6.0"
 REPO = "Ehnkode/Mountarr"
 
 
@@ -1076,14 +1077,19 @@ class Activity:
             at, size = a["at"], a.get("size") or 0
             dlog(f"Read {self.title(a['path'])}: from byte {at:,} of {size:,}, {a['bytes']:,} bytes sent, "
                  f"{a['src']:,} from the source, {a['end'] - a['start']:.1f}s")
-        if a["kind"] == "play":
-            if a["bytes"] < self.BIG:
-                a["kind"] = "scan"  # a short read past the cached start: a scanner, not a viewer
-            else:
-                # asking the media server takes up to seconds: not in the reader's thread, whose
-                # connection carries the next read
-                threading.Thread(target=self._classify, args=(a, *run), daemon=True).start()
-                return
+        if a["kind"] in ("play", "scan") and a["bytes"] < self.BIG:
+            with self.lock:  # a short read of a file that plays (the cached end, a seek, the stop): part of it
+                pl = self.plays.get(a["path"])
+                if pl and a["start"] - pl["seen"] < 60:
+                    pl["bytes"] += a["bytes"]
+                    a["kind"] = "play"
+                else:
+                    a["kind"] = "scan"  # a short read past the cached start: a scanner, not a viewer
+        elif a["kind"] == "play":
+            # asking the media server takes up to seconds: not in the reader's thread, whose
+            # connection carries the next read
+            threading.Thread(target=self._classify, args=(a, *run), daemon=True).start()
+            return
         self._finish(a)
 
     def _classify(self, a, run, start, read):
@@ -1184,7 +1190,8 @@ def check_size(f, r):
         if C.scan_enabled and f.get("path"):
             with S.lock:  # the media server reads the new file's details at its next partial scan
                 S.plex_new.setdefault("/".join(f["path"].split("/")[:2]), time.time())
-        M.refresh()  # rclone would keep the old size for --attr-timeout
+        if f.get("path"):
+            M.refresh([f["path"].rpartition("/")[0]])  # rclone would list the old size for --dir-cache-time
 
 
 def load_part(f, name, first, stop, turn, used=None):
@@ -1896,7 +1903,8 @@ class State:
         order = sorted(visible, key=lambda p: [x.lower() for x in p.split("/")])
 
         with self.lock:
-            changed = not initial and tree != self.tree
+            # folders whose content changed: rclone's cached listing would hide that for --dir-cache-time
+            stale = [] if initial else [d for d, kids in self.tree.items() if tree.get(d, kids) != kids]
             if C.scan_enabled and not initial:
                 for p in visible - self.visible:
                     parts = p.split("/")
@@ -1905,8 +1913,8 @@ class State:
             self.order = order
             self.order_idx = {p: i for i, p in enumerate(order)}
             self.dirty_tree = self.structure_changed = False
-        if changed:
-            M.refresh()  # the mount's cached folder listings would hide new titles for --dir-cache-time
+        if stale:
+            M.refresh(stale)
         if C.strm_enabled:
             strm_schedule(files)
         dlog(f"Tree rebuilt: {len(files)} files, {len(visible)} visible, {len(pending)} pending")
@@ -2091,6 +2099,9 @@ class Mount:
         self.error = ""
         self.stopping = False
         self.since = 0.0
+        self.rc = None           # (port, password) of rclone's remote control, see refresh()
+        self.rc_lock = threading.Lock()
+        self.stale, self.refreshing, self.rc_failed = set(), False, False
 
     @property
     def point(self):
@@ -2149,7 +2160,7 @@ class Mount:
     def _pipe(self, proc):
         for raw in proc.stderr:
             line = raw.decode(errors="replace").strip()
-            if line:
+            if line and "Serving remote control on" not in line:
                 log("rclone:", line)
 
     def _start(self):
@@ -2164,7 +2175,11 @@ class Mount:
             self._unmount()
         os.makedirs(self.point, exist_ok=True)
         url = f"http://127.0.0.1:{C.port}/" + (f"{urllib.parse.quote(C.auth_token)}/" if C.auth_token else "")
-        env = dict(os.environ, RCLONE_HTTP_URL=url, RCLONE_CONFIG="/dev/null")
+        with socket.socket() as s:  # a free local port for rclone's remote control (refresh())
+            s.bind(("127.0.0.1", 0))
+            self.rc, self.rc_failed = (s.getsockname()[1], os.urandom(16).hex()), False
+        env = dict(os.environ, RCLONE_HTTP_URL=url, RCLONE_CONFIG="/dev/null",
+                   RCLONE_RC_USER="mountarr", RCLONE_RC_PASS=self.rc[1])
         cmd = ["rclone", "mount", ":http:", self.point,
                "--read-only", "--allow-other", "--uid", "99", "--gid", "100", "--umask", "002",
                "--dir-cache-time", "10m", "--attr-timeout", "10m", "--poll-interval", "0",
@@ -2172,7 +2187,7 @@ class Mount:
                "--vfs-read-chunk-size", "32M", "--vfs-read-chunk-size-limit", "512M",
                "--checkers", "4", "--transfers", "2",
                "--timeout", "1m", "--contimeout", "15s", "--low-level-retries", "1",
-               "--log-level", "NOTICE"]
+               "--rc", "--rc-addr", f"127.0.0.1:{self.rc[0]}", "--log-level", "NOTICE"]
         if self._has_flag("--direct-io"):
             cmd.append("--direct-io")  # streamed data skips the page cache: no memory pressure on the host
         self.state, self.error = "starting", ""
@@ -2195,16 +2210,54 @@ class Mount:
             self.proc.terminate()
         self.proc = None
 
-    def refresh(self):
-        """Make rclone drop its cached folder listings (SIGHUP), so a changed tree shows up at once
-        instead of after --dir-cache-time. Only the built-in mount: a host script's rclone is out of
-        reach, there new titles appear after at most 10 minutes."""
+    def refresh(self, dirs=("",)):
+        """Have rclone read these folders of the tree again ("" is the top), so a change shows up
+        at once instead of after --dir-cache-time. Through rclone's remote control (vfs/refresh):
+        a SIGHUP made rclone forget every listing, but a folder the kernel still held from before
+        (--attr-timeout) kept its old listing, so new titles often stayed hidden for 10 minutes.
+        Only the built-in mount: a host script's rclone is out of reach, there new titles appear
+        after at most 10 minutes."""
         p = self.proc
-        if self.state == "mounted" and p and p.poll() is None:
-            try:
-                p.send_signal(signal.SIGHUP)
-            except OSError:
-                pass
+        with self.rc_lock:
+            if self.state != "mounted" or not self.rc or not p or p.poll() is not None:
+                return
+            self.stale.update(dirs)
+            if self.refreshing:
+                return  # the running pass picks these up as well
+            self.refreshing = True
+        threading.Thread(target=self._refresh, daemon=True).start()
+
+    def _refresh(self):
+        while True:
+            with self.rc_lock:
+                dirs, self.stale = sorted(self.stale, key=lambda d: (d.count("/"), d)), set()
+                if not dirs or self.state != "mounted" or not self.rc:
+                    self.refreshing = False
+                    return
+            calls = [{}] if "" in dirs else []  # the top folder is the call without a name
+            named = [d for d in dirs if d]
+            for i in range(0, len(named), 100):
+                calls.append({"dir" + (str(n + 1) if n else ""): d for n, d in enumerate(named[i:i + 100])})
+            for params in calls:
+                try:
+                    res = self._rc_call(params)
+                except (OSError, ValueError) as e:
+                    if not self.rc_failed:
+                        log(f"Mount: rclone did not read the changed folders again ({e}), "
+                            "changes show up within 10 minutes")
+                    self.rc_failed = True
+                    continue
+                bad = {k: v for k, v in res.items() if v != "OK"}
+                if bad:
+                    dlog(f"Mount: folders not read again: {bad}")
+
+    def _rc_call(self, params):
+        port, password = self.rc
+        auth = base64.b64encode(f"mountarr:{password}".encode()).decode()
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/vfs/refresh", data=json.dumps(params).encode(),
+                                     headers={"Content-Type": "application/json", "Authorization": "Basic " + auth})
+        with LOCAL.open(req, timeout=300) as r:
+            return json.load(r).get("result") or {}
 
     def loop(self):
         delay = 10
@@ -2258,6 +2311,7 @@ class Mount:
 
 
 M = Mount()
+LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # 127.0.0.1, never through a proxy
 
 
 # --------------------------------------------------------------------------- #
@@ -2853,6 +2907,14 @@ class Collections:
                 mine = None  # deleted on the server: make it again
             if mine:
                 have = {str(i.get("Id")) for i in self._jf_pages(uid, ParentId=mine["key"])}
+                if mine.get("title") != title:
+                    # renamed: the server takes its whole item back with the new name. Before the titles
+                    # change: Emby then reads the collection again, from the folder of its new name
+                    item = jellyfin_json("GET", f"/Users/{uid}/Items/{mine['key']}")
+                    item["Name"] = title
+                    jellyfin_json("POST", f"/Items/{mine['key']}", item)
+                    mine["title"] = title
+                    self.save()
             else:
                 keys_l = sorted(keys)
                 key = str((jellyfin_json("POST", "/Collections", Name=title, Ids=",".join(keys_l[:self.BATCH])) or {}).get("Id") or "")
@@ -2867,12 +2929,6 @@ class Collections:
                 jellyfin_json("POST", f"/Collections/{mine['key']}/Items", Ids=",".join(add[i:i + self.BATCH]))
             for i in range(0, len(drop), self.BATCH):
                 jellyfin_json("DELETE", f"/Collections/{mine['key']}/Items", Ids=",".join(drop[i:i + self.BATCH]))
-            if mine.get("title") != title:  # renamed: the server takes its whole item back with the new name
-                item = jellyfin_json("GET", f"/Users/{uid}/Items/{mine['key']}")
-                item["Name"] = title
-                jellyfin_json("POST", f"/Items/{mine['key']}", item)
-                mine["title"] = title
-                self.save()
         for cid in [c for c in self.mine_jf if c not in want_all]:  # switched off, or nothing left in it
             if self.mine_jf[cid]["key"] in exists:
                 jellyfin_json("DELETE", f"/Items/{self.mine_jf[cid]['key']}")

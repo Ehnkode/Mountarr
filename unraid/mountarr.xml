@@ -21,6 +21,22 @@ Mounts the tree itself: map /mnt/addons/mountarr into Plex as /mountarr (Read On
   <Icon>https://raw.githubusercontent.com/Ehnkode/Mountarr/main/docs/logo.png</Icon>
   <Requires>Nothing extra: rclone is built in. In Plex/Jellyfin/Emby add the path /mnt/addons/mountarr as /mountarr with access mode Read Only - Slave.</Requires>
   <Changes>
+### 1.6.0
+- Collections page: your own collections (by name, or pick posters with Select titles), collections from source categories (same-named ones such as "DE - Action" and "EN - Action" become one) and from the source's data (New arrivals, Top rated, New episodes). Every collection can be renamed and switched on or off; kept in sync every hour
+- Collections in Jellyfin and Emby like in Plex: created, filled, renamed and removed again (tested on Jellyfin 12.4 and Emby 4.10)
+- Detail window for every poster: plot, cast, files, collections, include/exclude, retry and a pop-out player (plays what the browser can play, no transcoding). Series by season, every episode playable
+- Library rules grouped by the source's category names, one switch per group
+- Dashboard: library state, one tile per stream with the server that plays it (Plex, Jellyfin or Emby)
+- Playback or analysis: a long read only counts as playback when Plex, Jellyfin or Emby plays the file (also through .strm files). Thumbnails, intro markers and loudness show as Analysis and no longer move episodes up in the warm-up
+- Settings: one page per topic, new Cache page
+- Mount: new and changed titles show up at once every time. Since 1.5.2 this often only worked for the first change in 10 minutes, so Jellyfin and Emby could miss new titles in their partial scan
+- Patchy source data: one broken entry no longer stops the catalog or drops a series; episodes without a number, seasons like "Staffel 2", odd extensions, ratings and dates in other formats are read; names stay below the 255-byte limit
+- Warm-up: the end part covers everything the MKV SeekHead lists at the end (attachments, a second SeekHead), so media analysis no longer loads it again
+- A file the source replaced (new size) gets the new size at once, its old cache parts dropped and its folder queued for the next scan
+- Safer data files: written to disk before they replace the old one; state and settings fall back to a .bak after a power cut. /healthz answers 503 while the built-in mount is in error
+- Detailed log: folder listings and file checks become one line a minute
+- Image also on Docker Hub (ehnkode/mountarr), the Unraid template pulls from there; the host mount scripts are gone, the built-in mount replaces them
+
 ### 1.5.2
 - Cache warm-up replaces prefetch: while nothing is read (no scan, no playback, size lookups done), one connection fills the header cache. It makes way the moment a reader comes, never takes the last free connection and pauses on busy answers from the source
 - Warm-up order: new titles, the next episodes of what was played lately, watchlist and picked titles, movies and first episodes (also of the newest season), then the rest, newest first

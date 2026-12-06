@@ -104,25 +104,21 @@ class TestMakeRoom(unittest.TestCase):
 
 class TestMountRefresh(unittest.TestCase):
     """A changed tree must reach the mount at once: rclone's cached folder listing would
-    otherwise hide re-included or new titles for --dir-cache-time (10 min)."""
+    otherwise hide re-included or new titles for --dir-cache-time (10 min). rclone reads
+    exactly the folders whose content changed again (remote control, vfs/refresh)."""
 
     class Proc:
-        def __init__(self):
-            self.signals = []
-
         def poll(self):
             return None
 
-        def send_signal(self, sig):
-            self.signals.append(sig)
-
     def setUp(self):
         self.saved = (M.C.mode, M.C.excluded_titles, M.C.enable_series, M.C.strm_enabled,
-                      M.C.list_unknown_size, M.M.proc, M.M.state)
+                      M.C.list_unknown_size, M.M.proc, M.M.state, M.M.rc)
         M.C.mode, M.C.excluded_titles, M.C.enable_series, M.C.strm_enabled = "all", [], False, False
         M.C.list_unknown_size = False
-        self.proc = M.M.proc = self.Proc()
-        M.M.state = "mounted"
+        M.M.proc, M.M.state, M.M.rc = self.Proc(), "mounted", (1, "pw")
+        self.calls = []
+        M.M._rc_call = lambda params: self.calls.append(params) or {v: "OK" for v in params.values()}
         self.s = M.State()
         self.s.movies = [{"id": 1, "name": "Alpha", "year": "2020", "ext": "mkv"},
                          {"id": 2, "name": "Beta", "year": "2021", "ext": "mkv"}]
@@ -130,35 +126,51 @@ class TestMountRefresh(unittest.TestCase):
         self.s.rebuild(initial=True)
 
     def tearDown(self):
+        vars(M.M).pop("_rc_call", None)
         (M.C.mode, M.C.excluded_titles, M.C.enable_series, M.C.strm_enabled,
-         M.C.list_unknown_size, M.M.proc, M.M.state) = self.saved
+         M.C.list_unknown_size, M.M.proc, M.M.state, M.M.rc) = self.saved
 
-    def test_exclude_and_include_again_flush_the_listing(self):
-        self.assertEqual(self.proc.signals, [])  # nothing to flush at start
+    def refreshed(self):
+        for _ in range(200):
+            if not M.M.refreshing:
+                break
+            time.sleep(0.01)
+        calls, self.calls[:] = list(self.calls), []
+        return calls
+
+    def test_exclude_and_include_again_read_the_folder_again(self):
+        self.assertEqual(self.refreshed(), [])  # nothing to read again at start
         M.C.excluded_titles = ["m:beta (2021)"]
         self.s.rebuild()
         self.assertNotIn("Beta (2021)", self.s.tree[M.C.movies_dir])
-        self.assertEqual(self.proc.signals, [M.signal.SIGHUP])
+        self.assertEqual(self.refreshed(), [{"dir": M.C.movies_dir}])
         M.C.excluded_titles = []
         self.s.rebuild()
         self.assertIn("Beta (2021)", self.s.tree[M.C.movies_dir])
-        self.assertEqual(len(self.proc.signals), 2)
+        self.assertEqual(self.refreshed(), [{"dir": M.C.movies_dir}])
 
-    def test_new_title_flushes_unchanged_tree_does_not(self):
+    def test_new_title_reads_its_parent_unchanged_tree_nothing(self):
         self.s.rebuild()
-        self.assertEqual(self.proc.signals, [])
+        self.assertEqual(self.refreshed(), [])
         self.s.movies.append({"id": 3, "name": "Gamma", "year": "2022", "ext": "mkv"})
         self.s.rebuild()
-        self.assertEqual(self.proc.signals, [])  # size unknown yet: not listed, nothing changed
+        self.assertEqual(self.refreshed(), [])  # size unknown yet: not listed, nothing changed
         self.s.sizes["m3"] = 30
         self.s.rebuild()
-        self.assertEqual(self.proc.signals, [M.signal.SIGHUP])
+        self.assertEqual(self.refreshed(), [{"dir": M.C.movies_dir}])  # the new folder itself is not cached
+
+    def test_new_top_folder_reads_the_top_parents_first(self):
+        M.C.enable_series = True
+        self.s.rebuild()
+        self.assertEqual(self.refreshed(), [{}])  # the top folder is the call without a name
+        M.M.refresh(["b/c", "", "a"])
+        self.assertEqual(self.refreshed(), [{}, {"dir": "a", "dir2": "b/c"}])
 
     def test_only_a_running_builtin_mount(self):
         M.M.state = "external"
         M.C.excluded_titles = ["m:beta (2021)"]
         self.s.rebuild()
-        self.assertEqual(self.proc.signals, [])
+        self.assertEqual(self.refreshed(), [])
 
 
 if __name__ == "__main__":
@@ -194,6 +206,18 @@ class TestPlaybackOrAnalysis(unittest.TestCase):
         self.act.recent.clear()
         self.assertEqual(self.read(20, True), "play")
         self.assertEqual(len(self.saw), 1)
+
+    def test_short_read_within_a_playback_stays_playback(self):
+        self.assertEqual(self.read(20, True), "play")
+        self.assertEqual(self.read(2, True, n=4 * 1024 * 1024), "play")  # a seek, the stop or the last part
+        aid = self.act.start("play", {"path": "Show/Season 01/Show - s01e01.mkv"})
+        self.act.update(aid, kind="scan", cached=True, add=1024 * 1024)  # its end, from the header cache
+        self.act.end(aid)
+        self.assertEqual(self.act.recent[0]["kind"], "play")
+        self.assertEqual(len(self.act.recent), 1)  # one line for the playback
+        self.assertEqual(self.act.plays["Show/Season 01/Show - s01e01.mkv"]["bytes"], 37 * 1024 * 1024)
+        self.act.plays.clear()
+        self.assertEqual(self.read(2, True, n=4 * 1024 * 1024), "scan")  # nothing plays it: a scanner
 
     def test_without_media_server_minutes_of_reading(self):
         self.assertEqual(self.read(40, None), "analysis")

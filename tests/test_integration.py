@@ -812,6 +812,17 @@ class TestBuiltinMount(AppCase):
         self.wait(lambda: json.loads(get(self.url("api/status"))[2])["mount"]["ok"])
         self.assertEqual(json.loads(get(self.url("api/status"))[2])["mount"]["mode"], "built-in")
 
+    def test_changes_show_up_at_once_every_time(self):
+        """rclone reads a changed folder again right away, also from the second change on (a flushed
+        cache used to keep the old listing for 10 minutes while the kernel still knew the folder)"""
+        self.wait(lambda: _mounted(self.vod))
+        self.wait_sizes(2)
+        movies, name = os.path.join(self.vod, "Movies"), "Other Film (2019)"
+        self.wait(lambda: name in os.listdir(movies), 10)
+        for action in ("exclude", "include", "exclude", "include"):
+            post(self.url("api/titles"), {"key": "m:other film (2019)", "action": action})
+            self.wait(lambda: (name in os.listdir(movies)) == (action == "include"), 10)
+
     def test_remounts_when_rclone_dies(self):
         self.wait(lambda: _mounted(self.vod))
         subprocess.run(["pkill", "-f", "rclone mount :http: " + self.vod])
