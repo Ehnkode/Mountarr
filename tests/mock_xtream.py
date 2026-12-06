@@ -77,9 +77,13 @@ class MockHandler(BaseHTTPRequestHandler):
             return self._json([{"series_id": 10, "name": "My Show (2018)", "tmdb": "999", "category_id": "7"}])
         if a == "get_series_info":
             return self._json({"episodes": {
-                "1": [{"id": str(100 + o), "episode_num": 1, "season": 1, "container_extension": "mkv"},
-                      {"id": str(101 + o), "episode_num": 2, "season": 1, "container_extension": "mkv"}],
-                "2": [{"id": str(102 + o), "episode_num": 1, "season": 2, "container_extension": "mp4"}]}})
+                "1": [{"id": str(100 + o), "episode_num": 1, "season": 1, "container_extension": "mkv",
+                       "title": "My Show - S01E01 - Pilot",
+                       "info": {"duration_secs": 2841, "releasedate": "2018-03-01", "plot": "It starts."}},
+                      {"id": str(101 + o), "episode_num": 2, "season": 1, "container_extension": "mkv",
+                       "title": "My Show - S01E02", "info": {"duration": "00:44:59"}}],
+                "2": [{"id": str(102 + o), "episode_num": 1, "season": 2, "container_extension": "mp4",
+                       "info": []}]}})
         return self._json([])
 
     PLEX_ITEMS = {"1": [{"ratingKey": "501", "title": "The Movie", "year": 2020, "Guid": [{"id": "tmdb://123"}]},

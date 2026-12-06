@@ -1,6 +1,7 @@
 """End-to-end tests: real app process against the fake Xtream server. Run: python -m unittest -v"""
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -390,6 +391,23 @@ class TestWebUI(AppCase):
         last = self.api("logs")["lines"][-1]["n"]
         self.assertEqual(self.api(f"logs?after={last}")["lines"], [])
 
+    def test_debug_log_keeps_reads_and_errors(self):
+        """With the detailed log, a media server's pass over the folders (listings, HEAD checks) and the web
+        UI's own polling are counted, not logged one by one. File reads and errors keep their own line."""
+        self.wait_sizes(6)
+        self.api("settings", {"debug": True})
+        path = re.search(r'href="([^"]+/)"', self.movies_listing()).group(1)
+        name = re.search(r'href="([^"/]+)"', get(self.url("Movies/" + path))[2].decode()).group(1)
+        urllib.request.urlopen(urllib.request.Request(self.url(f"Movies/{path}{name}"), method="HEAD"), timeout=10)
+        get(self.url(f"Movies/{path}{name}"), {"Range": "bytes=0-9"})
+        with self.assertRaises(urllib.error.HTTPError):
+            get(self.url("Movies/nope/"))
+        self.api("status")
+        http = [l["t"] for l in self.api("logs")["lines"] if "[http]" in l["t"]]
+        self.assertEqual(len(http), 2, http)
+        self.assertIn('"GET /Movies/' + path + name, http[0])
+        self.assertIn('"GET /Movies/nope/ HTTP/1.1" 404', http[1])
+
     def test_bulk_categories(self):
         self.wait_sizes(6)
         self.api("categories", {"kind": "movie", "ids": ["5", "6"], "on": False})
@@ -570,6 +588,17 @@ class TestWebUI(AppCase):
         self.assertIn(key, [i["key"] for i in c["items"]])
         self.assertEqual(c["total"], len(c["items"]))
         self.assertIn(cid, [x["id"] for x in self.api(f"title?kind=movie&key={urllib.parse.quote(key)}")["collections"]])
+        # a series: its episodes by season, with the source's names, running times and air dates, each playable
+        sk = self.api("titles?kind=series")["items"][0]["key"]
+        d = self.api(f"title?kind=series&key={urllib.parse.quote(sk)}")
+        self.assertEqual([(e["s"], e["e"], e["title"], e["secs"], e["date"], e["state"]) for e in d["eps"]],
+                         [(1, 1, "Pilot", 2841, "2018-03-01", "ready"), (1, 2, "", 2699, "", "ready"),
+                          (2, 1, "", 0, "", "ready")])
+        self.assertEqual(d["eps"][0]["plot"], "It starts.")
+        self.assertNotIn("episodes", d["info"])
+        self.assertTrue(d["eps"][2]["path"].endswith("Season 02/My Show (2018) - s02e01.mp4"))
+        st, h, body = get(self.url("api/play/" + urllib.parse.quote(d["eps"][2]["path"])), {"Range": "bytes=0-9"})
+        self.assertEqual((st, body), (206, mock_xtream.DATA[:10]))
 
     def test_settings_roundtrip_and_secrets(self):
         s = self.api("settings")

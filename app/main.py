@@ -3122,6 +3122,34 @@ def probe_loop(idx):
 # --------------------------------------------------------------------------- #
 # HTTP server
 # --------------------------------------------------------------------------- #
+class _QuietRequests:
+    """Folder listings and size checks, counted between two log lines (see Handler.log_request)."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.since, self.n = 0.0, {"folders": 0, "checks": 0}
+
+    def count(self, kind):
+        """True when the request is not logged on its own line. Writes the summary once a minute."""
+        if kind is None:
+            return False
+        now, line = time.time(), None
+        with self.lock:
+            if kind in self.n:
+                self.since = self.since or now
+                self.n[kind] += 1
+            if self.since and now - self.since >= 60:
+                line = (f"since {time.strftime('%H:%M:%S', time.localtime(self.since))}: "
+                        f"{self.n['folders']} folder listings, {self.n['checks']} file checks (HEAD)")
+                self.since, self.n = 0.0, dict.fromkeys(self.n, 0)
+        if line:
+            log("[http]", line)
+        return True
+
+
+HTTP_QUIET = _QuietRequests()
+
+
 class Server(ThreadingHTTPServer):
     def handle_error(self, request, client_address):
         e = sys.exc_info()[1]
@@ -3137,6 +3165,27 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         if C.debug:
             log("[http]", self.address_string(), fmt % args)
+
+    def log_request(self, code="-", size="-"):
+        """Debug only. A media server going through the folders makes rclone ask for every folder and
+        check every file (HEAD): those are counted and written as one line a minute. The web UI's own
+        requests are left out. Reads of file data and every error stay one line each."""
+        if not C.debug:
+            return
+        try:
+            ok = int(code) < 400
+        except (TypeError, ValueError):
+            ok = True
+        path = urllib.parse.urlsplit(self.path).path
+        kind = None
+        if ok and (path in ("/ui", "/favicon.ico") or path.startswith(("/ui/", "/api/")) and not path.startswith("/api/play/")):
+            kind = "ui"
+        elif ok and self.command == "HEAD":
+            kind = "checks"
+        elif ok and self.command == "GET" and path.endswith("/"):
+            kind = "folders"
+        if not HTTP_QUIET.count(kind):
+            super().log_request(code, size)
 
     def do_HEAD(self):
         self.route(head=True)
@@ -3651,6 +3700,52 @@ def _mark_changed(catalog=False):
 _info_cache = {}  # (kind, id) -> (when, info) from get_vod_info / get_series_info
 
 
+def _secs(v):
+    """Seconds from 2841, "2841" or "00:47:21"; 0 when unknown."""
+    v = str(v or "").strip()
+    if v.isdigit():
+        return int(v)
+    hms = v.split(":")
+    if 2 <= len(hms) <= 3 and all(x.isdigit() for x in hms):
+        n = 0
+        for x in hms:
+            n = n * 60 + int(x)
+        return n
+    return 0
+
+
+def episode_info(raw):
+    """id -> {title, secs, date, plot} from get_series_info's "episodes" (a dict of seasons or one list)."""
+    groups = raw.values() if isinstance(raw, dict) else [raw] if isinstance(raw, list) else []
+    out = {}
+    for lst in groups:
+        for ep in lst if isinstance(lst, list) else []:
+            if not isinstance(ep, dict) or ep.get("id") is None:
+                continue
+            i = ep.get("info") if isinstance(ep.get("info"), dict) else {}
+            date = str(i.get("releasedate") or i.get("air_date") or i.get("releaseDate") or "").strip()[:10]
+            out[str(ep["id"])] = {"title": str(ep.get("title") or i.get("name") or "").strip(),
+                                  "secs": _secs(i.get("duration_secs")) or _secs(i.get("duration")),
+                                  "date": date if re.match(r"\d{4}-\d{2}-\d{2}$", date) else "",
+                                  "plot": str(i.get("plot") or "").strip()[:400]}
+    return out
+
+
+_SXE = re.compile(r"\bS\d{1,3}\s*E\d{1,4}\b", re.I)
+
+
+def episode_name(raw, show):
+    """The episode's own name: "Show - S01E02 - The Visit" -> "The Visit"; "" when the source has none."""
+    t = (raw or "").strip()
+    m = _SXE.search(t)
+    if m:
+        t = t[m.end():]
+    elif show and t.lower().startswith(show.lower()):
+        t = t[len(show):]
+    t = t.strip(" -–—:|.,_")
+    return "" if not t or t.lower() == (show or "").lower() else t
+
+
 def source_info(kind, sid):
     """Plot, genre, runtime, director and cast from the source, asked once per title and kept a day."""
     k = (kind, str(sid))
@@ -3688,6 +3783,8 @@ def source_info(kind, sid):
     info = {"plot": first("plot", "description"), "genre": first("genre"), "runtime": runtime,
             "director": first("director"), "cast": first("cast", "actors"), "country": first("country"),
             "released": first("releasedate", "releaseDate", "release_date")}
+    if kind == "series":
+        info["episodes"] = episode_info(d.get("episodes") if isinstance(d, dict) else None)
     _info_cache[k] = (time.time(), info)
     while len(_info_cache) > 500:
         _info_cache.pop(next(iter(_info_cache)))
@@ -3705,16 +3802,21 @@ def title_details(kind, key):
         title, year = title_year(it0["name"], it0.get("year"), S.strip_re)
         if kind == "movie":
             keys = {f"m{it['id']}" for it in items}
+            eps = {}
         else:
-            keys = {f"e{e['id']}" for it in items for e in (S.series_info.get(str(it["id"])) or {}).get("eps", [])}
+            eps = {f"e{e['id']}": e for it in items for e in (S.series_info.get(str(it["id"])) or {}).get("eps", [])}
+            keys = set(eps)
+        cached = {n.split("-", 1)[0] for n in list(HC.index)}  # file keys with parts in the header cache
         files = []
         for path, f in S.files.items():
             if f["key"] in keys:
                 size = S.sizes.get(f["key"])
-                hk = HC.key(f) + "-"
-                files.append({"path": path, "size": size, "visible": path in S.visible,
-                              "state": "ready" if size else "unreachable" if f["key"] in S.failures else "waiting",
-                              "cached": bool(size) and any(n.startswith(hk) for n in list(HC.index))})
+                x = {"path": path, "size": size, "visible": path in S.visible,
+                     "state": "ready" if size else "unreachable" if f["key"] in S.failures else "waiting",
+                     "cached": bool(size) and HC.key(f) in cached}
+                if f["key"] in eps:
+                    x.update(id=eps[f["key"]]["id"], s=eps[f["key"]]["s"], e=eps[f["key"]]["e"])
+                files.append(x)
         d = {"key": key, "kind": kind, "title": title, "year": year, "rating": next((it.get("rating") for it in items
              if it.get("rating")), None), "poster": f"api/poster/{kind}/{urllib.parse.quote(str(it0['id']))}"
              if it0.get("img") else "", "categories": sorted({names.get(str(it.get("cat")), "") for it in items} - {""}),
@@ -3730,12 +3832,19 @@ def title_details(kind, key):
     d["failed"] = sum(1 for x in files if x["state"] == "unreachable")
     d["collections"] = COL.of_title(kind, key)
     try:
-        d["info"] = source_info(kind, it0["id"])
+        d["info"] = dict(source_info(kind, it0["id"]))
     except Exception as e:
         dlog("Title info not read:", type(e).__name__)
         d["info"] = {}
     if not d["info"].get("plot") and d["plot"]:
         d["info"]["plot"] = d["plot"]
+    if kind == "series":
+        names = d["info"].pop("episodes", None) or {}
+        d["eps"] = []
+        for x in sorted(files, key=lambda x: (x.get("s", 0), x.get("e", 0), x["path"])):
+            m = names.get(x.pop("id", None)) or {}
+            d["eps"].append(dict(x, title=episode_name(m.get("title"), title), secs=m.get("secs") or 0,
+                                 date=m.get("date") or "", plot=m.get("plot") or ""))
     return d
 
 

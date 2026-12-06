@@ -298,53 +298,76 @@
   .pp-chips { display: flex; gap: 6px; flex-wrap: wrap; } .pp-chips span, .pp-chips button { padding: 5px 11px; border-radius: 99px; font-size: 12px; background: var(--accent-soft); border: 1px solid var(--accent2); color: var(--text); }
   .pp-chips button { background: transparent; border: 1px dashed var(--line2); color: var(--muted); cursor: pointer; font: inherit; font-size: 12px; }
   .pp .muted { color: var(--dim); font-size: 13px; }
+  .pp-bot.one { grid-template-columns: 1fr; }
+  /* series: the seasons as tabs, the episodes as a list with play */
+  .pp-eps { border-top: 1px solid var(--line); padding: 18px 24px 14px; }
+  .pp-eps-h { display: flex; align-items: baseline; gap: 10px; margin-bottom: 12px; }
+  .pp-eps-h h4 { margin: 0; font-size: 11px; letter-spacing: .6px; text-transform: uppercase; color: var(--dim); }
+  .pp-eps-h span { color: var(--dim); font-size: 12px; }
+  .seasons { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+  .seasons button { padding: 6px 13px; border-radius: 99px; font: inherit; font-size: 12.5px; font-weight: 500; background: transparent; border: 1px solid var(--line2); color: var(--muted); cursor: pointer; }
+  .seasons button:hover { color: var(--text); border-color: #444b5a; }
+  .seasons button.on { background: var(--accent-soft); border-color: var(--accent2); color: var(--text); }
+  .ep { display: grid; grid-template-columns: 30px minmax(0, 1fr) 64px 92px 34px; align-items: center; gap: 14px; padding: 8px 10px; margin: 0 -10px; border-radius: 10px; }
+  .ep:hover { background: rgba(255,255,255,.035); }
+  .ep .n { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; font-size: 12px; font-weight: 600; background: var(--panel2); color: var(--muted); font-variant-numeric: tabular-nums; }
+  .ep .t { min-width: 0; }
+  .ep .t b { display: block; font-weight: 500; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ep .t b.no { color: var(--muted); font-weight: 400; }
+  .ep .t small { display: block; color: var(--dim); font-size: 12px; }
+  .ep .t small.bad { color: var(--bad); }
+  .ep .d { color: var(--dim); font-size: 12.5px; font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+  .ep .go { width: 32px; height: 32px; border-radius: 50%; border: 0; padding: 0; background: var(--accent-soft); color: var(--accent); display: grid; place-items: center; cursor: pointer; transition: .15s; }
+  .ep .go svg { width: 12px; height: 12px; margin-left: 2px; fill: currentColor; }
+  .ep:hover .go { background: var(--accent2); color: #fff; }
+  .ep .go:hover { background: var(--accent); transform: scale(1.06); }
   @media (max-width: 760px) { .pp-top { grid-template-columns: 1fr; } .pp-art { width: 160px; } .pp-bot { grid-template-columns: 1fr; } }
+  @media (max-width: 600px) { .ep { grid-template-columns: 30px minmax(0, 1fr) auto 34px; } .ep .dt { display: none; } }
   #cmenu { position: fixed; z-index: 40; background: var(--panel2); border: 1px solid var(--line2); border-radius: 12px; padding: 6px; width: 230px; box-shadow: 0 14px 40px rgba(0,0,0,.55); }
   #cmenu button { display: flex; gap: 8px; width: 100%; text-align: left; background: none; border: 0; color: var(--text); padding: 7px 10px; border-radius: 8px; cursor: pointer; font: inherit; font-size: 13px; }
   #cmenu button:hover { background: rgba(255,255,255,.07); }
   #cmenu button i { width: 14px; font-style: normal; color: var(--accent); flex: none; }
   #cmenu input { width: 100%; margin-top: 4px; font-size: 13px; padding: 7px 10px; }
 
-  /* settings: one page; the heading and the list stay put while the sections scroll */
-  .set-wrap { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 56px; align-items: start; }
-  .set-side { position: sticky; top: 28px; }
+  /* settings: one page per topic, the list on the left picks it */
+  .set-wrap { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 56px; align-items: start; padding-top: 32px; }
+  .set-side { position: sticky; top: 60px; }
   .set-side h2 { margin: 0 0 22px; font-size: 24px; font-weight: 700; letter-spacing: -.2px; }
   .set-nav { display: flex; flex-direction: column; gap: 2px; }
   .set-nav button { display: flex; align-items: center; gap: 11px; text-align: left; background: none; border: 0; padding: 9px 12px; border-radius: 10px; color: var(--muted); cursor: pointer; font-weight: 500; }
   .set-nav button svg { width: 17px; height: 17px; opacity: .85; }
   .set-nav button:hover { background: var(--panel); color: var(--text); }
   .set-nav button.on { background: var(--panel2); color: var(--text); box-shadow: inset 2px 0 0 var(--accent); }
-  .set-body { min-width: 0; padding-top: 6px; }
-  .sx { display: grid; grid-template-columns: 250px minmax(0, 760px); gap: 44px; padding-bottom: 60px; scroll-margin-top: 34px; }
-  .sx-h h3 { margin: 0 0 6px; font-size: 16px; font-weight: 650; }
-  .sx-h p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
-  .sx-b > * + * { margin-top: 16px; }
-  .field { display: grid; grid-template-columns: 1fr; gap: 6px; }
-  .field label { font-weight: 500; font-size: 13px; }
-  .field .hint { color: var(--dim); font-size: 12px; font-weight: 400; display: block; margin-top: 2px; }
-  .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: start; }
-  .tgroup, details.srv { background: rgba(255,255,255,.026); border-radius: 16px; box-shadow: inset 0 0 0 1px rgba(255,255,255,.045); }
-  .tgroup { padding: 4px 18px; }
-  .trow { display: flex; align-items: center; gap: 16px; padding: 11px 0; min-height: 54px; }
-  .trow > div { flex: 1; min-width: 0; }
-  .trow b { display: block; font-weight: 500; font-size: 13.5px; }
-  .trow small { display: block; color: var(--dim); font-size: 12px; margin-top: 2px; line-height: 1.45; }
+  .set-body { min-width: 0; max-width: 780px; padding-top: 4px; }
+  .sp[hidden] { display: none; }
+  .sp-h { margin-bottom: 22px; }
+  .sp-h h3 { margin: 0 0 6px; font-size: 20px; font-weight: 650; letter-spacing: -.2px; }
+  .sp-h p { margin: 0; color: var(--muted); font-size: 13.5px; line-height: 1.5; }
+  .sc { background: rgba(255,255,255,.026); border-radius: 16px; box-shadow: inset 0 0 0 1px rgba(255,255,255,.045); padding: 0 20px; }
+  .sc + .sc { margin-top: 16px; }
+  .sc-h { display: flex; align-items: center; gap: 10px; padding: 16px 0 2px; }
+  .sc-h b { font-size: 14px; font-weight: 650; }
+  .sr { display: flex; align-items: center; gap: 24px; min-height: 60px; padding: 10px 0; }
+  .sr + .sr { border-top: 1px solid rgba(255,255,255,.05); }
+  label.sr { cursor: pointer; }
+  .sr .l { flex: 1; min-width: 0; }
+  .sr .l b { display: block; font-weight: 500; font-size: 13.5px; }
+  .sr .l small { display: block; color: var(--dim); font-size: 12px; margin-top: 2px; line-height: 1.45; }
+  .sr > input[type=text], .sr > input[type=password], .sr .pair { width: min(380px, 50%); flex: none; }
+  .sr .pair { display: flex; align-items: center; gap: 10px; }
+  .sr .pair input { flex: 1; min-width: 0; width: 0; }
+  .sr .pair em, .sr .v { font-style: normal; color: var(--muted); font-size: 13px; }
+  .sr .v { text-align: right; color: var(--text); overflow-wrap: anywhere; }
+  .sr .v.dim { color: var(--muted); }
+  .sr.ro { min-height: 48px; }
+  input.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }
   .unit { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
   .unit input { width: 80px; text-align: right; color: var(--text); }
   .unit em { font-style: normal; width: 40px; }
   input[type=number] { -moz-appearance: textfield; appearance: textfield; }
   input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
-  details.srv summary { cursor: pointer; padding: 16px 18px; list-style: none; display: flex; align-items: center; gap: 10px; }
-  details.srv summary::-webkit-details-marker { display: none; }
-  details.srv summary::before { content: "›"; color: var(--dim); font-size: 18px; line-height: 1; width: 10px; transition: transform .15s; }
-  details.srv[open] summary::before { transform: rotate(90deg); }
-  details.srv summary b { font-weight: 600; }
-  .srv-b { padding: 0 18px 18px; }
-  .srv-b > * + * { margin-top: 14px; }
   .state { margin-left: auto; font-size: 11px; font-weight: 600; padding: 2px 9px; border-radius: 99px; background: var(--panel2); color: var(--muted); }
   .state.on { background: var(--ok-soft); color: var(--ok); }
-  .set-body .savebar { max-width: 1054px; }
-  .kv { display: grid; grid-template-columns: auto 1fr; gap: 10px 28px; font-size: 13px; padding: 16px 18px; } .kv span:nth-child(odd) { color: var(--muted); }
   .savebar { position: sticky; bottom: 16px; margin-top: 16px; display: none; align-items: center; gap: 10px; padding: 10px 12px 10px 18px; border-radius: 14px;
     background: rgba(30,34,43,.95); border: 1px solid var(--accent); backdrop-filter: blur(10px); box-shadow: 0 10px 30px rgba(0,0,0,.45); }
   .savebar.show { display: flex; } .savebar span { flex: 1; color: #fed7aa; }
@@ -370,8 +393,8 @@
   .logbox .w { color: #fcd34d; } .logbox .e { color: #fca5a5; } .logbox .ts { color: var(--dim); }
 
   @media (max-width: 1100px) { .g4 { grid-template-columns: 1fr 1fr; } .g2 { grid-template-columns: 1fr; } }
-  @media (max-width: 1300px) { .sx { grid-template-columns: 1fr; gap: 14px; } }
-  @media (max-width: 900px) { .set-wrap { grid-template-columns: 1fr; gap: 18px; } .set-side { position: static; } .set-nav { flex-direction: row; overflow-x: auto; } .set-nav button { white-space: nowrap; } .row2 { grid-template-columns: 1fr; } }
+  @media (max-width: 900px) { .set-wrap { grid-template-columns: minmax(0, 1fr); gap: 18px; padding-top: 6px; } .set-side { position: static; } .set-nav { flex-direction: row; overflow-x: auto; } .set-nav button { white-space: nowrap; } }
+  @media (max-width: 640px) { .sr { flex-wrap: wrap; gap: 10px; } .sr > input[type=text], .sr > input[type=password], .sr .pair { width: 100%; } }
   @media (max-width: 760px) {
     .update { display: none; }
     aside { position: sticky; top: 0; width: auto; height: auto; flex-direction: row; align-items: center; padding: 10px 12px; border-right: 0; border-bottom: 1px solid var(--line); }
@@ -518,6 +541,7 @@
         <div class="set-nav" id="stabs">
           <button type="button" data-sec="src" class="on"><svg class="i" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>Source</button>
           <button type="button" data-sec="conn"><svg class="i" viewBox="0 0 24 24"><path d="M9 3v4M15 3v4M7 7h10v4a5 5 0 0 1-10 0zM12 16v5"/></svg>Connections</button>
+          <button type="button" data-sec="cache"><svg class="i" viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v12c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12c0 1.7 3.1 3 7 3s7-1.3 7-3"/></svg>Cache</button>
           <button type="button" data-sec="lib"><svg class="i" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>Folders &amp; naming</button>
           <button type="button" data-sec="ms"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>Media servers</button>
           <button type="button" data-sec="wl"><svg class="i" viewBox="0 0 24 24"><path d="M6 4h12v16l-6-4-6 4z"/></svg>Watchlist</button>
@@ -526,126 +550,106 @@
         </div>
       </div>
       <form id="sform" class="set-body" autocomplete="off">
-        <div class="sx" id="sx-src">
-          <div class="sx-h"><h3>Source</h3><p>Your Xtream or Dispatcharr login.</p></div>
-          <div class="sx-b">
-            <div class="field"><label>Xtream / Dispatcharr URL</label><input type="text" name="xtream_url" placeholder="http://192.168.1.10:9191"></div>
-            <div class="row2">
-              <div class="field"><label>Username</label><input type="text" name="user"></div>
-              <div class="field"><label>Password</label><input type="password" name="password" autocomplete="new-password"></div>
-            </div>
-            <div class="tgroup">
-              <div class="trow"><div><b>Movies</b></div><label class="switch"><input type="checkbox" name="enable_movies"><i></i></label></div>
-              <div class="trow"><div><b>Series</b></div><label class="switch"><input type="checkbox" name="enable_series"><i></i></label></div>
-              <div class="trow"><div><b>Reload catalog every</b></div><span class="unit"><input type="number" step="0.5" min="1" name="catalog_refresh_hours"><em>hours</em></span></div>
-            </div>
+        <div class="sp" id="sp-src">
+          <div class="sp-h"><h3>Source</h3><p>Your Xtream or Dispatcharr login.</p></div>
+          <div class="sc">
+            <label class="sr"><span class="l"><b>Server URL</b></span><input type="text" name="xtream_url" placeholder="http://192.168.1.10:9191"></label>
+            <label class="sr"><span class="l"><b>Username</b></span><input type="text" name="user"></label>
+            <label class="sr"><span class="l"><b>Password</b></span><input type="password" name="password" autocomplete="new-password"></label>
+          </div>
+          <div class="sc">
+            <label class="sr"><span class="l"><b>Movies</b></span><span class="switch"><input type="checkbox" name="enable_movies"><i></i></span></label>
+            <label class="sr"><span class="l"><b>Series</b></span><span class="switch"><input type="checkbox" name="enable_series"><i></i></span></label>
+            <label class="sr"><span class="l"><b>Reload catalog every</b></span><span class="unit"><input type="number" step="0.5" min="1" name="catalog_refresh_hours"><em>hours</em></span></label>
           </div>
         </div>
 
-        <div class="sx" id="sx-conn">
-          <div class="sx-h"><h3>Connections</h3><p>Keep the limit at your provider's max streams.</p></div>
-          <div class="sx-b">
-            <div class="tgroup">
-              <div class="trow"><div><b>Connection limit</b></div><span class="unit"><input type="number" min="1" max="50" name="connection_limit"><em></em></span></div>
-              <div class="trow"><div><b>Parallel size lookups</b><small>One connection always stays free for playback</small></div><span class="unit"><input type="number" min="1" max="20" name="probe_workers"><em></em></span></div>
-              <div class="trow"><div><b>Pause between lookups</b></div><span class="unit"><input type="number" step="0.1" min="0" name="probe_delay_seconds"><em>sec</em></span></div>
-              <div class="trow"><div><b>Upstream piece size</b><small>Reads are split into whole pieces. 0 passes them through</small></div><span class="unit"><input type="number" step="1" min="0" name="chunk_mb"><em>MB</em></span></div>
-            </div>
-            <div class="tgroup">
-              <div class="trow"><div><b>Header cache</b><small>Start and end of every file, so library scans need almost no connections. 0 turns it off.<span id="hc-need"></span></small></div><span class="unit"><input type="number" step="1" min="0" name="header_cache_gb"><em>GB</em></span></div>
-              <div class="trow"><div><b>Warm up cache</b><small>Fills it while nothing is being read, newest titles first</small></div><label class="switch"><input type="checkbox" name="prefetch"><i></i></label></div>
-            </div>
+        <div class="sp" id="sp-conn" hidden>
+          <div class="sp-h"><h3>Connections</h3><p>Keep the limit at your provider's max streams.</p></div>
+          <div class="sc">
+            <label class="sr"><span class="l"><b>Connection limit</b></span><span class="unit"><input type="number" min="1" max="50" name="connection_limit"><em></em></span></label>
+            <label class="sr"><span class="l"><b>Parallel size lookups</b><small>One connection always stays free for playback</small></span><span class="unit"><input type="number" min="1" max="20" name="probe_workers"><em></em></span></label>
+            <label class="sr"><span class="l"><b>Pause between lookups</b></span><span class="unit"><input type="number" step="0.1" min="0" name="probe_delay_seconds"><em>sec</em></span></label>
+            <label class="sr"><span class="l"><b>Upstream piece size</b><small>Reads are split into whole pieces. 0 passes them through</small></span><span class="unit"><input type="number" step="1" min="0" name="chunk_mb"><em>MB</em></span></label>
           </div>
         </div>
 
-        <div class="sx" id="sx-lib">
-          <div class="sx-h"><h3>Folders &amp; naming</h3><p>How the folders look for your media server.</p></div>
-          <div class="sx-b">
-            <div class="row2">
-              <div class="field"><label>Movies folder</label><input type="text" name="movies_dir"></div>
-              <div class="field"><label>Series folder</label><input type="text" name="series_dir"></div>
-            </div>
-            <div class="field"><label>Strip title prefix (regex)</label><input type="text" name="name_strip_regex" placeholder="^(?:DE|EN|MULTI)\s*[-|:]\s*">
-              <span class="hint">Removes prefixes like "DE - " from titles.</span></div>
-            <div class="tgroup">
-              <div class="trow"><div><b>Add {tmdb-…} to folder names</b><small>Helps Plex and Jellyfin match the right movie</small></div><label class="switch"><input type="checkbox" name="add_tmdb_tag"><i></i></label></div>
-              <div class="trow"><div><b>Merge versions</b><small>Language and 4K versions become one movie. Moves files, so the media server rescans them</small></div><label class="switch"><input type="checkbox" name="merge_versions"><i></i></label></div>
-            </div>
+        <div class="sp" id="sp-cache" hidden>
+          <div class="sp-h"><h3>Cache</h3><p>Start and end of every file, so library scans need almost no connections.</p></div>
+          <div class="sc">
+            <label class="sr"><span class="l"><b>Header cache</b><small>0 turns it off</small></span><span class="unit"><input type="number" step="1" min="0" name="header_cache_gb"><em>GB</em></span></label>
+            <label class="sr"><span class="l"><b>Warm up cache</b><small>Fills it while nothing is being read, newest titles first</small></span><span class="switch"><input type="checkbox" name="prefetch"><i></i></span></label>
+          </div>
+          <div class="sc" id="hc-now"></div>
+        </div>
+
+        <div class="sp" id="sp-lib" hidden>
+          <div class="sp-h"><h3>Folders &amp; naming</h3><p>How the folders look for your media server.</p></div>
+          <div class="sc">
+            <label class="sr"><span class="l"><b>Movies folder</b></span><input type="text" name="movies_dir"></label>
+            <label class="sr"><span class="l"><b>Series folder</b></span><input type="text" name="series_dir"></label>
+            <label class="sr"><span class="l"><b>Strip title prefix</b><small>Regex, removes prefixes like “DE - ” from titles</small></span><input type="text" class="mono" name="name_strip_regex" placeholder="^(?:DE|EN|MULTI)\s*[-|:]\s*"></label>
+          </div>
+          <div class="sc">
+            <label class="sr"><span class="l"><b>Add {tmdb-…} to folder names</b><small>Helps Plex and Jellyfin match the right movie</small></span><span class="switch"><input type="checkbox" name="add_tmdb_tag"><i></i></span></label>
+            <label class="sr"><span class="l"><b>Merge versions</b><small>Language and 4K versions become one movie. Moves files, so the media server rescans them</small></span><span class="switch"><input type="checkbox" name="merge_versions"><i></i></span></label>
           </div>
         </div>
 
-        <div class="sx" id="sx-ms">
-          <div class="sx-h"><h3>Media servers</h3><p>Mountarr tells them about new titles and keeps your collections there.</p></div>
-          <div class="sx-b">
-            <div class="tgroup">
-              <div class="trow"><div><b>Tell the media server about new titles</b><small>Off: only when you press Scan media server</small></div><label class="switch"><input type="checkbox" name="plex_auto_scan"><i></i></label></div>
-              <div class="trow"><div><b>Scan at most every</b></div><span class="unit"><input type="number" min="0" name="plex_scan_interval_minutes"><em>min</em></span></div>
-              <div class="trow"><div><b>Wait before scanning</b></div><span class="unit"><input type="number" min="0" name="plex_scan_delay_minutes"><em>min</em></span></div>
-            </div>
-            <details class="srv" id="d-plex"><summary><b>Plex</b><span class="state" id="st-plex"></span></summary>
-              <div class="srv-b">
-                <div class="row2">
-                  <div class="field"><label>Plex URL</label><input type="text" name="plex_url" placeholder="http://192.168.1.10:32400"></div>
-                  <div class="field"><label>Plex token</label><input type="password" name="plex_token" autocomplete="new-password"></div>
-                </div>
-                <div class="field"><label>Mount path inside Plex</label><input type="text" name="plex_library_path" placeholder="/mountarr/vod">
-                  <span class="hint">The folder with the movies and series folders, as Plex sees it.</span></div>
-                <div class="row2">
-                  <div class="field"><label>Movies library ID</label><input type="text" name="plex_section_movies" placeholder="auto"></div>
-                  <div class="field"><label>Series library ID</label><input type="text" name="plex_section_series" placeholder="auto"></div>
-                </div>
-              </div>
-            </details>
-            <details class="srv" id="d-jf"><summary><b>Jellyfin / Emby</b><span class="state" id="st-jf"></span></summary>
-              <div class="srv-b">
-                <div class="row2">
-                  <div class="field"><label>Server URL</label><input type="text" name="jellyfin_url" placeholder="http://192.168.1.10:8096"></div>
-                  <div class="field"><label>API key</label><input type="password" name="jellyfin_api_key" autocomplete="new-password">
-                    <span class="hint">Dashboard → API Keys in Jellyfin or Emby.</span></div>
-                </div>
-                <div class="field"><label>Mount path inside Jellyfin / Emby</label><input type="text" name="jellyfin_library_path" placeholder="/mountarr/vod">
-                  <span class="hint">Empty: the whole library is refreshed instead of the new folders.</span></div>
-              </div>
-            </details>
+        <div class="sp" id="sp-ms" hidden>
+          <div class="sp-h"><h3>Media servers</h3><p>Mountarr tells them about new titles and keeps your collections there.</p></div>
+          <div class="sc">
+            <div class="sc-h"><b>Plex</b><span class="state" id="st-plex"></span></div>
+            <label class="sr"><span class="l"><b>Server URL</b></span><input type="text" name="plex_url" placeholder="http://192.168.1.10:32400"></label>
+            <label class="sr"><span class="l"><b>Token</b></span><input type="password" name="plex_token" autocomplete="new-password"></label>
+            <label class="sr"><span class="l"><b>Mount path inside Plex</b><small>The folder with the movies and series folders, as Plex sees it</small></span><input type="text" name="plex_library_path" placeholder="/mountarr/vod"></label>
+            <div class="sr"><span class="l"><b>Library IDs</b><small>Empty: found by the mount path</small></span><span class="pair"><em>Movies</em><input type="text" name="plex_section_movies" placeholder="auto"><em>Series</em><input type="text" name="plex_section_series" placeholder="auto"></span></div>
+          </div>
+          <div class="sc">
+            <div class="sc-h"><b>Jellyfin / Emby</b><span class="state" id="st-jf"></span></div>
+            <label class="sr"><span class="l"><b>Server URL</b></span><input type="text" name="jellyfin_url" placeholder="http://192.168.1.10:8096"></label>
+            <label class="sr"><span class="l"><b>API key</b><small>Dashboard › API Keys in Jellyfin or Emby</small></span><input type="password" name="jellyfin_api_key" autocomplete="new-password"></label>
+            <label class="sr"><span class="l"><b>Mount path inside Jellyfin / Emby</b><small>Empty: the whole library is refreshed instead of the new folders</small></span><input type="text" name="jellyfin_library_path" placeholder="/mountarr/vod"></label>
+          </div>
+          <div class="sc">
+            <div class="sc-h"><b>New titles</b></div>
+            <label class="sr"><span class="l"><b>Tell the media servers about new titles</b><small>Off: only when you press Scan media server</small></span><span class="switch"><input type="checkbox" name="plex_auto_scan"><i></i></span></label>
+            <label class="sr"><span class="l"><b>Scan at most every</b></span><span class="unit"><input type="number" min="0" name="plex_scan_interval_minutes"><em>min</em></span></label>
+            <label class="sr"><span class="l"><b>Wait before scanning</b></span><span class="unit"><input type="number" min="0" name="plex_scan_delay_minutes"><em>min</em></span></label>
           </div>
         </div>
 
-        <div class="sx" id="sx-wl">
-          <div class="sx-h"><h3>Watchlist</h3><p>With “Only what I pick”, titles on these lists show up by themselves.</p></div>
-          <div class="sx-b">
-            <div class="tgroup">
-              <div class="trow"><div><b>Plex watchlist</b><small>Uses the Plex token</small></div><label class="switch"><input type="checkbox" name="watchlist_plex"><i></i></label></div>
-              <div class="trow"><div><b>Status</b><small id="wl-state"></small></div><button type="button" class="btn sm" id="wl-now">Check now</button></div>
-            </div>
-            <div class="row2">
-              <div class="field"><label>Trakt list</label><input type="text" name="trakt_list" placeholder="username or trakt.tv list link">
-                <span class="hint">Must be public. A user name means that user's watchlist.</span></div>
-              <div class="field"><label>Trakt client ID</label><input type="password" name="trakt_client_id" autocomplete="new-password">
-                <span class="hint">From trakt.tv/oauth/applications.</span></div>
-            </div>
+        <div class="sp" id="sp-wl" hidden>
+          <div class="sp-h"><h3>Watchlist</h3><p>With “Only what I pick”, titles on these lists show up by themselves.</p></div>
+          <div class="sc">
+            <div class="sc-h"><b>Plex</b></div>
+            <label class="sr"><span class="l"><b>Use my Plex watchlist</b><small>Uses the Plex token</small></span><span class="switch"><input type="checkbox" name="watchlist_plex"><i></i></span></label>
+          </div>
+          <div class="sc">
+            <div class="sc-h"><b>Trakt</b></div>
+            <label class="sr"><span class="l"><b>List</b><small>Must be public. A user name means that user's watchlist</small></span><input type="text" name="trakt_list" placeholder="username or trakt.tv list link"></label>
+            <label class="sr"><span class="l"><b>Client ID</b><small>From trakt.tv/oauth/applications</small></span><input type="password" name="trakt_client_id" autocomplete="new-password"></label>
+          </div>
+          <div class="sc">
+            <div class="sr"><span class="l"><b>Status</b><small id="wl-state"></small></span><button type="button" class="btn sm" id="wl-now">Check now</button></div>
           </div>
         </div>
 
-        <div class="sx" id="sx-strm">
-          <div class="sx-h"><h3>.strm export</h3><p>Text files with a link instead of the video, for Jellyfin, Emby or Kodi.</p></div>
-          <div class="sx-b">
-            <div class="tgroup">
-              <div class="trow"><div><b>Write .strm files</b><small>Into the /strm folder of the container</small></div><label class="switch"><input type="checkbox" name="strm_enabled"><i></i></label></div>
-            </div>
-            <div class="field"><label>Stream through Mountarr</label><input type="text" name="strm_base_url" placeholder="empty = link straight to the source">
-              <span class="hint">e.g. http://192.168.1.10:8899, so playback uses Mountarr's connection handling.</span></div>
+        <div class="sp" id="sp-strm" hidden>
+          <div class="sp-h"><h3>.strm export</h3><p>Text files with a link instead of the video, for Jellyfin, Emby or Kodi.</p></div>
+          <div class="sc">
+            <label class="sr"><span class="l"><b>Write .strm files</b><small>Into the /strm folder of the container</small></span><span class="switch"><input type="checkbox" name="strm_enabled"><i></i></span></label>
+            <label class="sr"><span class="l"><b>Stream through Mountarr</b><small>So playback uses Mountarr's connection handling. Empty: links go straight to the source</small></span><input type="text" name="strm_base_url" placeholder="http://192.168.1.10:8899"></label>
           </div>
         </div>
 
-        <div class="sx" id="sx-gen">
-          <div class="sx-h"><h3>General</h3></div>
-          <div class="sx-b">
-            <div class="tgroup">
-              <div class="trow"><div><b>Check for updates</b><small>Asks GitHub twice a day. Nothing about you is sent</small></div><label class="switch"><input type="checkbox" name="update_check"><i></i></label></div>
-              <div class="trow"><div><b>Detailed log</b><small>Every read with its position and source</small></div><label class="switch"><input type="checkbox" name="debug"><i></i></label></div>
-            </div>
-            <div class="tgroup kv" id="ro2"></div>
+        <div class="sp" id="sp-gen" hidden>
+          <div class="sp-h"><h3>General</h3></div>
+          <div class="sc">
+            <label class="sr"><span class="l"><b>Check for updates</b><small>Asks GitHub twice a day. Nothing about you is sent</small></span><span class="switch"><input type="checkbox" name="update_check"><i></i></span></label>
+            <label class="sr"><span class="l"><b>Detailed log</b><small>Every read with its position and source</small></span><span class="switch"><input type="checkbox" name="debug"><i></i></span></label>
           </div>
+          <div class="sc" id="ro2"></div>
         </div>
 
         <div class="savebar" id="savebar"><span class="small" id="savemsg">Unsaved changes</span>
@@ -780,24 +784,49 @@ function ppHtml(d) {
     ['Added', d.added ? new Date(d.added * 1000).toLocaleDateString() + ' at the source' : '']].filter(x => x[1]);
   const picking = d.mode === 'selected';
   const pick = d.picked === (picking ? 'include' : 'exclude') ? d.picked : '';
-  const files = d.files || [];
-  const playable = d.kind === 'movie' && files.find(f => f.visible && f.state === 'ready');
-  const acts = d.loading ? '' : [playable ? `<button class="btn primary" data-pp="play" data-path="${esc(playable.path)}">▶ Play</button>` : '',
+  const files = d.files || [], eps = d.eps || [];
+  const name = d.title + (d.year ? ` (${d.year})` : '');
+  // series: the first episode that plays, specials only when there is nothing else
+  const first = d.kind === 'series' && [...eps.filter(x => x.s > 0), ...eps.filter(x => !x.s)].find(x => x.visible && x.state === 'ready');
+  const playable = d.kind === 'movie' ? files.find(f => f.visible && f.state === 'ready') : first;
+  const acts = d.loading ? '' : [playable ? `<button class="btn primary" data-pp="play" data-path="${esc(playable.path)}" data-t="${esc(first ? epName(d, first) : name)}">▶ Play${first ? ' ' + sxe(first) : ''}</button>` : '',
     picking ? `<button class="btn" data-pp="${pick ? 'reset' : 'include'}">${pick ? '✓ Included' : 'Include in library'}</button>`
       : `<button class="btn" data-pp="${pick ? 'reset' : 'exclude'}">${pick ? '✕ Excluded' : 'Exclude from library'}</button>`,
     d.failed ? '<button class="btn" data-pp="retry">↻ Retry now</button>' : ''].join('');
-  const fileHtml = d.kind === 'movie' ? (files.map(f => `<div class="pp-file"><span>${esc(f.path.split('/').pop())}<small>${esc(f.path.split('/').slice(0, -1).join('/'))}</small></span>
-      <span style="text-align:right;white-space:nowrap">${f.size ? size(f.size) : '–'}<small>${f.state === 'ready' ? (f.cached ? 'start + end cached' : 'ready') : f.state === 'waiting' ? 'waiting for size' : 'unreachable'}${f.visible ? '' : ' · hidden'}</small></span></div>`).join('') || '<div class="muted">No files.</div>')
-    : d.episodes ? `<div class="muted">${fmt(d.episodes.seasons)} ${d.episodes.seasons === 1 ? 'season' : 'seasons'} · ${fmt(d.episodes.total)} episodes, ${fmt(d.episodes.ready)} ready</div>` : '';
+  const fileHtml = files.map(f => `<div class="pp-file"><span>${esc(f.path.split('/').pop())}<small>${esc(f.path.split('/').slice(0, -1).join('/'))}</small></span>
+      <span style="text-align:right;white-space:nowrap">${f.size ? size(f.size) : '–'}<small>${f.state === 'ready' ? (f.cached ? 'start + end cached' : 'ready') : f.state === 'waiting' ? 'waiting for size' : 'unreachable'}${f.visible ? '' : ' · hidden'}</small></span></div>`).join('') || '<div class="muted">No files.</div>';
   return `<div class="pp"><button class="pp-x" data-pp="close" title="Close">✕</button><div class="pp-top">
     <div class="pp-art" style="${d.poster ? `background-image:url('/${esc(d.poster)}')` : `background:linear-gradient(160deg,hsl(${hue(d.title || '')},50%,36%),hsl(${(hue(d.title || '') + 40) % 360},45%,15%))`}"></div><div>
     <h2>${esc(d.title)}</h2><div class="pp-tags">${tags.join('')}</div>
     <p class="pp-plot">${d.loading ? '<span class="muted">Loading details …</span>' : esc(i.plot || '') || '<span class="muted">No description from the source.</span>'}</p>
     ${kv.length ? `<div class="pp-kv">${kv.map(([k, v]) => `<span>${k}</span><span>${esc(v)}</span>`).join('')}</div>` : ''}
     <div class="pp-act">${acts}</div></div></div>
-    ${d.loading ? '' : `<div class="pp-bot"><div><h4>${d.kind === 'movie' ? 'Files' : 'Episodes'}</h4>${fileHtml}</div>
+    ${d.loading || d.kind !== 'series' ? '' : epsHtml(d)}
+    ${d.loading ? '' : `<div class="pp-bot${d.kind === 'series' ? ' one' : ''}">${d.kind === 'movie' ? `<div><h4>Files</h4>${fileHtml}</div>` : ''}
       <div><h4>Collections</h4><div class="pp-chips">${(d.collections || []).map(c => `<span>${esc(c.title)}</span>`).join('')}
       <button data-addcoll="1" data-kind="${esc(d.kind)}" data-key="${esc(d.key)}">+ Add</button></div></div></div>`}</div>`;
+}
+const sxe = x => `S${String(x.s).padStart(2, '0')}E${String(x.e).padStart(2, '0')}`;
+const epName = (d, x) => `${d.title} · ${sxe(x)}${x.title ? ' · ' + x.title : ''}`;
+const runtime = n => n >= 3600 ? `${Math.floor(n / 3600)} h ${String(Math.floor(n % 3600 / 60)).padStart(2, '0')} min` : n ? Math.max(1, Math.round(n / 60)) + ' min' : '';
+function epsHtml(d) {
+  const eps = d.eps || [];
+  if (!eps.length) return `<div class="pp-eps"><div class="pp-eps-h"><h4>Episodes</h4></div><div class="muted">No episodes from the source yet.</div></div>`;
+  const seasons = [...new Set(eps.map(x => x.s))].sort((a, b) => (a || 1e9) - (b || 1e9));  // specials last
+  if (!seasons.includes(d.season)) d.season = seasons[0];
+  const ready = eps.filter(x => x.state === 'ready').length;
+  const PLAY = '<svg viewBox="0 0 24 24"><path d="M6 4v16l14-8z"/></svg>';
+  const row = x => {
+    const can = x.visible && x.state === 'ready';
+    const sub = x.state === 'ready' ? size(x.size) : x.state === 'waiting' ? 'waiting for size' : 'unreachable';
+    return `<div class="ep"${x.plot ? ` title="${esc(x.plot)}"` : ''}><span class="n">${x.e}</span>`
+      + `<span class="t">${x.title ? `<b>${esc(x.title)}</b>` : `<b class="no">Episode ${x.e}</b>`}<small${x.state === 'unreachable' ? ' class="bad"' : ''}>${sub}</small></span>`
+      + `<span class="d">${runtime(x.secs)}</span><span class="d dt">${x.date ? new Date(x.date + 'T12:00').toLocaleDateString() : ''}</span>`
+      + (can ? `<button class="go" data-pp="play" data-path="${esc(x.path)}" data-t="${esc(epName(d, x))}" title="Play ${sxe(x)}">${PLAY}</button>` : '<span></span>') + '</div>';
+  };
+  return `<div class="pp-eps"><div class="pp-eps-h"><h4>Episodes</h4><span>${fmt(eps.length)}${ready < eps.length ? ` · ${fmt(ready)} ready` : ''}</span></div>`
+    + (seasons.length > 1 ? `<div class="seasons">${seasons.map(n => `<button data-pp="season" data-s="${n}"${n === d.season ? ' class="on"' : ''}>${n ? 'Season ' + n : 'Specials'}</button>`).join('')}</div>` : '')
+    + eps.filter(x => x.s === d.season).map(row).join('') + '</div>';
 }
 document.addEventListener('click', async e => {
   const back = $('#pp'); if (!back) return;
@@ -806,7 +835,8 @@ document.addEventListener('click', async e => {
   const a = b.dataset.pp, d = ppCur && ppCur.d;
   if (a === 'close') return closeDetail();
   if (!d) return;
-  if (a === 'play') return play(b.dataset.path, d.title + (d.year ? ` (${d.year})` : ''));
+  if (a === 'play') return play(b.dataset.path, b.dataset.t || d.title + (d.year ? ` (${d.year})` : ''));
+  if (a === 'season') { d.season = Number(b.dataset.s); back.querySelector('.pp-eps').outerHTML = epsHtml(d); return; }
   if (['include', 'exclude', 'reset', 'retry'].includes(a)) {
     try { const r = await api('titles', {key: d.key, action: a}); if (a === 'retry') toast(r.retrying ? 'Looking it up again now' : 'Nothing to retry'); }
     catch (err) { return toast('Error: ' + err.message); }
@@ -1356,7 +1386,7 @@ function addTitles(id, kind) {
 }
 
 // ---------- logs ----------
-let logN = 0, logLines = [];
+let logN = 0, logLines = [], logGen = 0;
 function drawLogs() {
   const box = $('#logbox'), atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 30;
   const f = $('#log-q').value.toLowerCase();
@@ -1367,10 +1397,13 @@ function drawLogs() {
   if (atEnd) box.scrollTop = box.scrollHeight;
 }
 async function loadLogs(reset) {
-  if (reset) { logN = 0; logLines = []; }
+  if (reset) { logN = 0; logLines = []; logGen++; }
+  const gen = logGen;
   try {
     const d = await api('logs?after=' + logN);
-    if (d.lines.length) { logLines = logLines.concat(d.lines.map(l => l.t)).slice(-1000); logN = d.lines[d.lines.length - 1].n; }
+    if (gen !== logGen) return;
+    const fresh = d.lines.filter(l => l.n > logN);  // two answers to the same question must not add a line twice
+    if (fresh.length) { logLines = logLines.concat(fresh.map(l => l.t)).slice(-1000); logN = fresh[fresh.length - 1].n; }
     drawLogs();
     if (reset) $('#logbox').scrollTop = $('#logbox').scrollHeight;
   } catch (e) {}
@@ -1383,21 +1416,17 @@ $('#log-copy').addEventListener('click', async () => {
 
 // ---------- settings ----------
 let setLoaded = null;
-// the list on the left jumps to a section and marks the one in view
-let spyHold = 0;
-const markSec = id => $$('#stabs button').forEach(b => b.classList.toggle('on', b.dataset.sec === id));
-$$('#stabs button').forEach(b => b.addEventListener('click', () => {
-  markSec(b.dataset.sec); spyHold = Date.now() + 900;
-  $('#sx-' + b.dataset.sec).scrollIntoView({behavior: 'smooth', block: 'start'});
-}));
-addEventListener('scroll', () => {
-  if (tab !== 'set' || Date.now() < spyHold) return;
-  const secs = $$('#sform .sx');
-  let cur = secs[0];
-  for (const x of secs) if (x.getBoundingClientRect().top < 160) cur = x;
-  if (innerHeight + scrollY >= document.documentElement.scrollHeight - 4) cur = secs[secs.length - 1];
-  markSec(cur.id.slice(3));
-}, {passive: true});
+// one page per topic; the list on the left picks it and remembers it
+function setPage(id) {
+  if (!$('#sp-' + id)) id = 'src';
+  $$('#sform .sp').forEach(p => p.hidden = p.id !== 'sp-' + id);
+  $$('#stabs button').forEach(b => b.classList.toggle('on', b.dataset.sec === id));
+  localStorage.setItem('set-page', id);
+}
+$$('#stabs button').forEach(b => b.addEventListener('click', () => { setPage(b.dataset.sec); scrollTo(0, 0); }));
+// a value the browser refuses on another page: show that page, so the browser can point at the field
+$('#sform').addEventListener('invalid', e => { const p = e.target.closest('.sp'); if (p && p.hidden) setPage(p.id.slice(3)); }, true);
+setPage(localStorage.getItem('set-page') || 'src');
 function fillSettings(d) {
   for (const el of $('#sform').elements) {
     if (!el.name || !(el.name in d)) continue;
@@ -1422,14 +1451,16 @@ async function loadSettings() {
   const r = d._readonly;
 
   wlState(d);
-  const hc = r.header_cache;
-  $('#hc-need').textContent = (hc && hc.full_size ? ` Whole library: about ${Math.ceil(hc.full_size / 1e9).toLocaleString('en-US')} GB.` : '')
-    + (hc && hc.disk_free != null ? ` Free on this disk: ${Math.floor(hc.disk_free / 1e9).toLocaleString('en-US')} GB, at least 10 GB always stay free.` : '');
-  $('#ro2').innerHTML = [['Version', r.version], ['Data folder', r.data_dir], ['UI password', r.ui_password_set ? 'set' : 'not set (UI_PASSWORD)'],
-    ['File tree token', r.auth_token_set ? 'set' : 'not set (AUTH_TOKEN)'],
-    ['Header cache', !r.header_cache || !r.header_cache.enabled ? 'off'
-      : `${r.header_cache.files.toLocaleString('en-US')} parts, ${size(r.header_cache.bytes)} of ${size(r.header_cache.limit)}`
-        + (r.header_cache.hit_rate != null ? `, ${Math.round(r.header_cache.hit_rate * 100)}% hits` : '')]].map(([k, v]) => `<span>${esc(k)}</span><span>${esc(v)}</span>`).join('');
+  const kv = rows => rows.filter(Boolean).map(([k, v, dim]) => `<div class="sr ro"><span class="l"><b>${esc(k)}</b></span><span class="v${dim ? ' dim' : ''}">${esc(v)}</span></div>`).join('');
+  const hc = r.header_cache || {}, gb = (n, up) => (up ? Math.ceil : Math.floor)(n / 1e9).toLocaleString('en-US') + ' GB';
+  $('#hc-now').innerHTML = '<div class="sc-h"><b>Now</b></div>' + kv([
+    ['In the cache', hc.enabled ? `${(hc.files || 0).toLocaleString('en-US')} parts, ${size(hc.bytes || 0)} of ${size(hc.limit || 0)}` : 'off', !hc.enabled],
+    hc.enabled && hc.hit_rate != null && ['Reads answered from the cache', Math.round(hc.hit_rate * 100) + '%'],
+    hc.full_size && ['Whole library would need', 'about ' + gb(hc.full_size, true)],
+    hc.disk_free != null && ['Free on this disk', gb(hc.disk_free) + ', at least 10 GB always stay free']]);
+  $('#ro2').innerHTML = '<div class="sc-h"><b>About</b></div>' + kv([['Version', r.version], ['Data folder', r.data_dir],
+    ['UI password', r.ui_password_set ? 'set' : 'not set (UI_PASSWORD)', !r.ui_password_set],
+    ['File tree token', r.auth_token_set ? 'set' : 'not set (AUTH_TOKEN)', !r.auth_token_set]]);
 }
 $('#sform').addEventListener('input', () => { $('#savebar').classList.add('show'); $('#savemsg').textContent = 'Unsaved changes'; });
 $('#discard').addEventListener('click', () => setLoaded && fillSettings(setLoaded));

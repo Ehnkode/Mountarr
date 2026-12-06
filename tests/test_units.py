@@ -236,3 +236,50 @@ class TestWriteJson(unittest.TestCase):
     def test_private_file(self):
         M.write_json(self.path, {}, private=True)
         self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o600)
+
+
+class TestQuietRequests(unittest.TestCase):
+    """A media server's pass over the folders becomes one log line a minute, not one per request."""
+
+    def test_summary_once_a_minute(self):
+        q = M._QuietRequests()
+        self.assertFalse(q.count(None))  # file reads and errors keep their own line
+        for _ in range(3):
+            self.assertTrue(q.count("folders"))
+        for _ in range(7):
+            self.assertTrue(q.count("checks"))
+        self.assertTrue(q.count("ui"))
+        n = len(M.LOG_BUFFER)
+        q.since -= 61
+        q.count("ui")
+        lines = [t for _, t in list(M.LOG_BUFFER)[n:]]
+        self.assertEqual(len(lines), 1)
+        self.assertIn("3 folder listings, 7 file checks (HEAD)", lines[0])
+        q.count("ui")
+        self.assertEqual(len(M.LOG_BUFFER), n + 1)
+
+
+class TestEpisodeNames(unittest.TestCase):
+    def test_name_without_show_and_number(self):
+        n = M.episode_name
+        self.assertEqual(n("#CoupleChallenge – Das stärkste Team gewinnt - S01E01 - Folge 1",
+                           "#CoupleChallenge – Das stärkste Team gewinnt"), "Folge 1")
+        self.assertEqual(n("DE - My Show - S02E10 - The Visit", "My Show"), "The Visit")
+        self.assertEqual(n("My Show - S01E02", "My Show"), "")
+        self.assertEqual(n("My Show s01 e03: Home", "My Show"), "Home")
+        self.assertEqual(n("My Show - Home", "My Show"), "Home")
+        self.assertEqual(n("Episode 4", "My Show"), "Episode 4")
+        self.assertEqual(n("My Show", "My Show"), "")
+        self.assertEqual(n(None, "My Show"), "")
+
+    def test_info_from_the_source(self):
+        info = M.episode_info({"1": [{"id": 7, "title": "A", "info": {"duration_secs": "2841", "air_date": "2020-12-08"}},
+                                     {"id": "8", "info": {"duration": "01:02:03", "releasedate": "soon"}},
+                                     {"title": "no id"}],
+                               "2": [{"id": "9", "info": []}]})
+        self.assertEqual(info["7"], {"title": "A", "secs": 2841, "date": "2020-12-08", "plot": ""})
+        self.assertEqual((info["8"]["secs"], info["8"]["date"]), (3723, ""))
+        self.assertEqual(info["9"]["secs"], 0)
+        self.assertEqual(len(info), 3)
+        self.assertEqual(M.episode_info([{"id": 1, "title": "x"}])["1"]["title"], "x")
+        self.assertEqual(M.episode_info(None), {})
