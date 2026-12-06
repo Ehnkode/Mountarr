@@ -106,6 +106,8 @@ class Config:
         self.collection_categories = {"movie": [], "series": []}  # category ids that become a collection
         self.collection_watchlist = _env_bool("COLLECTION_WATCHLIST", False)
         self.collection_watchlist_title = _env("COLLECTION_WATCHLIST_TITLE", "On my watchlist")
+        self.collection_auto = []   # collections built from the source's data: new_movies, top_movies, new_episodes
+        self.collection_names = {}  # collection id -> title shown in Plex instead of the default
         self.list_unknown_size = _env_bool("LIST_UNKNOWN_SIZE", False)
 
         self.catalog_refresh_h = float(_env("CATALOG_REFRESH_HOURS", "6"))
@@ -170,6 +172,8 @@ class Config:
         "collection_categories": ("collection_categories", dict, None),
         "collection_watchlist": ("collection_watchlist", bool, None),
         "collection_watchlist_title": ("collection_watchlist_title", str, None),
+        "collection_auto": ("collection_auto", list, None),
+        "collection_names": ("collection_names", dict, None),
         "catalog_refresh_hours": ("catalog_refresh_h", float, None),
         "connection_limit": ("connection_limit", int, None), "probe_workers": ("probe_workers", int, None),
         "probe_delay_seconds": ("probe_delay", float, None),
@@ -2273,7 +2277,8 @@ class Collections:
     BATCH = 100  # item ids per request, keeps the URL short
 
     def __init__(self):
-        self.mine = {}  # our id ("movie:12", "wl:series") -> {"key", "title", "sid"}
+        self.mine = {}  # our id ("movie:c:action", "wl:series", "auto:top_movies") -> {"key", "title", "sid"}
+        self.counts = {}  # our id -> titles found in Plex at the last run
         self.wake = threading.Event()
         self.status = ""
         self.last = 0.0
@@ -2292,10 +2297,92 @@ class Collections:
     def save(self):
         write_json(self.file, self.mine)
 
+    # collections from the source's own data: id -> (kind, default title)
+    AUTO = {"new_movies": ("movie", "New arrivals"), "top_movies": ("movie", "Top rated"),
+            "new_episodes": ("series", "New episodes")}
+    NEW_DAYS, EPISODE_DAYS, TOP = 30, 14, 100
+
     @staticmethod
     def enabled():
         return bool(C.plex_url and C.plex_token and (
-            any(C.collection_categories.get(k) for k in ("movie", "series")) or C.collection_watchlist))
+            any(C.collection_categories.get(k) for k in ("movie", "series")) or C.collection_watchlist
+            or C.collection_auto))
+
+    @staticmethod
+    def group_key(name):
+        """Category names that only differ in case, punctuation or a part NAME_STRIP_REGEX removes
+        ("DE - Action", "EN - Action") make one collection."""
+        return re.sub(r"[\W_]+", " ", name).strip().casefold() or name
+
+    def plan(self, kind, everything=False):
+        """Our collection id -> {"title", "default", "kind", "source", "cats", "on", "items"} from the
+        catalog, without asking Plex. `everything` also lists collections that are switched off."""
+        cats = [str(c) for c in C.collection_categories.get(kind, [])]
+        auto = set(C.collection_auto)
+        with S.lock:
+            items = list(S.movies if kind == "movie" else S.series)
+            names = dict(S.categories.get(kind, {}))
+        S._prepare_selection()
+        groups, catmap = {}, {}
+        for cat in cats:
+            raw = names.get(cat, cat)
+            name = (S.strip_re.sub("", raw).strip() if S.strip_re else raw.strip()) or raw
+            cid = f"{kind}:c:{self.group_key(name)}"
+            g = groups.setdefault(cid, {"default": name, "source": [], "cats": [], "on": True})
+            g["source"].append(raw)
+            g["cats"].append(cat)
+            catmap[cat] = cid
+        if C.collection_watchlist or everything:
+            groups[f"wl:{kind}"] = {"default": C.collection_watchlist_title, "source": ["Watchlist"],
+                                    "cats": [], "on": C.collection_watchlist}
+        for aid, (k, title) in self.AUTO.items():
+            if k == kind and (aid in auto or everything):
+                groups[f"auto:{aid}"] = {"default": title, "source": [], "cats": [], "on": aid in auto}
+        for g in groups.values():
+            g["items"], g["kind"] = [], kind
+        now, tops = time.time(), []
+        for it in items:
+            if not S.selected(kind, it):
+                continue
+            cid = catmap.get(str(it.get("cat")))
+            if cid:
+                groups[cid]["items"].append(it)
+            if f"wl:{kind}" in groups and WL.has(kind, it):
+                groups[f"wl:{kind}"]["items"].append(it)
+            added = it.get("added") or 0
+            if "auto:new_movies" in groups and added > now - self.NEW_DAYS * 86400:
+                groups["auto:new_movies"]["items"].append(it)
+            if "auto:new_episodes" in groups and added > now - self.EPISODE_DAYS * 86400:
+                groups["auto:new_episodes"]["items"].append(it)
+            if "auto:top_movies" in groups and it.get("rating"):
+                tops.append(it)
+        if "auto:top_movies" in groups:
+            seen = set()
+            for it in sorted(tops, key=lambda x: -x["rating"]):
+                k = S.title_key(kind, it)
+                if k not in seen:
+                    seen.add(k)
+                    groups["auto:top_movies"]["items"].append(it)
+                    if len(seen) >= self.TOP:
+                        break
+        # a title of its own from the settings; two collections given the same title become one
+        out, by_title = {}, {}
+        for cid in sorted(groups):
+            g = groups[cid]
+            g["title"] = str(C.collection_names.get(cid) or "").strip() or g["default"]
+            first = by_title.get(g["title"].casefold())
+            if first and g["on"] and out[first]["on"]:
+                f = out[first]
+                f["items"] += g["items"]
+                f["source"] += g["source"]
+                f["cats"] += g["cats"]
+                continue
+            if g["on"]:
+                by_title.setdefault(g["title"].casefold(), cid)
+            out[cid] = g
+        for g in out.values():
+            g["source"] = ", ".join(dict.fromkeys(g["source"]))
+        return out
 
     @staticmethod
     def _plex_items(sid, kind):
@@ -2320,29 +2407,69 @@ class Collections:
 
     def wanted(self, kind, by_tmdb, by_title):
         """Our collection id -> (title, set of Plex ratingKeys)."""
-        cats = {str(c) for c in C.collection_categories.get(kind, [])}
-        with S.lock:
-            items = list(S.movies if kind == "movie" else S.series)
-            names = dict(S.categories.get(kind, {}))
-        S._prepare_selection()
         out = {}
-        for it in items:
-            if not S.selected(kind, it):
-                continue
-            t = str(it.get("tmdb") or "").strip()
-            key = by_tmdb.get(t) if t and t != "0" else None
-            key = key or by_title.get(S.title_key(kind, it))
-            if not key:
-                continue  # not in Plex yet: added on a later run
-            cat = str(it.get("cat"))
-            if cat in cats:
-                name = names.get(cat, cat)
-                if S.strip_re:
-                    name = S.strip_re.sub("", name).strip() or name
-                out.setdefault(f"{kind}:{cat}", (name, set()))[1].add(key)
-            if C.collection_watchlist and WL.has(kind, it):
-                out.setdefault(f"wl:{kind}", (C.collection_watchlist_title, set()))[1].add(key)
+        for cid, g in self.plan(kind).items():
+            keys = set()
+            for it in g["items"]:
+                t = str(it.get("tmdb") or "").strip()
+                key = by_tmdb.get(t) if t and t != "0" else None
+                key = key or by_title.get(S.title_key(kind, it))
+                if key:  # else not in Plex yet: added on a later run
+                    keys.add(key)
+            self.counts[cid] = len(keys)
+            # collections made by 1.5 were kept per category id: carry them over instead of a new one
+            for old in [f"{kind}:{c}" for c in g["cats"]]:
+                if cid not in self.mine and old in self.mine:
+                    self.mine[cid] = self.mine.pop(old)
+                    self.save()
+            if keys:
+                out[cid] = (g["title"], keys)
         return out
+
+    def overview(self):
+        """Every collection Mountarr makes or can make, for the settings page."""
+        rows = []
+        for kind, top, on in (("movie", C.movies_dir, C.enable_movies), ("series", C.series_dir, C.enable_series)):
+            if not on:
+                continue
+            for cid, g in self.plan(kind, everything=True).items():
+                if cid.startswith("wl:") and not g["on"] and not WL.enabled():
+                    continue  # no watchlist set up
+                rows.append({"id": cid, "kind": kind, "title": g["title"], "default": g["default"],
+                             "source": g["source"], "on": g["on"], "auto": cid.startswith("auto:"),
+                             "titles": len({S.title_key(kind, it) for it in g["items"]}),
+                             "in_plex": self.counts.get(cid) if cid in self.mine else None})
+        rank = {"wl": 1, "auto": 2}  # categories first, then the watchlist and the automatic ones
+        rows.sort(key=lambda r: (rank.get(r["id"].split(":")[0], 0), r["kind"] != "movie", r["title"].casefold()))
+        return rows
+
+    def change(self, cid, body):
+        """Rename a collection or switch it on/off from the settings page."""
+        kind = cid.split(":")[1] if cid.startswith("wl:") else cid.split(":")[0]
+        if "title" in body:
+            names = dict(C.collection_names)
+            t = str(body.get("title") or "").strip()[:120]
+            if t:
+                names[cid] = t
+            else:
+                names.pop(cid, None)
+            C.collection_names = names
+        if "on" in body:
+            on = bool(body["on"])
+            if cid.startswith("auto:"):
+                aid = cid[5:]
+                if aid not in self.AUTO:
+                    raise KeyError(cid)
+                C.collection_auto = sorted(set(C.collection_auto) | {aid} if on else set(C.collection_auto) - {aid})
+            elif cid.startswith("wl:"):
+                C.collection_watchlist = on
+            elif not on and kind in ("movie", "series"):
+                g = self.plan(kind).get(cid)
+                if g:
+                    lst = {str(x) for x in C.collection_categories.get(kind, [])} - set(g["cats"])
+                    C.collection_categories = dict(C.collection_categories, **{kind: sorted(lst)})
+        save_settings()
+        self.wake.set()
 
     def _uri(self, machine, keys):
         return f"server://{machine}/com.plexapp.plugins.library/library/metadata/{','.join(keys)}"
@@ -2407,7 +2534,7 @@ class Collections:
 
     def info(self):
         return {"on": self.enabled(), "status": self.status, "last": self.last,
-                "collections": sorted(v["title"] for v in self.mine.values())}
+                "collections": sorted(v["title"] for v in self.mine.values()), "list": self.overview()}
 
     def loop(self):
         self.load()
@@ -3340,6 +3467,9 @@ def api_post(name, body):
             C.disabled_categories = dict(C.disabled_categories, **{kind: sorted(lst)})
         save_settings()
         _mark_changed()
+        return {"ok": True}
+    if name == "collections":
+        COL.change(str(body.get("id")), body)
         return {"ok": True}
     if name == "titles":
         key, action = str(body.get("key")), body.get("action")

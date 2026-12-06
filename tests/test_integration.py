@@ -482,6 +482,41 @@ class TestWebUI(AppCase):
         self.assertIn("1", H.colls)
         self.assertEqual(self.api("settings")["_readonly"]["collections"]["collections"], ["Shows"])
 
+    def test_collection_rename_merge_auto(self):
+        self.wait_sizes(6)
+        self.stop_app()
+        H = mock_xtream.MockHandler
+        # a collection made by 1.5 for category 6, kept per category id
+        H.colls["950"] = {"title": "English", "items": {"502"}, "section": "1"}
+        with open(os.path.join(self.data, "collections.json"), "w") as f:
+            json.dump({"movie:6": {"key": "950", "title": "English", "sid": "1"}}, f)
+        mock = f"http://127.0.0.1:{self.mock.server_port}"
+        self.start_app(PLEX_URL=mock, PLEX_TOKEN="plextok", PLEX_LIBRARY_PATH="/x",
+                       PLEX_SECTION_MOVIES="1", PLEX_SECTION_SERIES="2")
+        self.api("categories", {"kind": "movie", "ids": ["5", "6"], "collection": True})
+        self.api("action", {"action": "collections"})
+        self.wait_for(lambda: len(H.colls) == 2)
+        self.assertEqual(H.colls["950"]["items"], {"501", "502"})  # carried over, not made again
+        rows = {r["id"]: r for r in self.api("settings")["_readonly"]["collections"]["list"]}
+        self.assertEqual(rows["movie:c:english"]["source"], "English")
+        self.assertFalse(rows["auto:top_movies"]["on"])
+        self.assertEqual(rows["auto:top_movies"]["titles"], 1)  # only "Other: Film?" has a rating
+        # the same title for both: one collection
+        self.api("collections", {"id": "movie:c:german", "title": "Films"})
+        self.api("collections", {"id": "movie:c:english", "title": "Films"})
+        self.api("action", {"action": "collections"})
+        self.wait_for(lambda: [c["title"] for c in H.colls.values()] == ["Films"])
+        self.assertEqual(next(iter(H.colls.values()))["items"], {"501", "502"})
+        # collections from the source's data
+        self.api("collections", {"id": "auto:top_movies", "on": True})
+        self.wait_for(lambda: "Top rated" in [c["title"] for c in H.colls.values()])
+        top = next(c for c in H.colls.values() if c["title"] == "Top rated")
+        self.assertEqual(top["items"], {"502"})
+        # switched off on the settings page: both categories leave
+        self.api("collections", {"id": "movie:c:english", "on": False})
+        self.assertEqual(self.api("settings")["collection_categories"]["movie"], [])
+        self.wait_for(lambda: [c["title"] for c in H.colls.values()] == ["Top rated"])
+
     def test_settings_roundtrip_and_secrets(self):
         s = self.api("settings")
         self.assertEqual(s["password"], "********")
