@@ -148,7 +148,7 @@ Plex / Jellyfin ──read──▶ rclone mount (in Mountarr) ──HTTP──�
 
 - **Connection limit:** set `CONNECTION_LIMIT` to the streams your source really has free for Mountarr. The cache warm-up uses one connection, and only while nothing else is read.
 - **Request volume:** each file's size is looked up once, paced over hours. If your source limits requests, keep the defaults.
-- **Best with [Dispatcharr](https://github.com/Dispatcharr/Dispatcharr)** in front of your provider. A provider's Xtream login works directly too, with less reliable title matching. If something doesn't work, please open an issue with the log.
+- **Tested with Dispatcharr.** Other Xtream Codes servers should work too, if not please open an issue with the log.
 - **Patchy source data:** a broken entry in the source's lists is skipped instead of stopping the catalog, and missing episode numbers, odd ratings or dates are read as well as they can be.
 - **Set `UI_PASSWORD`** if the port is reachable by anyone but you.
 
