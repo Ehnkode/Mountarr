@@ -8,6 +8,8 @@
 
 <p align="center"><img src="docs/screenshot-dashboard.jpg" width="49%" alt="Dashboard"> <img src="docs/screenshot-movies.jpg" width="49%" alt="Movie browser"></p>
 
+<p align="center"><img src="docs/screenshot-series.jpg" width="49%" alt="Series window with episodes"> <img src="docs/screenshot-collections.jpg" width="49%" alt="Collections"></p>
+
 ---
 
 ## Why
@@ -20,10 +22,10 @@ Media servers want files, an Xtream VOD catalog is a list of stream URLs. `.strm
 - **Built-in mount:** rclone runs inside the container, unmounts cleanly and repairs itself.
 - **Kind to your source:** one connection limit for playback and lookups, one connection always free for playback, no hung sessions after seeks.
 - **Fast library scans:** the start and end of every file are kept in a header cache, so a scan needs about one request per file and a rescan none.
-- **Plex collections** from VOD categories with one click, plus *On my watchlist*. [Rotatarr](https://github.com/Ehnkode/rotatarr) can rotate them on the home screen.
+- **Collections for Plex, Jellyfin and Emby** on their own page: from VOD categories (same names become one collection, each can be renamed), your own collections picked from the posters or with *Select titles*, plus *On my watchlist*, *New arrivals*, *Top rated* and *New episodes* from the source's own data. [Rotatarr](https://github.com/Ehnkode/rotatarr) can rotate them on the home screen.
 - **Watchlist mode:** titles on your Plex watchlist or a public Trakt list show up by themselves.
 - **Versions:** the same movie in several languages or in 4K becomes one movie with versions (optional).
-- **Web UI:** dashboard with live activity, poster browser, category rules, logs and update notice.
+- **Web UI:** dashboard with live activity (what plays on which media server), poster browser with a detail window (series by season, every episode playable) and a pop-out player (plays what your browser can play, no transcoding), category rules grouped the way your source names them, settings with one page per topic, logs and update notice.
 - **Automatic scans** for Plex, Jellyfin and Emby, and a **.strm export** for Jellyfin, Emby and Kodi.
 
 ## Quick start (Docker)
@@ -51,6 +53,8 @@ services:
       - /mnt/mountarr:/mountarr:rshared  # the file tree appears in /mnt/mountarr/vod on the host
 ```
 
+The same image is also on Docker Hub as `ehnkode/mountarr`.
+
 Open `http://<host>:8899/ui`. The first catalog load takes a minute, and then sizes start coming in. Large catalogs take a while to probe completely (100k+ files can take a day or more), but titles appear in the tree as soon as their own size is known.
 
 Map `/mnt/mountarr` into your media server container with **rslave** propagation (`/mnt/mountarr:/mountarr:ro,rslave`) and add `/mountarr/vod/Movies` and `/mountarr/vod/TV Shows` as libraries. The media server can be started before or after Mountarr.
@@ -65,11 +69,11 @@ Map `/mnt/mountarr` into your media server container with **rslave** propagation
 
 - Turn off *Scan my library automatically* and *Run a partial scan when changes are detected* for the Mountarr libraries, because FUSE mounts send no change events. Use Mountarr's partial scans instead: set `PLEX_URL`, `PLEX_TOKEN` and `PLEX_LIBRARY_PATH` (the mount path as Plex sees it, e.g. `/mountarr/vod`). Library IDs are detected automatically.
 - Turn off *Empty trash automatically after every scan* (Settings → Library). If the mount is ever unavailable during a scan, Plex would otherwise drop those titles from the library instead of just greying them out. Empty the trash by hand now and then, when Mountarr shows "All done".
-- Turn off *Generate video preview thumbnails*, *intro/credits detection*, *chapter thumbnails*, *loudness analysis* and *voice activity detection* for these libraries, and *Perform extensive media analysis during maintenance* (Settings → Scheduled Tasks). Each of those reads whole files over your source.
+- Turn off *Generate video preview thumbnails*, *intro/credits detection*, *chapter thumbnails*, *loudness analysis* and *voice activity detection* for these libraries, and *Perform extensive media analysis during maintenance* (Settings → Scheduled Tasks). Each of those reads whole files over your source. The activity view shows such reads as *Analysis*.
 
 ## Jellyfin / Emby / Kodi
 
-You can use the mount exactly as with Plex. For automatic scans of new titles set `JELLYFIN_URL` and `JELLYFIN_API_KEY` (Dashboard → API Keys), plus `JELLYFIN_LIBRARY_PATH` (the mount path as Jellyfin/Emby sees it) so only the new folders are reported. Emby uses the same settings.
+You can use the mount exactly as with Plex. For automatic scans of new titles set `JELLYFIN_URL` and `JELLYFIN_API_KEY` (Dashboard → API Keys), plus `JELLYFIN_LIBRARY_PATH` (the mount path as Jellyfin/Emby sees it) so only the new folders are reported. Emby uses the same settings. With these set, the collections from the Collections page show up in Jellyfin and Emby too, and the dashboard shows what they play.
 
 - Map the parent folder, not `vod` itself: host `/mnt/addons/mountarr` → container `/mountarr`, access mode **Read Only – Slave**. If you map `vod` directly, Jellyfin sees an empty folder after the mount is rebuilt (restart, update, watchdog).
 - Slow start when transcoding: Jellyfin probes files with `-analyzeduration 200M -probesize 1G` and sometimes reads the full gigabyte first. Set `JELLYFIN_FFmpeg__probesize=50M` and `JELLYFIN_FFmpeg__analyzeduration=10M` on the Jellyfin container. Applies to the mount and .strm; direct play is not affected.
@@ -99,7 +103,7 @@ Most settings can also be changed in the web UI. Saved UI settings (`/data/setti
 | `NAME_STRIP_REGEX` | | Regex removed from titles, e.g. `^(?:DE\|EN)\s*-\s*` |
 | `ADD_TMDB_TAG` | `true` | Append `{tmdb-ID}` to folder names when known |
 | `MERGE_VERSIONS` | `false` | Movies with the same TMDB ID go into one folder as versions (`Title (Year) - DE 4K.mkv`) |
-| `COLLECTION_WATCHLIST`, `COLLECTION_WATCHLIST_TITLE` | `false`, `On my watchlist` | Plex collection of the titles on your watchlists |
+| `COLLECTION_WATCHLIST`, `COLLECTION_WATCHLIST_TITLE` | `false`, `On my watchlist` | Collection of the titles on your watchlists |
 | `WATCHLIST_PLEX` | `false` | Include titles from your Plex watchlist in *Only what I pick* mode (uses `PLEX_TOKEN`) |
 | `TRAKT_LIST`, `TRAKT_CLIENT_ID` | | A public Trakt list (user name, `user/list` or a trakt.tv link) used the same way; the client ID comes from trakt.tv/oauth/applications |
 | `CONNECTION_LIMIT` | `2` | Max parallel upstream connections (playback + probing) |
@@ -112,7 +116,7 @@ Most settings can also be changed in the web UI. Saved UI settings (`/data/setti
 | `CATALOG_REFRESH_HOURS` | `6` | How often the catalog is reloaded |
 | `PLEX_URL`, `PLEX_TOKEN`, `PLEX_LIBRARY_PATH` | | Enable automatic partial scans |
 | `PLEX_SECTION_MOVIES`, `PLEX_SECTION_SERIES` | auto | Library IDs, if auto-detection picks the wrong ones |
-| `JELLYFIN_URL`, `JELLYFIN_API_KEY`, `JELLYFIN_LIBRARY_PATH` | | Automatic scans for Jellyfin or Emby |
+| `JELLYFIN_URL`, `JELLYFIN_API_KEY`, `JELLYFIN_LIBRARY_PATH` | | Automatic scans and collections for Jellyfin or Emby |
 | `AUTO_SCAN` | `true` | `false` = only scan when you press the button in the UI (Plex and Jellyfin/Emby) |
 | `PLEX_SCAN_INTERVAL_MINUTES` / `PLEX_SCAN_DELAY_MINUTES` | `30` / `15` | Scan pacing |
 | `STRM_ENABLED`, `STRM_DIR`, `STRM_BASE_URL` | `false`, `/strm`, | .strm export |
@@ -136,7 +140,7 @@ Plex / Jellyfin ──read──▶ rclone mount (in Mountarr) ──HTTP──�
 2. **Sizes:** each file is probed once, titles you picked first. New titles keep their first megabytes in the header cache right away. Results survive a source that re-numbers its streams.
 3. **Listing:** the built-in rclone reads plain HTML directory listings. Only files with a known size are listed.
 4. **Header cache:** media analysis reads the start of a file (1 to 8 MB, learned from what scanners read) and its index at the end. Both are kept in `/data/cache`, so a scan needs about one request per file and a rescan none. When the cache is full, warmed parts nobody read go first, then the least recently used.
-5. **Warm-up:** after 30 s without reads, one connection fills the cache: new titles, the next episodes of what you watched lately, watchlist and picked titles, movies and first episodes, then the rest. The end is only fetched from where the index starts (MKV cues, MP4 index). It uses at most 80 % of the cache, never pushes out what was really read and warms each file once.
+5. **Warm-up:** after 30 s without reads, one connection fills the cache: new titles, the next episodes of what you watched lately (with `PLEX_URL`/`PLEX_TOKEN` or Jellyfin/Emby set, only what they really played, not their analysis), watchlist and picked titles, movies and first episodes, then the rest. The end is only fetched from where media analysis starts reading there (MKV cues, tags and attachments, MP4 index). It uses at most 80 % of the cache, never pushes out what was really read and warms each file once.
 6. **Playback:** a client range is fetched as a series of closed upstream ranges (`CHUNK_MB`), each read to the end. A seek cancels the older request. One connection always stays free for playback, and readers above `CONNECTION_LIMIT` wait for a slot.
 7. **.strm (optional):** one small file per title, pointing at the source or at Mountarr.
 
@@ -144,7 +148,8 @@ Plex / Jellyfin ──read──▶ rclone mount (in Mountarr) ──HTTP──�
 
 - **Connection limit:** set `CONNECTION_LIMIT` to the streams your source really has free for Mountarr. The cache warm-up uses one connection, and only while nothing else is read.
 - **Request volume:** each file's size is looked up once, paced over hours. If your source limits requests, keep the defaults.
-- **Tested with Dispatcharr.** Other Xtream Codes servers should work too, if not please open an issue with the log.
+- **Best with [Dispatcharr](https://github.com/Dispatcharr/Dispatcharr)** in front of your provider. A provider's Xtream login works directly too, with less reliable title matching. If something doesn't work, please open an issue with the log.
+- **Patchy source data:** a broken entry in the source's lists is skipped instead of stopping the catalog, and missing episode numbers, odd ratings or dates are read as well as they can be.
 - **Set `UI_PASSWORD`** if the port is reachable by anyone but you.
 
 ## Development

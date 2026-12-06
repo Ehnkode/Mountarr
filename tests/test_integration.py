@@ -1,6 +1,7 @@
 """End-to-end tests: real app process against the fake Xtream server. Run: python -m unittest -v"""
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -39,9 +40,10 @@ class AppCase(unittest.TestCase):
     def setUp(self):
         H = mock_xtream.MockHandler
         H.head_supported, H.broken_ids, H.stall_on_abort, H.id_offset = False, set(), 0, 0
-        H.busy_ids = set()
+        H.busy_ids, H.sizes = set(), {}
         H.stalled_until, H.requests, H.posts = 0.0, [], []
-        H.colls, H.plex_calls = {}, []
+        H.colls, H.plex_calls, H.jf_colls, H.jf_calls = {}, [], {}, []
+        H.patchy = False
         self.mock = mock_xtream.start()
         self.data = tempfile.mkdtemp()
         self.start_app()
@@ -257,6 +259,25 @@ class TestStreaming(AppCase):
         self.assertEqual(get(self.url("healthz"))[0], 200)
 
 
+class TestSizeChange(AppCase):
+    F = "Movies/Other%20Film%20(2019)/Other%20Film%20(2019).mp4"
+
+    def head_size(self):
+        req = urllib.request.Request(self.url(self.F), method="HEAD")
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return int(r.headers["Content-Length"])
+
+    def test_replaced_file_gets_new_size(self):
+        self.wait_sizes(6)
+        self.assertEqual(self.head_size(), mock_xtream.SIZE)
+        mock_xtream.MockHandler.sizes = {2: mock_xtream.SIZE - 3_000_000}  # the source swapped the file
+        get(self.url(self.F), {"Range": "bytes=5000000-5999999"})  # past the cached start
+        self.assertEqual(self.head_size(), mock_xtream.SIZE - 3_000_000)
+
+    def test_healthz_without_mount(self):
+        self.assertEqual(get(self.url("healthz"))[0], 200)
+
+
 class TestResilience(AppCase):
     def test_upstream_down_marks_nothing_failed(self):
         self.mock.shutdown()
@@ -371,6 +392,23 @@ class TestWebUI(AppCase):
         last = self.api("logs")["lines"][-1]["n"]
         self.assertEqual(self.api(f"logs?after={last}")["lines"], [])
 
+    def test_debug_log_keeps_reads_and_errors(self):
+        """With the detailed log, a media server's pass over the folders (listings, HEAD checks) and the web
+        UI's own polling are counted, not logged one by one. File reads and errors keep their own line."""
+        self.wait_sizes(6)
+        self.api("settings", {"debug": True})
+        path = re.search(r'href="([^"]+/)"', self.movies_listing()).group(1)
+        name = re.search(r'href="([^"/]+)"', get(self.url("Movies/" + path))[2].decode()).group(1)
+        urllib.request.urlopen(urllib.request.Request(self.url(f"Movies/{path}{name}"), method="HEAD"), timeout=10)
+        get(self.url(f"Movies/{path}{name}"), {"Range": "bytes=0-9"})
+        with self.assertRaises(urllib.error.HTTPError):
+            get(self.url("Movies/nope/"))
+        self.api("status")
+        http = [l["t"] for l in self.api("logs")["lines"] if "[http]" in l["t"]]
+        self.assertEqual(len(http), 2, http)
+        self.assertIn('"GET /Movies/' + path + name, http[0])
+        self.assertIn('"GET /Movies/nope/ HTTP/1.1" 404', http[1])
+
     def test_bulk_categories(self):
         self.wait_sizes(6)
         self.api("categories", {"kind": "movie", "ids": ["5", "6"], "on": False})
@@ -462,6 +500,138 @@ class TestWebUI(AppCase):
         self.wait_for(lambda: "English" not in [c["title"] for c in H.colls.values()])
         self.assertIn("1", H.colls)
         self.assertEqual(self.api("settings")["_readonly"]["collections"]["collections"], ["Shows"])
+
+    def test_collection_rename_merge_auto(self):
+        self.wait_sizes(6)
+        self.stop_app()
+        H = mock_xtream.MockHandler
+        # a collection made by 1.5 for category 6, kept per category id
+        H.colls["950"] = {"title": "English", "items": {"502"}, "section": "1"}
+        with open(os.path.join(self.data, "collections.json"), "w") as f:
+            json.dump({"movie:6": {"key": "950", "title": "English", "sid": "1"}}, f)
+        mock = f"http://127.0.0.1:{self.mock.server_port}"
+        self.start_app(PLEX_URL=mock, PLEX_TOKEN="plextok", PLEX_LIBRARY_PATH="/x",
+                       PLEX_SECTION_MOVIES="1", PLEX_SECTION_SERIES="2")
+        self.api("categories", {"kind": "movie", "ids": ["5", "6"], "collection": True})
+        self.api("action", {"action": "collections"})
+        self.wait_for(lambda: len(H.colls) == 2)
+        self.assertEqual(H.colls["950"]["items"], {"501", "502"})  # carried over, not made again
+        rows = {r["id"]: r for r in self.api("settings")["_readonly"]["collections"]["list"]}
+        self.assertEqual(rows["movie:c:english"]["source"], "English")
+        self.assertFalse(rows["auto:top_movies"]["on"])
+        self.assertEqual(rows["auto:top_movies"]["titles"], 1)  # only "Other: Film?" has a rating
+        # the same title for both: one collection
+        self.api("collections", {"id": "movie:c:german", "title": "Films"})
+        self.api("collections", {"id": "movie:c:english", "title": "Films"})
+        self.api("action", {"action": "collections"})
+        self.wait_for(lambda: [c["title"] for c in H.colls.values()] == ["Films"])
+        self.assertEqual(next(iter(H.colls.values()))["items"], {"501", "502"})
+        # collections from the source's data
+        self.api("collections", {"id": "auto:top_movies", "on": True})
+        self.wait_for(lambda: "Top rated" in [c["title"] for c in H.colls.values()])
+        top = next(c for c in H.colls.values() if c["title"] == "Top rated")
+        self.assertEqual(top["items"], {"502"})
+        # switched off on the settings page: both categories leave
+        self.api("collections", {"id": "movie:c:english", "on": False})
+        self.assertEqual(self.api("settings")["collection_categories"]["movie"], [])
+        self.wait_for(lambda: [c["title"] for c in H.colls.values()] == ["Top rated"])
+
+    def test_own_collections(self):
+        self.wait_sizes(6)
+        self.stop_app()
+        H = mock_xtream.MockHandler
+        mock = f"http://127.0.0.1:{self.mock.server_port}"
+        self.start_app(PLEX_URL=mock, PLEX_TOKEN="plextok", PLEX_LIBRARY_PATH="/x",
+                       PLEX_SECTION_MOVIES="1", PLEX_SECTION_SERIES="2")
+        cid = self.api("collections", {"create": {"title": "Sunday", "kind": "movie"}})["id"]
+        self.assertEqual(cid, "my:1")
+        key = self.api("titles?kind=movie&q=other")["items"][0]["key"]
+        self.api("collections", {"id": cid, "add": key})
+        self.assertEqual(self.api("custom_collections")[cid]["keys"], [key])
+        self.wait_for(lambda: [(c["title"], c["items"]) for c in H.colls.values()] == [("Sunday", {"502"})])
+        self.api("collections", {"id": cid, "title": "Sunday night"})
+        self.api("action", {"action": "collections"})
+        self.wait_for(lambda: [c["title"] for c in H.colls.values()] == ["Sunday night"])
+        rows = {r["id"]: r for r in self.api("settings")["_readonly"]["collections"]["list"]}
+        self.assertTrue(rows[cid]["own"])
+        self.assertEqual(rows[cid]["titles"], 1)
+        keys = [t["key"] for t in self.api("titles?kind=movie")["items"]]
+        self.api("collections", {"id": cid, "keys": keys + keys[:1]})  # a whole selection at once
+        self.assertEqual(self.api("custom_collections")[cid]["keys"], keys)
+        self.wait_for(lambda: [c["items"] for c in H.colls.values()] == [{"501", "502"}])
+        self.api("collections", {"id": cid, "delete": True})
+        self.assertEqual(self.api("custom_collections"), {})
+        self.wait_for(lambda: not H.colls)
+
+    def test_patchy_source_data(self):
+        """A raw provider: broken entries, no names, long names, odd extensions, episodes without numbers."""
+        self.stop_app()
+        H = mock_xtream.MockHandler
+        H.patchy = True
+        strm = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, strm, True)
+        self.start_app(STRM_ENABLED="true", STRM_DIR=strm, DATA_DIR=tempfile.mkdtemp(dir=self.data))
+        self.wait_for(lambda: self.status()["movies"] == 6 and self.status()["series_info_loaded"] == 2)
+        self.wait_sizes(11)
+        movies = {i["key"]: i for i in self.api("titles?kind=movie&q=zzz&limit=200")["items"]} or \
+            {i["key"]: i for i in self.api("titles?kind=movie&limit=200")["items"]}  # search with nameless titles
+        self.assertIn("m:unknown", movies)
+        self.assertEqual(movies["m:unknown"]["rating"], 8.5)
+        self.assertGreater(movies["m:unknown"]["added"], time.time() - 86400)
+        long = next(k for k in movies if k.startswith("m:a very long title"))
+        path = self.api("title?kind=movie&key=" + urllib.parse.quote(long))["files"][0]["path"]
+        self.assertTrue(path.endswith(".mkv"))
+        self.assertTrue(all(len(p.encode()) < 255 for p in path.split("/")))
+        cats = {r["id"]: r["name"] for r in self.api("categories")["movie"]}
+        self.assertEqual((cats["99"], cats[""]), ("Category 99", "No category"))
+        d = self.api("title?kind=series&key=" + urllib.parse.quote("s:raw show"))
+        self.assertEqual(sorted((e["s"], e["e"]) for e in d["eps"]), [(2, 1), (2, 2), (2, 5)])
+        self.wait_for(lambda: sum(len(f) for _, _, f in os.walk(strm)) == 12)  # the unreachable movie too
+        # the collection windows of the automatic collections open
+        self.api("collections", {"id": "auto:new_movies", "on": True})
+        self.api("collections", {"id": "auto:top_movies", "on": True})
+        self.api("collections", {"id": "auto:new_episodes", "on": True})
+        self.assertIn("m:unknown", [i["key"] for i in self.api("collection?id=auto:new_movies")["items"]])
+        self.assertIn("m:unknown", [i["key"] for i in self.api("collection?id=auto:top_movies")["items"]])
+        self.assertIn("s:raw show", [i["key"] for i in self.api("collection?id=auto:new_episodes")["items"]])
+
+    def test_title_details_collection_page_and_play(self):
+        self.wait_sizes(6)
+        key = self.api("titles?kind=movie&q=other")["items"][0]["key"]
+        d = self.api(f"title?kind=movie&key={urllib.parse.quote(key)}")
+        self.assertEqual(d["title"], "Other Film")
+        self.assertTrue(d["visible"])
+        self.assertEqual(d["categories"], ["English"])
+        f = d["files"][0]
+        self.assertEqual((f["size"], f["state"]), (mock_xtream.SIZE, "ready"))
+        rel = urllib.parse.quote(f["path"])
+        st, h, body = get(self.url("api/play/" + rel), {"Range": "bytes=10-19"})
+        self.assertEqual(st, 206)
+        self.assertEqual(body, mock_xtream.DATA[10:20])
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            get(self.url("api/play/Movies/nope.mkv"))
+        self.assertEqual(cm.exception.code, 404)
+        # a collection straight from a source category, then its page
+        cid = self.api("collections", {"create": {"category": "6", "kind": "movie"}})["id"]
+        self.assertEqual(cid, "movie:c:english")
+        page = self.api("collections_page")
+        row = next(r for r in page["list"] if r["id"] == cid)
+        self.assertTrue(row["on"])
+        c = self.api("collection?id=" + urllib.parse.quote(cid))
+        self.assertIn(key, [i["key"] for i in c["items"]])
+        self.assertEqual(c["total"], len(c["items"]))
+        self.assertIn(cid, [x["id"] for x in self.api(f"title?kind=movie&key={urllib.parse.quote(key)}")["collections"]])
+        # a series: its episodes by season, with the source's names, running times and air dates, each playable
+        sk = self.api("titles?kind=series")["items"][0]["key"]
+        d = self.api(f"title?kind=series&key={urllib.parse.quote(sk)}")
+        self.assertEqual([(e["s"], e["e"], e["title"], e["secs"], e["date"], e["state"]) for e in d["eps"]],
+                         [(1, 1, "Pilot", 2841, "2018-03-01", "ready"), (1, 2, "", 2699, "", "ready"),
+                          (2, 1, "", 0, "", "ready")])
+        self.assertEqual(d["eps"][0]["plot"], "It starts.")
+        self.assertNotIn("episodes", d["info"])
+        self.assertTrue(d["eps"][2]["path"].endswith("Season 02/My Show (2018) - s02e01.mp4"))
+        st, h, body = get(self.url("api/play/" + urllib.parse.quote(d["eps"][2]["path"])), {"Range": "bytes=0-9"})
+        self.assertEqual((st, body), (206, mock_xtream.DATA[:10]))
 
     def test_settings_roundtrip_and_secrets(self):
         s = self.api("settings")
@@ -559,7 +729,42 @@ class TestJellyfin(AppCase):
         paths = [u["Path"] for p in posts for u in p[2]["Updates"]]
         self.assertTrue(all(p.startswith("/vod/") for p in paths))
         self.assertIn("/vod/Movies/Other Film (2019)", paths)
-        self.assertEqual(self.status()["scan_targets"], ["Jellyfin/Emby"])
+        self.assertEqual(self.status()["scan_targets"], ["Jellyfin"])  # named by the server itself
+
+    api, wait_for = TestWebUI.api, TestWebUI.wait_for
+
+    def test_collections(self):
+        """The same collections as in Plex, for Jellyfin and Emby."""
+        self.wait_sizes(6)
+        H = mock_xtream.MockHandler
+        self.api("categories", {"kind": "movie", "id": "6", "collection": True})   # English: 2, 3, 4
+        self.api("categories", {"kind": "series", "id": "7", "collection": True})  # Shows
+        self.wait_for(lambda: len(H.jf_colls) == 2)
+        by_name = {c["Name"]: c for c in H.jf_colls.values()}
+        self.assertEqual(by_name["English"]["items"], {"jm1", "jm2"})  # by TMDB id and by folder
+        self.assertEqual(by_name["Shows"]["items"], {"js1"})  # by title and year
+        page = self.api("collections_page")
+        self.assertEqual((page["plex"], page["jellyfin"], page["jf_name"]), (False, True, "Jellyfin"))
+        self.assertEqual(next(r for r in page["list"] if r["id"] == "movie:c:english")["in_jf"], 2)
+        # a title taken out of the library leaves the collection, a new name is taken over
+        key = self.api("titles?kind=movie&q=other")["items"][0]["key"]
+        self.api("titles", {"key": key, "action": "exclude"})
+        self.api("collections", {"id": "movie:c:english", "title": "Films"})
+        self.api("action", {"action": "collections"})
+        eng = by_name["English"]
+        self.wait_for(lambda: (eng["Name"], eng["items"]) == ("Films", {"jm1"}))
+        # deleted on the server: made again
+        del H.jf_colls[next(k for k, c in H.jf_colls.items() if c is eng)]
+        self.api("action", {"action": "collections"})
+        self.wait_for(lambda: sorted(c["Name"] for c in H.jf_colls.values()) == ["Films", "Shows"])
+        # switched off: only our collection is deleted
+        H.jf_colls["x1"] = {"Name": "Someone else's", "items": {"jm1"}}
+        self.api("categories", {"kind": "movie", "id": "6", "collection": False})
+        self.wait_for(lambda: "Films" not in [c["Name"] for c in H.jf_colls.values()])
+        self.assertIn("x1", H.jf_colls)
+        self.assertEqual(self.api("settings")["_readonly"]["collections"]["collections"], ["Shows"])
+        self.assertFalse(any(m == "GET" and p == "/Items" and "ParentId" in q and "userId" not in q
+                             for m, p, q in H.jf_calls))
 
 
 def _mounted(path):
@@ -606,6 +811,17 @@ class TestBuiltinMount(AppCase):
             self.assertEqual(fh.read(5000), mock_xtream.DATA[1000:6000])
         self.wait(lambda: json.loads(get(self.url("api/status"))[2])["mount"]["ok"])
         self.assertEqual(json.loads(get(self.url("api/status"))[2])["mount"]["mode"], "built-in")
+
+    def test_changes_show_up_at_once_every_time(self):
+        """rclone reads a changed folder again right away, also from the second change on (a flushed
+        cache used to keep the old listing for 10 minutes while the kernel still knew the folder)"""
+        self.wait(lambda: _mounted(self.vod))
+        self.wait_sizes(2)
+        movies, name = os.path.join(self.vod, "Movies"), "Other Film (2019)"
+        self.wait(lambda: name in os.listdir(movies), 10)
+        for action in ("exclude", "include", "exclude", "include"):
+            post(self.url("api/titles"), {"key": "m:other film (2019)", "action": action})
+            self.wait(lambda: (name in os.listdir(movies)) == (action == "include"), 10)
 
     def test_remounts_when_rclone_dies(self):
         self.wait(lambda: _mounted(self.vod))
@@ -710,20 +926,65 @@ class TestWarmup(AppCase):
         time.sleep(3)
         self.assertEqual(self.ends(), set())
 
+    EP = "TV%20Shows/My%20Show%20(2018)%20%7Btmdb-999%7D/Season%2001/My%20Show%20(2018)%20-%20s01e01.mkv"
+
+    def read_line(self):
+        """The finished read of the episode in the activity list (not the warm-up's)."""
+        end = time.time() + 10
+        while True:
+            lines = [r for r in json.loads(get(self.url("api/activity"))[2])["recent"]
+                     if r["title"].endswith("s01e01") and r["kind"] not in ("prefetch", "probe")]
+            if lines or time.time() > end:
+                return lines[0]
+            time.sleep(0.2)
+
+    def start_with_plex(self):
+        self.stop_app()
+        self.start_app(WARMUP_QUIET_SECONDS="6", PLEX_URL=f"http://127.0.0.1:{self.mock.server_port}",
+                       PLEX_TOKEN="plextok")
+        self.wait_sizes(7)
+
     def test_next_episodes_first(self):
         """After an episode was watched, its next episodes are warmed before everything else."""
-        self.stop_app()
-        self.start_app(WARMUP_QUIET_SECONDS="6")
-        self.wait_sizes(7)
+        mock_xtream.MockHandler.plex_playing = ["/x/TV Shows/My Show (2018) {tmdb-999}/Season 01/My Show (2018) - s01e01.mkv"]
+        self.addCleanup(setattr, mock_xtream.MockHandler, "plex_playing", [])
+        self.start_with_plex()
         D = mock_xtream.DATA
-        ep = "TV%20Shows/My%20Show%20(2018)%20%7Btmdb-999%7D/Season%2001/My%20Show%20(2018)%20-%20s01e01.mkv"
-        self.assertEqual(get(self.url(ep), {"Range": "bytes=0-17999999"}, timeout=60)[2], D[:18000000])
+        self.assertEqual(get(self.url(self.EP), {"Range": "bytes=0-17999999"}, timeout=60)[2], D[:18000000])
         H, N = mock_xtream.MockHandler, mock_xtream.SIZE
         H.requests = []
         self.warm("done")
         order = [p.rsplit("/", 1)[-1] for m, p, r in H.requests if m == "GET" and r and r.endswith(f"-{N - 1}")]
         self.assertEqual(set(order[:2]), {"101.mkv", "102.mp4"}, order)  # s01e02, s02e01
         self.assertTrue(os.path.exists(os.path.join(self.data, "played.json")))
+        self.assertEqual(self.read_line()["label"], "Playing")
+
+    def test_analysis_is_no_playback(self):
+        """A long read Plex doesn't play (thumbnails, intro markers, loudness) is its analysis:
+        shown as such, and no next episodes are moved up for it."""
+        self.start_with_plex()
+        D = mock_xtream.DATA
+        self.assertEqual(get(self.url(self.EP), {"Range": "bytes=0-17999999"}, timeout=60)[2], D[:18000000])
+        line = self.read_line()
+        self.assertEqual((line["kind"], line["label"]), ("analysis", "Analysis"))
+        self.assertFalse(os.path.exists(os.path.join(self.data, "played.json")))
+
+    def test_jellyfin_playback(self):
+        """Jellyfin and Emby name what they play in /Sessions: such a read is playback."""
+        H = mock_xtream.MockHandler
+        H.jf_playing = ["/vod/TV Shows/My Show (2018) {tmdb-999}/Season 01/My Show (2018) - s01e01.mkv"]
+        self.addCleanup(setattr, H, "jf_playing", [])
+        self.stop_app()
+        self.start_app(WARMUP_QUIET_SECONDS="6", JELLYFIN_URL=f"http://127.0.0.1:{self.mock.server_port}",
+                       JELLYFIN_API_KEY="jfkey")
+        self.wait_sizes(7)
+        D = mock_xtream.DATA
+        self.assertEqual(get(self.url(self.EP), {"Range": "bytes=0-17999999"}, timeout=60)[2], D[:18000000])
+        self.assertEqual(self.read_line()["label"], "Playing")
+        # the dashboard's tile: which server, what title, how much was read
+        p = json.loads(get(self.url("api/activity"))[2])["playing"]
+        self.assertEqual([(x["server"], x["title"], x["kind"], x["key"], x["bytes"]) for x in p],
+                         [("Jellyfin", "My Show (2018) - s01e01", "series", "s:my show (2018)", 18000000)])
 
     def test_off_without_cache(self):
         self.stop_app()

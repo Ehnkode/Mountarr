@@ -1,0 +1,24 @@
+name: Docker Hub overview
+
+on:
+  push:
+    branches: [main]
+    paths: ["README.md", "docs/**", ".github/workflows/dockerhub-readme.yml", ".github/scripts/dockerhub_readme.py"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  readme:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Docker Hub renders little HTML and has no repo files: plain Markdown, absolute links
+      - run: python3 .github/scripts/dockerhub_readme.py README.md dockerhub-readme.md
+      - uses: peter-evans/dockerhub-description@v5
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          repository: ehnkode/mountarr
+          readme-filepath: ./dockerhub-readme.md

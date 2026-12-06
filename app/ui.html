@@ -51,25 +51,6 @@
   .grid { display: grid; gap: 16px; }
   .g4 { grid-template-columns: repeat(4, 1fr); } .g2 { grid-template-columns: 1fr 1fr; }
   .mt { margin-top: 16px; } .mt2 { margin-top: 28px; }
-  .act-list { display: flex; flex-direction: column; }
-  .act-row { display: grid; grid-template-columns: 112px minmax(0, 1fr) auto; gap: 14px; align-items: center; padding: 9px 0; border-top: 1px solid var(--line); }
-  .act-row:first-child { border-top: 0; }
-  .act-row.old { opacity: .55; }
-  .act-kind { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 600; color: var(--muted); }
-  .act-kind i { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); flex: none; }
-  .act-row.live .act-kind i { animation: pulse 1.4s ease-in-out infinite; }
-  .k-play i { background: var(--ok); } .k-scan i { background: var(--accent); } .k-prefetch i { background: #60a5fa; } .k-probe i { background: var(--dim); }
-  .act-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .act-meta { color: var(--muted); font-size: 12px; white-space: nowrap; text-align: right; }
-  .act-meta .src { color: var(--ok); } .act-meta .src.up { color: var(--muted); }
-  .act-empty { color: var(--muted); padding: 6px 0; }
-  .act-toggle { cursor: pointer; user-select: none; }
-  .act-toggle > span:first-child { display: inline-flex; align-items: center; gap: 8px; }
-  .act-toggle .chev { transition: transform .2s; color: var(--muted); }
-  #act-card.closed .chev { transform: rotate(-90deg); }
-  #act-card.closed h3 { margin-bottom: 0; }
-  #act-card.closed .act-list { display: none; }
-  .act-head { font-size: 12px; color: var(--muted); text-transform: none; letter-spacing: 0; font-weight: 500; }
   @keyframes pulse { 50% { opacity: .35; } }
   .muted { color: var(--muted); } .small { font-size: 12px; }
   .alert { display: flex; gap: 10px; align-items: center; padding: 12px 16px; border-radius: 12px; margin-bottom: 14px; background: var(--warn-soft); color: #fde68a; border: 1px solid rgba(251,191,36,.25); }
@@ -79,39 +60,88 @@
   .alert .x:hover { opacity: 1; background: rgba(255,255,255,.08); }
   .alert.info { background: var(--accent-soft); color: #fed7aa; border-color: rgba(249,115,22,.25); }
 
-  /* hero */
-  .hero { display: grid; grid-template-columns: 210px 1fr; gap: 28px; align-items: center; background:
-      radial-gradient(1200px 300px at 0% 0%, rgba(249,115,22,.16), transparent 60%), var(--panel); }
-  .ring { position: relative; width: 190px; height: 190px; }
-  .ring svg { transform: rotate(-90deg); }
+  /* dashboard: flat surfaces (CSS gradients get dithered into dots), the banner's glow is a blurred shape */
+  .banner { position: relative; overflow: hidden; isolation: isolate; border-radius: 22px; background: #15171c; box-shadow: inset 0 0 0 1px rgba(255,255,255,.05);
+    padding: 30px 34px; display: flex; align-items: center; gap: 28px; flex-wrap: wrap; }
+  .banner::before { content: ""; position: absolute; z-index: -1; width: 620px; height: 440px; left: -250px; top: -250px; border-radius: 50%; background: rgba(249,115,22,.42); filter: blur(80px); }
+  .banner::after { content: ""; position: absolute; z-index: -1; width: 560px; height: 380px; right: -240px; bottom: -290px; border-radius: 50%; background: rgba(234,88,12,.2); filter: blur(80px); }
+  .ring { position: relative; width: 112px; height: 112px; flex: none; }
+  .ring svg { display: block; width: 100%; height: 100%; transform: rotate(-90deg); }
   .ring .lbl { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
-  .ring .lbl b { font-size: 32px; font-weight: 750; letter-spacing: -.5px; }
-  .ring .lbl span { color: var(--muted); font-size: 12px; }
-  .hero h1 { margin: 0 0 6px; font-size: 26px; letter-spacing: -.3px; }
-  .hero .sub { color: var(--muted); margin-bottom: 18px; }
-  .kpis { display: flex; gap: 34px; flex-wrap: wrap; }
-  .kpi b { display: block; font-size: 22px; font-weight: 700; }
-  .kpi span { color: var(--muted); font-size: 12px; }
-  .hero.done { grid-template-columns: 130px 1fr; padding: 18px 24px; }
-  .hero.done .ring, .hero.done .ring svg { width: 120px; height: 120px; }
-  .hero.done .ring .lbl b { font-size: 22px; }
-  .hero.done h1 { font-size: 21px; } .hero.done .sub { margin-bottom: 12px; }
-  .stat .acts { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+  .ring .lbl b { font-size: 22px; font-weight: 750; letter-spacing: -.5px; line-height: 1.1; }
+  .ring .lbl span { color: var(--muted); font-size: 11px; }
+  .bn-text { min-width: 0; flex: 1 1 280px; }
+  .bn-text h1 { margin: 0 0 6px; font-size: 26px; font-weight: 700; letter-spacing: -.3px; }
+  .bn-sub { color: #b3b9c4; font-size: 14px; }
+  .bn-sub i { font-style: normal; color: var(--dim); margin: 0 7px; }
+  .nums { margin-left: auto; display: flex; gap: 12px; align-items: stretch; flex-wrap: wrap; }
+  .num { position: relative; min-width: 128px; padding: 14px 18px 17px; border-radius: 16px; background: rgba(255,255,255,.05); box-shadow: inset 0 0 0 1px rgba(255,255,255,.06); }
+  .num b { display: block; font-size: 26px; font-weight: 700; letter-spacing: -.4px; line-height: 1.15; white-space: nowrap; }
+  .num span { font-size: 12px; color: var(--muted); }
+  .num .nbar { position: absolute; left: 18px; right: 18px; bottom: 9px; height: 3px; border-radius: 9px; background: rgba(255,255,255,.08); overflow: hidden; display: flex; }
+  .num .nbar i { display: block; height: 100%; transition: width .4s; }
+  .num.un { display: flex; align-items: center; gap: 22px; }
+  .num.un[hidden] { display: none; }
+  .num.un b { color: #fca5a5; }
+  .num.un .acts { display: flex; flex-direction: column; gap: 6px; }
+  .num.un .linkbtn { font-size: 12.5px; font-weight: 600; text-align: left; white-space: nowrap; }
   .btn.sm { padding: 6px 11px; font-size: 12px; }
-  .stat .big { font-size: 28px; font-weight: 750; letter-spacing: -.4px; }
-  .stat .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
-  .stats { gap: 12px; }
-  .stats .stat { padding: 13px 18px; }
-  .stats .stat h3 { margin-bottom: 4px; font-size: 11.5px; min-height: 18px; }
-  .stats .big { font-size: 22px; display: inline-block; margin-right: 8px; }
-  .stats .sub { display: inline; }
-  .stats .seg-bar { height: 5px; margin-top: 8px; }
-  .stats .legend { margin-top: 6px; font-size: 11px; }
-  .stats .acts { margin-top: 8px; }
-  .seg-bar { display: flex; height: 8px; border-radius: 99px; overflow: hidden; background: var(--panel2); margin-top: 14px; }
-  .seg-bar i { display: block; height: 100%; transition: width .4s; }
-  .legend { display: flex; gap: 14px; margin-top: 10px; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
-  .legend i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 6px; }
+  .soft { background: rgba(255,255,255,.028); border-radius: 22px; box-shadow: inset 0 0 0 1px rgba(255,255,255,.045); }
+  .act { margin-top: 18px; padding: 20px 20px 14px; }
+  .act-h { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; flex-wrap: wrap; }
+  .act-h > b { font-size: 15px; font-weight: 650; }
+  .act-h .n { font-size: 12px; color: var(--ok); font-weight: 600; }
+  .act-h .meta { margin-left: auto; display: flex; gap: 28px; font-size: 12px; color: var(--dim); flex-wrap: wrap; }
+  .act-h .meta span { display: flex; align-items: center; gap: 9px; white-space: nowrap; cursor: default; }
+  .act-h .meta .mb { width: 54px; height: 3px; border-radius: 9px; background: rgba(255,255,255,.07); overflow: hidden; }
+  .act-h .meta .mb i { display: block; height: 100%; border-radius: 9px; }
+  .act-h .meta em { font-style: normal; color: var(--muted); }
+  .plays { display: grid; grid-template-columns: repeat(auto-fit, minmax(max(380px, calc(50% - 6px)), 1fr)); gap: 12px; margin-bottom: 14px; }
+  .plays:empty { display: none; }
+  .pn { display: flex; gap: 16px; align-items: center; min-width: 0; padding: 14px; border-radius: 16px; background: rgba(52,211,153,.07); box-shadow: inset 0 0 0 1px rgba(52,211,153,.18); }
+  .pn[data-key] { cursor: pointer; }
+  .pn .po { width: 56px; aspect-ratio: 2 / 3; border-radius: 9px; background: center / cover; flex: none; box-shadow: 0 6px 16px rgba(0,0,0,.4); }
+  .pn h6 { margin: 0 0 3px; font-size: 11px; letter-spacing: .6px; text-transform: uppercase; color: var(--ok); display: flex; align-items: center; gap: 6px; font-weight: 650; }
+  .pn h6::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 4px rgba(52,211,153,.18); }
+  .pn .tx { min-width: 0; flex: 1; }
+  .pn b.t { display: block; font-size: 16px; margin-bottom: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pn .m { font-size: 12.5px; color: var(--muted); }
+  .pn .st { display: flex; gap: 28px; margin-left: auto; padding-right: 10px; text-align: right; }
+  .pn .st b { display: block; font-size: 18px; font-weight: 650; letter-spacing: -.2px; white-space: nowrap; }
+  .pn .st span { font-size: 11.5px; color: var(--muted); }
+  .act-rows { columns: 2; column-gap: 24px; }
+  .ar { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border-radius: 12px; break-inside: avoid; }
+  .ar:hover { background: rgba(255,255,255,.035); }
+  .ar .ic { position: relative; width: 36px; height: 36px; border-radius: 11px; flex: none; display: flex; align-items: center; justify-content: center; }
+  .ar .ic svg { width: 17px; height: 17px; }
+  .ar .tx { min-width: 0; flex: 1; }
+  .ar .tx b { display: block; font-weight: 550; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ar .tx > span { display: block; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ar .src { color: var(--ok); } .ar .src.up { color: var(--muted); }
+  .ar .tm { font-size: 12px; color: var(--dim); white-space: nowrap; }
+  .ar.live .tm { color: var(--muted); }
+  .ar.old { opacity: .6; }
+  .ar.live .ic::after { content: ""; position: absolute; right: -2px; top: -2px; width: 8px; height: 8px; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 3px #16181d; animation: pulse 1.4s ease-in-out infinite; }
+  .k-play { background: rgba(52,211,153,.13); color: var(--ok); }
+  .k-scan { background: rgba(249,115,22,.13); color: #fb923c; }
+  .k-analysis { background: rgba(167,139,250,.13); color: #b9a5fb; }
+  .k-prefetch { background: rgba(96,165,250,.13); color: #7cb4fb; }
+  .k-probe { background: rgba(255,255,255,.06); color: #9aa2b0; }
+  .act-empty { color: var(--muted); padding: 2px 10px 6px; }
+  .act-more { display: flex; justify-content: center; margin-top: 10px; }
+  .act-more[hidden] { display: none; }
+  .act-more button { display: inline-flex; align-items: center; gap: 8px; background: rgba(255,255,255,.05); border: 0; color: var(--muted); font-size: 13px; font-weight: 500; padding: 8px 16px; border-radius: 99px; cursor: pointer; }
+  .act-more button:hover { color: var(--text); background: rgba(255,255,255,.08); }
+  .act-more svg { width: 14px; height: 14px; transition: transform .2s; }
+  .act.open .act-more svg { transform: rotate(180deg); }
+  .rh { display: flex; align-items: center; justify-content: space-between; margin: 34px 0 14px; }
+  .rh b { font-size: 17px; font-weight: 650; letter-spacing: -.1px; }
+  .rh button { background: none; border: 0; color: var(--muted); font-size: 13px; cursor: pointer; display: flex; align-items: center; gap: 4px; padding: 0; }
+  .rh button::after { content: "›"; font-size: 17px; line-height: 1; }
+  .rh button:hover { color: var(--text); }
+  @keyframes pulse { 50% { opacity: .35; } }
+  @media (max-width: 1560px) { .nums { margin-left: 0; width: 100%; } .num { flex: 1 1 auto; } }
+  @media (max-width: 900px) { .act-rows { columns: 1; } .pn .st { display: none; } .plays { grid-template-columns: 1fr; } .act-h .meta { margin-left: 0; width: 100%; } }
 
   /* poster rails & grid */
   .rail { display: grid; grid-auto-flow: column; grid-auto-columns: 132px; gap: 14px; overflow-x: auto; padding-bottom: 8px; scroll-snap-type: x proximity; }
@@ -169,55 +199,175 @@
   .switch input:focus-visible + i { outline: 2px solid var(--accent); outline-offset: 2px; }
 
   /* categories */
-  .mode-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-  .mode-card { text-align: left; background: var(--panel); border: 1.5px solid var(--line); border-radius: var(--radius); padding: 18px; cursor: pointer; transition: .15s; }
-  .mode-card:hover { border-color: var(--line2); }
-  .mode-card.on { border-color: var(--accent); background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--panel); }
-  .mode-card b { display: block; font-size: 15px; margin-bottom: 4px; }
-  .mode-card span { color: var(--muted); font-size: 13px; }
-  .cats { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px; }
-  .catrow { display: flex; align-items: center; gap: 12px; padding: 11px 14px; border-radius: 10px; background: var(--panel2); border: 1px solid transparent; cursor: pointer; }
-  .catrow:hover { border-color: var(--line2); }
-  .catrow .n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .catrow .c { color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; }
-  .catrow.off .n { color: var(--muted); }
-  .coll { font: inherit; font-size: 11px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line2); background: transparent; color: var(--dim); cursor: pointer; white-space: nowrap; }
-  .coll:hover { color: var(--text); }
-  .coll.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .selecting .pc { cursor: pointer; } .selecting .pc .ov, .selecting .pc .rate { display: none; }
+  .pc .chk { display: none; position: absolute; top: 8px; right: 8px; z-index: 3; width: 22px; height: 22px; border-radius: 50%; background: rgba(0,0,0,.5); border: 2px solid rgba(255,255,255,.85); color: #fff; font-size: 13px; font-weight: 700; align-items: center; justify-content: center; }
+  .selecting .pc .chk { display: flex; }
+  .pc.sel .chk { background: var(--accent); border-color: var(--accent); }
+  .pc.sel .art { outline: 3px solid var(--accent); outline-offset: 2px; }
+  #selbar { z-index: 8; } #selbar select { max-width: 220px; } #selbar input { width: 200px; }
+  /* library rules */
+  .lr-sub { margin: -14px 0 18px; color: var(--muted); }
+  .lr-sum { color: var(--muted); font-size: 13px; white-space: nowrap; }
+  .lr-grp { border-top: 1px solid var(--line); }
+  .lr-grp:first-child { border-top: 0; }
+  .grp-h { display: flex; align-items: center; gap: 10px; padding: 13px 2px; cursor: pointer; user-select: none; }
+  .grp-h b { font-size: 14px; font-weight: 600; }
+  .grp-h .n { color: var(--dim); font-size: 12px; }
+  .grp-h .r { margin-left: auto; display: flex; gap: 12px; align-items: center; color: var(--dim); font-size: 12px; }
+  .grp-h .chev { color: var(--muted); transition: transform .2s; flex: none; }
+  .closed > .grp-h .chev { transform: rotate(-90deg); }
+  .closed > .grp-b { display: none; }
+  .grp-b { padding: 0 0 18px; }
+  .lr-list { columns: 3 270px; column-gap: 28px; }
+  .lr-row { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 8px; break-inside: avoid; cursor: pointer; }
+  .lr-row:hover { background: var(--panel); }
+  .lr-row .nm { flex: 1; min-width: 0; font-size: 13px; line-height: 1.3; }
+  .lr-row .c { color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .lr-row.off .nm { color: var(--dim); }
+  .sw-s { transform: scale(.82); transform-origin: right center; }
+  /* collections page */
+  .co-wrap { display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; align-items: start; }
+  .co-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 20px 16px; }
+  .ct { cursor: pointer; }
+  .ct .cov { position: relative; aspect-ratio: 3 / 2; border-radius: 12px; overflow: hidden; display: grid; grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(2, 1fr); gap: 2px; background: var(--panel2); box-shadow: 0 6px 18px rgba(0,0,0,.35); transition: transform .18s, box-shadow .18s; }
+  .ct:hover .cov { transform: translateY(-3px); box-shadow: 0 12px 26px rgba(0,0,0,.5); }
+  .ct .cov i { display: block; background: linear-gradient(160deg, hsla(var(--h), 45%, 32%, 1), hsla(calc(var(--h) + 40), 40%, 14%, 1)); background-size: cover; background-position: center; }
+  .ct .cov .flag { position: absolute; top: 8px; left: 8px; padding: 3px 8px; border-radius: 99px; font-size: 11px; font-weight: 600; background: rgba(0,0,0,.65); color: #fff; }
+  .ct.off .cov::after { content: ""; position: absolute; inset: 0; background: rgba(10,12,16,.62); }
+  .ct.sel .cov { outline: 3px solid var(--accent); outline-offset: 2px; }
+  .ct .m { padding: 8px 2px 0; } .ct .t { font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .ct .y { color: var(--muted); font-size: 12px; }
+  .ct.new .cov { display: flex; align-items: center; justify-content: center; border: 2px dashed var(--line2); background: transparent; box-shadow: none; color: var(--muted); font-size: 28px; }
+  .co-new { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: -6px 0 18px; padding: 14px; border: 1px solid var(--line2); border-radius: 12px; background: var(--panel); }
+  .co-new[hidden] { display: none; }
+  .co-new input { flex: 1; min-width: 180px; } .co-new select { max-width: 280px; } .co-new .or { color: var(--dim); font-size: 12px; }
+  .cw { width: 1040px; }
+  .cw-top { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 26px; padding: 24px; }
+  .cw-mos { aspect-ratio: 3 / 2; border-radius: 12px; overflow: hidden; display: grid; grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(2, 1fr); gap: 2px; background: var(--panel2); box-shadow: 0 10px 30px rgba(0,0,0,.5); }
+  .cw-mos i { display: block; background: linear-gradient(160deg, hsla(var(--h), 45%, 32%, 1), hsla(calc(var(--h) + 40), 40%, 14%, 1)); background-size: cover; background-position: center; }
+  .cw-name { display: flex; align-items: center; gap: 14px; margin: 2px 34px 6px 0; }
+  .cw-name input[type=text] { flex: 1; min-width: 0; font-size: 24px; font-weight: 700; background: transparent; border-color: transparent; padding: 2px 6px; margin-left: -7px; color: var(--text); }
+  .cw-name input[type=text]:hover, .cw-name input[type=text]:focus { border-color: var(--line2); }
+  .cw-sub { color: var(--muted); font-size: 13px; margin-bottom: 16px; }
+  .cw-act { display: flex; gap: 8px; flex-wrap: wrap; }
+  .cw-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 16px 12px; padding: 20px 24px 24px; border-top: 1px solid var(--line); }
+  .cw-p { position: relative; cursor: pointer; min-width: 0; }
+  .cw-p .a { position: relative; aspect-ratio: 2 / 3; border-radius: 9px; overflow: hidden; box-shadow: 0 4px 12px rgba(0,0,0,.35); transition: transform .15s; }
+  .cw-p:hover .a { transform: translateY(-2px); }
+  .cw-p .a img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+  .cw-p .t { font-size: 12px; font-weight: 600; margin-top: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cw-p .y { font-size: 11px; color: var(--dim); }
+  .cw-p .rm { position: absolute; top: 6px; right: 6px; z-index: 2; width: 26px; height: 26px; border-radius: 50%; background: rgba(0,0,0,.72); color: #fff; border: 0; font-size: 12px; cursor: pointer; display: none; place-items: center; }
+  .cw-p:hover .rm { display: grid; }
+  .cw-p .rm:hover { background: var(--bad); }
+  .cw-p:has(.rm:hover) .a { outline: 2px solid var(--bad); outline-offset: 2px; }
+  .cw-note { grid-column: 1 / -1; color: var(--dim); font-size: 13px; }
+  .btn.danger { color: var(--bad); }
+  @media (max-width: 760px) { .cw-top { grid-template-columns: 1fr; } }
+  /* detail window */
+  .pp-back { position: fixed; inset: 0; background: rgba(5,6,9,.72); backdrop-filter: blur(3px); z-index: 30; display: flex; align-items: center; justify-content: center; padding: 20px; }
+  .pp { position: relative; width: 900px; max-width: 100%; max-height: 100%; overflow-y: auto; background: var(--panel); border: 1px solid var(--line2); border-radius: 18px; box-shadow: 0 30px 80px rgba(0,0,0,.6); }
+  .pp-x { position: absolute; right: 16px; top: 14px; background: none; border: 0; font-size: 20px; color: var(--muted); cursor: pointer; z-index: 2; }
+  .pp-top { display: grid; grid-template-columns: 220px 1fr; gap: 24px; padding: 24px; }
+  .pp-art { aspect-ratio: 2 / 3; border-radius: 12px; background: var(--panel2) center / cover; box-shadow: 0 10px 30px rgba(0,0,0,.5); }
+  .pp h2 { margin: 0 30px 10px 0; font-size: 24px; letter-spacing: -.2px; }
+  .pp-tags { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }
+  .pp-tags span { padding: 3px 9px; border-radius: 99px; font-size: 11px; font-weight: 600; background: var(--panel2); border: 1px solid var(--line2); color: var(--muted); }
+  .pp-tags .ok { background: var(--ok-soft); color: var(--ok); border-color: transparent; } .pp-tags .no { color: var(--dim); } .pp-tags .r { color: #fcd34d; }
+  .pp-plot { color: #d6d9df; line-height: 1.55; font-size: 14px; margin: 0 0 14px; }
+  .pp-kv { display: grid; grid-template-columns: 90px 1fr; gap: 5px 12px; font-size: 13px; } .pp-kv span:nth-child(odd) { color: var(--dim); }
+  .pp-act { display: flex; gap: 8px; margin-top: 16px; flex-wrap: wrap; }
+  #player { position: fixed; z-index: 50; display: flex; flex-direction: column; background: #000; border: 1px solid var(--line2); border-radius: 12px; overflow: hidden; box-shadow: 0 24px 70px rgba(0,0,0,.7); min-width: 320px; min-height: 220px; }
+  #player[hidden] { display: none; }
+  #player .pl-h { display: flex; align-items: center; gap: 4px; padding: 0 6px 0 14px; height: 40px; flex: none; background: var(--panel2); cursor: move; user-select: none; touch-action: none; }
+  #player .pl-h b { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #player .pl-h button { background: none; border: 0; color: var(--muted); cursor: pointer; width: 30px; height: 30px; border-radius: 7px; font-size: 15px; display: grid; place-items: center; }
+  #player .pl-h button:hover { color: var(--text); background: rgba(255,255,255,.08); }
+  #player video { flex: 1; min-height: 0; width: 100%; background: #000; display: block; }
+  #player .pl-err { position: absolute; left: 0; right: 0; top: 40px; padding: 10px 14px; background: rgba(0,0,0,.75); color: var(--warn); font-size: 13px; cursor: pointer; }
+  #player .rz { position: absolute; width: 16px; height: 16px; z-index: 2; touch-action: none; }
+  #player .rz.nw { left: 0; top: 0; cursor: nwse-resize; } #player .rz.ne { right: 0; top: 0; cursor: nesw-resize; }
+  #player .rz.sw { left: 0; bottom: 0; cursor: nesw-resize; } #player .rz.se { right: 0; bottom: 0; cursor: nwse-resize; }
+  #player .rz::after { content: ""; position: absolute; width: 9px; height: 9px; border-color: rgba(255,255,255,.55); border-style: solid; border-width: 0; }
+  #player .rz.nw::after { left: 3px; top: 3px; border-left-width: 2px; border-top-width: 2px; } #player .rz.ne::after { right: 3px; top: 3px; border-right-width: 2px; border-top-width: 2px; }
+  #player .rz.sw::after { left: 3px; bottom: 3px; border-left-width: 2px; border-bottom-width: 2px; } #player .rz.se::after { right: 3px; bottom: 3px; border-right-width: 2px; border-bottom-width: 2px; }
+  #player.drag video { pointer-events: none; }
+  .pp-bot { border-top: 1px solid var(--line); padding: 16px 24px 20px; display: grid; grid-template-columns: 1fr 1fr; gap: 24px; background: rgba(255,255,255,.015); }
+  .pp-bot h4 { margin: 0 0 8px; font-size: 11px; letter-spacing: .6px; text-transform: uppercase; color: var(--dim); }
+  .pp-file { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; padding: 6px 0; border-top: 1px solid var(--line); } .pp-file:first-of-type { border-top: 0; }
+  .pp-file span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; } .pp-file small { color: var(--dim); display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pp-chips { display: flex; gap: 6px; flex-wrap: wrap; } .pp-chips span, .pp-chips button { padding: 5px 11px; border-radius: 99px; font-size: 12px; background: var(--accent-soft); border: 1px solid var(--accent2); color: var(--text); }
+  .pp-chips button { background: transparent; border: 1px dashed var(--line2); color: var(--muted); cursor: pointer; font: inherit; font-size: 12px; }
+  .pp .muted { color: var(--dim); font-size: 13px; }
+  .pp-bot.one { grid-template-columns: 1fr; }
+  /* series: the seasons as tabs, the episodes as a list with play */
+  .pp-eps { border-top: 1px solid var(--line); padding: 18px 24px 14px; }
+  .pp-eps-h { display: flex; align-items: baseline; gap: 10px; margin-bottom: 12px; }
+  .pp-eps-h h4 { margin: 0; font-size: 11px; letter-spacing: .6px; text-transform: uppercase; color: var(--dim); }
+  .pp-eps-h span { color: var(--dim); font-size: 12px; }
+  .seasons { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+  .seasons button { padding: 6px 13px; border-radius: 99px; font: inherit; font-size: 12.5px; font-weight: 500; background: transparent; border: 1px solid var(--line2); color: var(--muted); cursor: pointer; }
+  .seasons button:hover { color: var(--text); border-color: #444b5a; }
+  .seasons button.on { background: var(--accent-soft); border-color: var(--accent2); color: var(--text); }
+  .ep { display: grid; grid-template-columns: 30px minmax(0, 1fr) 64px 92px 34px; align-items: center; gap: 14px; padding: 8px 10px; margin: 0 -10px; border-radius: 10px; }
+  .ep:hover { background: rgba(255,255,255,.035); }
+  .ep .n { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; font-size: 12px; font-weight: 600; background: var(--panel2); color: var(--muted); font-variant-numeric: tabular-nums; }
+  .ep .t { min-width: 0; }
+  .ep .t b { display: block; font-weight: 500; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ep .t b.no { color: var(--muted); font-weight: 400; }
+  .ep .t small { display: block; color: var(--dim); font-size: 12px; }
+  .ep .t small.bad { color: var(--bad); }
+  .ep .d { color: var(--dim); font-size: 12.5px; font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+  .ep .go { width: 32px; height: 32px; border-radius: 50%; border: 0; padding: 0; background: var(--accent-soft); color: var(--accent); display: grid; place-items: center; cursor: pointer; transition: .15s; }
+  .ep .go svg { width: 12px; height: 12px; margin-left: 2px; fill: currentColor; }
+  .ep:hover .go { background: var(--accent2); color: #fff; }
+  .ep .go:hover { background: var(--accent); transform: scale(1.06); }
+  @media (max-width: 760px) { .pp-top { grid-template-columns: 1fr; } .pp-art { width: 160px; } .pp-bot { grid-template-columns: 1fr; } }
+  @media (max-width: 600px) { .ep { grid-template-columns: 30px minmax(0, 1fr) auto 34px; } .ep .dt { display: none; } }
+  #cmenu { position: fixed; z-index: 40; background: var(--panel2); border: 1px solid var(--line2); border-radius: 12px; padding: 6px; width: 230px; box-shadow: 0 14px 40px rgba(0,0,0,.55); }
+  #cmenu button { display: flex; gap: 8px; width: 100%; text-align: left; background: none; border: 0; color: var(--text); padding: 7px 10px; border-radius: 8px; cursor: pointer; font: inherit; font-size: 13px; }
+  #cmenu button:hover { background: rgba(255,255,255,.07); }
+  #cmenu button i { width: 14px; font-style: normal; color: var(--accent); flex: none; }
+  #cmenu input { width: 100%; margin-top: 4px; font-size: 13px; padding: 7px 10px; }
 
-  /* settings */
-  .settings { display: grid; grid-template-columns: 200px minmax(0, 720px); gap: 24px; align-items: start; }
-  .stabs { display: flex; flex-direction: column; gap: 2px; position: sticky; top: 16px; }
-  .stabs button { text-align: left; background: none; border: 0; padding: 9px 12px; border-radius: 9px; color: var(--muted); cursor: pointer; font-weight: 500; }
-  .stabs button:hover { background: var(--panel); color: var(--text); }
-  .stabs button.on { background: var(--panel2); color: var(--text); box-shadow: inset 2px 0 0 var(--accent); }
-  .pane { display: none; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 22px 24px; }
-  .pane.on { display: block; animation: fade .2s ease; }
-  .pane h3 { margin: 0 0 18px; font-size: 17px; }
-  .pane .lead { margin: 4px 0 20px; color: var(--muted); font-size: 13px; }
-  .field { display: grid; grid-template-columns: 1fr; gap: 6px; margin-bottom: 16px; }
-  .field:last-child { margin-bottom: 0; }
-  .field label { font-weight: 500; font-size: 13px; }
-  .field .hint { color: var(--dim); font-size: 12px; font-weight: 400; display: block; margin-top: 2px; }
-  .field.inline { grid-template-columns: 1fr auto; align-items: center; gap: 16px; padding: 4px 0; }
-  .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; align-items: start; margin-bottom: 16px; }
-  .row2 > .field { margin-bottom: 0; }
-  .row2:last-child { margin-bottom: 0; }
+  /* settings: one page per topic, the list on the left picks it */
+  .set-wrap { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 56px; align-items: start; padding-top: 32px; }
+  .set-side { position: sticky; top: 60px; }
+  .set-side h2 { margin: 0 0 22px; font-size: 24px; font-weight: 700; letter-spacing: -.2px; }
+  .set-nav { display: flex; flex-direction: column; gap: 2px; }
+  .set-nav button { display: flex; align-items: center; gap: 11px; text-align: left; background: none; border: 0; padding: 9px 12px; border-radius: 10px; color: var(--muted); cursor: pointer; font-weight: 500; }
+  .set-nav button svg { width: 17px; height: 17px; opacity: .85; }
+  .set-nav button:hover { background: var(--panel); color: var(--text); }
+  .set-nav button.on { background: var(--panel2); color: var(--text); box-shadow: inset 2px 0 0 var(--accent); }
+  .set-body { min-width: 0; max-width: 780px; padding-top: 4px; }
+  .sp[hidden] { display: none; }
+  .sp-h { margin-bottom: 22px; }
+  .sp-h h3 { margin: 0 0 6px; font-size: 20px; font-weight: 650; letter-spacing: -.2px; }
+  .sp-h p { margin: 0; color: var(--muted); font-size: 13.5px; line-height: 1.5; }
+  .sc { background: rgba(255,255,255,.026); border-radius: 16px; box-shadow: inset 0 0 0 1px rgba(255,255,255,.045); padding: 0 20px; }
+  .sc + .sc { margin-top: 16px; }
+  .sc-h { display: flex; align-items: center; gap: 10px; padding: 16px 0 2px; }
+  .sc-h b { font-size: 14px; font-weight: 650; }
+  .sr { display: flex; align-items: center; gap: 24px; min-height: 60px; padding: 10px 0; }
+  .sr + .sr { border-top: 1px solid rgba(255,255,255,.05); }
+  label.sr { cursor: pointer; }
+  .sr .l { flex: 1; min-width: 0; }
+  .sr .l b { display: block; font-weight: 500; font-size: 13.5px; }
+  .sr .l small { display: block; color: var(--dim); font-size: 12px; margin-top: 2px; line-height: 1.45; }
+  .sr > input[type=text], .sr > input[type=password], .sr .pair { width: min(380px, 50%); flex: none; }
+  .sr .pair { display: flex; align-items: center; gap: 10px; }
+  .sr .pair input { flex: 1; min-width: 0; width: 0; }
+  .sr .pair em, .sr .v { font-style: normal; color: var(--muted); font-size: 13px; }
+  .sr .v { text-align: right; color: var(--text); overflow-wrap: anywhere; }
+  .sr .v.dim { color: var(--muted); }
+  .sr.ro { min-height: 48px; }
+  input.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }
   .unit { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
   .unit input { width: 80px; text-align: right; color: var(--text); }
   .unit em { font-style: normal; width: 40px; }
   input[type=number] { -moz-appearance: textfield; appearance: textfield; }
   input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
-  .divider { height: 1px; background: var(--line); margin: 6px 0 16px; }
-  details.sub { border: 1px solid var(--line); border-radius: 12px; margin-top: 12px; background: var(--bg2); }
-  details.sub summary { cursor: pointer; padding: 13px 16px; font-weight: 600; list-style: none; display: flex; align-items: center; gap: 10px; }
-  details.sub summary::-webkit-details-marker { display: none; }
-  details.sub summary::before { content: "›"; color: var(--dim); font-size: 18px; transition: transform .15s; }
-  details.sub[open] summary::before { transform: rotate(90deg); }
-  details.sub > :not(summary) { margin-left: 16px; margin-right: 16px; } details.sub > :last-child { margin-bottom: 16px; }
   .state { margin-left: auto; font-size: 11px; font-weight: 600; padding: 2px 9px; border-radius: 99px; background: var(--panel2); color: var(--muted); }
   .state.on { background: var(--ok-soft); color: var(--ok); }
-  .kv { display: grid; grid-template-columns: auto 1fr; gap: 8px 20px; font-size: 13px; } .kv span:nth-child(odd) { color: var(--muted); }
   .savebar { position: sticky; bottom: 16px; margin-top: 16px; display: none; align-items: center; gap: 10px; padding: 10px 12px 10px 18px; border-radius: 14px;
     background: rgba(30,34,43,.95); border: 1px solid var(--accent); backdrop-filter: blur(10px); box-shadow: 0 10px 30px rgba(0,0,0,.45); }
   .savebar.show { display: flex; } .savebar span { flex: 1; color: #fed7aa; }
@@ -229,19 +379,22 @@
   dialog.guide code { background: var(--panel2); border: 1px solid var(--line2); border-radius: 6px; padding: 1px 6px; font-size: 12.5px; white-space: nowrap; }
   dialog.guide .small { color: var(--muted); }
   .alert .btn.sm { margin-left: 4px; }
-  #toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%) translateY(20px); background: var(--panel2); border: 1px solid var(--line2); padding: 11px 18px; border-radius: 12px; opacity: 0; transition: .25s; pointer-events: none; z-index: 10; box-shadow: 0 10px 30px rgba(0,0,0,.5); }
+  #toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%) translateY(20px); background: var(--panel2); border: 1px solid var(--line2); padding: 11px 18px; border-radius: 12px; opacity: 0; transition: .25s; pointer-events: none; z-index: 70; box-shadow: 0 10px 30px rgba(0,0,0,.5); }
   #toast.show { opacity: 1; transform: translateX(-50%); }
   .more { display: flex; justify-content: center; margin-top: 26px; }
   .update { display: block; margin-bottom: 10px; padding: 10px 12px; border-radius: 12px; background: var(--accent-soft); color: #fed7aa; font-size: 12px; font-weight: 600; text-decoration: none; border: 1px solid rgba(249,115,22,.3); }
   .update[hidden] { display: none; }
   .update:hover { border-color: var(--accent); }
   .linkbtn { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; font-size: 12px; }
+  .page-head p .linkbtn { font-size: inherit; margin-left: 10px; }
+  .linkbtn[hidden] { display: none; }
   .logbox { background: #0a0c10; border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; height: calc(100vh - 230px); min-height: 300px; overflow: auto;
     font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-word; color: #c9ced8; }
   .logbox .w { color: #fcd34d; } .logbox .e { color: #fca5a5; } .logbox .ts { color: var(--dim); }
 
   @media (max-width: 1100px) { .g4 { grid-template-columns: 1fr 1fr; } .g2 { grid-template-columns: 1fr; } }
-  @media (max-width: 900px) { .settings { grid-template-columns: 1fr; } .stabs { flex-direction: row; overflow-x: auto; position: static; } .stabs button { white-space: nowrap; } .row2 { grid-template-columns: 1fr; gap: 16px 0; } }
+  @media (max-width: 900px) { .set-wrap { grid-template-columns: minmax(0, 1fr); gap: 18px; padding-top: 6px; } .set-side { position: static; } .set-nav { flex-direction: row; overflow-x: auto; } .set-nav button { white-space: nowrap; } }
+  @media (max-width: 640px) { .sr { flex-wrap: wrap; gap: 10px; } .sr > input[type=text], .sr > input[type=password], .sr .pair { width: 100%; } }
   @media (max-width: 760px) {
     .update { display: none; }
     aside { position: sticky; top: 0; width: auto; height: auto; flex-direction: row; align-items: center; padding: 10px 12px; border-right: 0; border-bottom: 1px solid var(--line); }
@@ -250,7 +403,6 @@
     nav { flex-direction: row; overflow-x: auto; } nav button span { display: none; }
     main { margin-left: 0; padding: 18px 14px 50px; }
     .hero { grid-template-columns: 1fr; justify-items: center; text-align: center; } .kpis { justify-content: center; }
-    .mode-cards { grid-template-columns: 1fr; } .posters { grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); }
   }
 </style>
 </head>
@@ -260,6 +412,7 @@
   <symbol id="i-film" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 3v18M17 3v18M3 8h4M3 16h4M17 8h4M17 16h4M3 12h18"/></symbol>
   <symbol id="i-tv" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="14" rx="2"/><path d="m8 2 4 4 4-4"/></symbol>
   <symbol id="i-cats" viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h6"/><circle cx="18" cy="16" r="3"/></symbol>
+  <symbol id="i-coll" viewBox="0 0 24 24"><rect x="3" y="4" width="7" height="7" rx="1.5"/><rect x="14" y="4" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
   <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
   <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></symbol>
   <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.6-6.4L21 8"/><path d="M21 3v5h-5"/></symbol>
@@ -275,6 +428,7 @@
     <button data-tab="dash" class="active"><svg class="i"><use href="#i-home"/></svg><span>Dashboard</span></button>
     <button data-tab="movie"><svg class="i"><use href="#i-film"/></svg><span>Movies</span></button>
     <button data-tab="series"><svg class="i"><use href="#i-tv"/></svg><span>Series</span></button>
+    <button data-tab="colls"><svg class="i"><use href="#i-coll"/></svg><span>Collections</span></button>
     <button data-tab="cats"><svg class="i"><use href="#i-cats"/></svg><span>Library rules</span></button>
   </nav>
   <div class="side-bottom"><nav class="nav-bottom">
@@ -293,39 +447,32 @@
         <button class="btn" data-act="plex_scan" id="scan-btn" title="Tell your media server about all new folders now"><svg class="i"><use href="#i-scan"/></svg>Scan media server</button>
       </div></div>
     <div id="alerts"></div>
-    <div class="card hero">
+    <div class="banner">
       <div class="ring">
-        <svg width="190" height="190" viewBox="0 0 190 190">
-          <defs><linearGradient id="rg" x1="0" x2="1" y1="0" y2="1"><stop offset="0" stop-color="#fb923c"/><stop offset="1" stop-color="#ea580c"/></linearGradient></defs>
-          <circle cx="95" cy="95" r="80" stroke="#262b35" stroke-width="14" fill="none"/>
-          <circle id="ringv" cx="95" cy="95" r="80" stroke="url(#rg)" stroke-width="14" fill="none" stroke-linecap="round" stroke-dasharray="502.65" stroke-dashoffset="502.65" style="transition: stroke-dashoffset .6s"/>
+        <svg viewBox="0 0 190 190">
+          <defs><linearGradient id="rg" x1="0" x2="1" y1="0" y2="1"><stop offset="0" stop-color="#fdba74"/><stop offset="1" stop-color="#ea580c"/></linearGradient></defs>
+          <circle cx="95" cy="95" r="80" stroke="rgba(255,255,255,.08)" stroke-width="13" fill="none"/>
+          <circle id="ringv" cx="95" cy="95" r="80" stroke="url(#rg)" stroke-width="13" fill="none" stroke-linecap="round" stroke-dasharray="502.65" stroke-dashoffset="502.65" style="transition: stroke-dashoffset .6s"/>
         </svg>
         <div class="lbl"><b id="pct">–</b><span>ready</span></div>
       </div>
-      <div>
-        <h1 id="hero-title">Loading…</h1>
-        <div class="sub" id="hero-sub"></div>
-        <div class="kpis">
-          <div class="kpi"><b id="k-ready">–</b><span>files ready for your media server</span></div>
-          <div class="kpi"><b id="k-wait">–</b><span id="kl-wait">waiting for size</span></div>
-          <div class="kpi"><b id="k-speed">–</b><span id="kl-speed">lookups per minute</span></div>
-          <div class="kpi"><b id="k-eta">–</b><span id="kl-eta">until complete</span></div>
-        </div>
+      <div class="bn-text"><h1 id="hero-title">Loading…</h1><div class="bn-sub" id="hero-sub"></div></div>
+      <div class="nums">
+        <div class="num"><b id="s-movies">–</b><span>Movies</span></div>
+        <div class="num" id="t-series"><b id="s-series">–</b><span>Series</span></div>
+        <div class="num" title="Green: playback · orange: size lookups"><b id="s-conn">–</b><span>Connections</span><div class="nbar"><i id="cb-s" style="background:var(--ok)"></i><i id="cb-p" style="background:var(--accent)"></i></div></div>
+        <div class="num un" id="un-tile" hidden><div><b id="s-failed">–</b><span>Unreachable</span></div>
+          <div class="acts"><button class="linkbtn" id="show-failed" type="button">Show titles</button><button class="linkbtn" data-act="retry_failed" type="button">↻ Retry now</button></div></div>
       </div>
     </div>
-    <div class="grid g4 mt stats">
-      <div class="card stat"><h3>Movies</h3><div class="big" id="s-movies">–</div><div class="sub">in the catalog</div></div>
-      <div class="card stat"><h3>Series</h3><div class="big" id="s-series">–</div><div class="sub" id="s-series2"></div></div>
-      <div class="card stat"><h3>Connections</h3><div class="big" id="s-conn">–</div>
-        <div class="seg-bar"><i id="cb-s" style="background:var(--ok)"></i><i id="cb-p" style="background:var(--accent)"></i></div>
-        <div class="legend"><span><i style="background:var(--ok)"></i>playback</span><span><i style="background:var(--accent)"></i>size lookups</span></div></div>
-      <div class="card stat"><h3>Unreachable <button class="linkbtn" id="show-failed" type="button">Show titles</button></h3><div class="big" id="s-failed">–</div><div class="sub" id="s-failed2">retried automatically later</div>
-        <div class="acts" id="failed-acts"><button class="btn sm" data-act="retry_failed"><svg class="i"><use href="#i-retry"/></svg>Retry all now</button></div></div>
+    <div class="soft act" id="act-card">
+      <div class="act-h"><b>Activity</b><span class="n" id="act-n"></span><div class="meta" id="act-meta"></div></div>
+      <div class="plays" id="plays"></div>
+      <div class="act-rows" id="act-list"></div>
+      <div class="act-more" id="act-more" hidden><button type="button"><span></span><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>
     </div>
-    <div class="card mt2" id="act-card"><h3 class="act-toggle" id="act-toggle" title="Show or hide"><span><svg class="chev" viewBox="0 0 24 24" width="14" height="14"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>Activity</span><span class="act-head" id="act-head"></span></h3><div class="act-list" id="act-list"></div></div>
-    <div class="card mt2"><h3>Recently added movies <button class="btn small" data-goto="movie">Browse all</button></h3><div class="rail" id="rail-movie"></div></div>
-    <div class="card mt" id="top-card" hidden><h3>Top rated movies <button class="btn small" data-goto="movie">Browse all</button></h3><div class="rail" id="rail-top"></div></div>
-    <div class="card mt"><h3>Recently updated series <button class="btn small" data-goto="series">Browse all</button></h3><div class="rail" id="rail-series"></div></div>
+    <div class="rh"><b>Recently added movies</b><button type="button" data-goto="movie">Browse all</button></div><div class="rail" id="rail-movie"></div>
+    <div class="rh"><b>Recently updated series</b><button type="button" data-goto="series">Browse all</button></div><div class="rail" id="rail-series"></div>
 </section>
 
   <!-- MOVIES / SERIES (shared browser) -->
@@ -340,27 +487,41 @@
         <option value="failed">Unreachable at the source</option>
       </select>
       <select id="f-sort"><option value="added">Newest first</option><option value="title">A–Z</option><option value="rating">Top rated</option></select>
+      <button type="button" class="btn" id="sel-toggle">Select titles</button>
     </div>
     <div class="posters" id="grid"></div>
     <div class="more"><button class="btn" id="more">Load more</button></div>
+    <div class="savebar" id="selbar"><span class="small" id="sel-count"></span>
+      <select id="sel-target"></select><input type="text" id="sel-new" placeholder="Name of the new collection" spellcheck="false">
+      <button type="button" class="btn" id="sel-cancel">Cancel</button><button type="button" class="btn primary" id="sel-save">Save</button></div>
   </section>
 
   <!-- LIBRARY RULES -->
   <section id="cats">
-    <div class="page-head"><div><h2>Library rules</h2><p>Decide what shows up in your media server. Changes apply within a minute.</p></div></div>
-    <div class="mode-cards" id="mode">
-      <button class="mode-card" data-mode="all"><b>Everything</b><span>Add the whole catalog. Switch off categories or exclude single titles you don't want.</span></button>
-      <button class="mode-card" data-mode="selected"><b>Only what I pick</b><span>Start empty. Switch on categories or include single titles from Movies and Series.</span></button>
+    <div class="page-head"><div><h2>Library rules</h2><p>What shows up in your media server. Changes apply within a minute.</p></div>
+      <div class="seg" id="mode"><button type="button" data-mode="all">Everything</button><button type="button" data-mode="selected">Only what I pick</button></div></div>
+    <p class="lr-sub" id="mode-hint"></p>
+    <div class="toolbar">
+      <div class="seg" id="cat-kind"><button data-kind="movie" class="on">Movies</button><button data-kind="series">Series</button></div>
+      <div class="search"><svg class="i"><use href="#i-search"/></svg><input type="text" id="cat-q" placeholder="Filter categories…"></div>
+      <div class="seg" id="cat-show"><button data-show="" class="on">All</button><button data-show="on">On</button><button data-show="off">Off</button></div>
+      <span class="lr-sum" id="cat-sum"></span>
     </div>
-    <div class="card mt">
-      <h3><span>Categories</span>
-        <span style="display:flex;gap:8px;align-items:center;text-transform:none;letter-spacing:0">
-          <div class="seg" id="cat-kind"><button data-kind="movie" class="on">Movies</button><button data-kind="series">Series</button></div>
-          <button class="btn small" id="cat-all">All on</button><button class="btn small" id="cat-none">All off</button>
-        </span></h3>
-      <div class="search" style="margin-bottom:14px"><svg class="i"><use href="#i-search"/></svg><input type="text" id="cat-q" placeholder="Filter categories…"></div>
-      <div class="cats" id="catlist"></div>
-    </div>
+    <div id="catlist"></div>
+  </section>
+
+  <!-- COLLECTIONS -->
+  <section id="colls">
+    <div class="page-head"><div><h2>Collections</h2><p><span id="co-sub"></span><button type="button" class="linkbtn" id="col-now" hidden>Update now</button></p></div>
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+        <div class="seg" id="co-kind"><button data-kind="movie" class="on">Movies</button><button data-kind="series">TV shows</button></div>
+        <div class="search" style="width:200px"><svg class="i"><use href="#i-search"/></svg><input type="text" id="co-q" placeholder="Filter…"></div>
+        <button class="btn primary" id="co-newbtn">+ New collection</button></div></div>
+    <div class="co-new" id="co-new" hidden>
+      <input type="text" id="co-name" placeholder="Name of your collection" spellcheck="false">
+      <span class="or">or</span><select id="co-cat"><option value="">a source category …</option></select>
+      <button class="btn primary" id="co-create">Create</button><button class="btn" id="co-cancel">Cancel</button></div>
+    <div class="co-wrap" id="co-wrap"><div id="co-groups"></div></div>
   </section>
 
   <!-- LOGS -->
@@ -374,131 +535,121 @@
 
   <!-- SETTINGS -->
   <section id="set">
-    <div class="page-head"><div><h2>Settings</h2></div></div>
-    <div class="settings">
-      <div class="stabs" id="stabs">
-        <button type="button" data-pane="src" class="on">Source</button>
-        <button type="button" data-pane="conn">Connections</button>
-        <button type="button" data-pane="lib">Folders &amp; naming</button>
-        <button type="button" data-pane="ms">Media servers</button>
-        <button type="button" data-pane="wl">Watchlist</button>
-        <button type="button" data-pane="coll">Collections</button>
-        <button type="button" data-pane="strm">.strm export</button>
-        <button type="button" data-pane="gen">General</button>
+    <div class="set-wrap">
+      <div class="set-side">
+        <h2>Settings</h2>
+        <div class="set-nav" id="stabs">
+          <button type="button" data-sec="src" class="on"><svg class="i" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>Source</button>
+          <button type="button" data-sec="conn"><svg class="i" viewBox="0 0 24 24"><path d="M9 3v4M15 3v4M7 7h10v4a5 5 0 0 1-10 0zM12 16v5"/></svg>Connections</button>
+          <button type="button" data-sec="cache"><svg class="i" viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v12c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12c0 1.7 3.1 3 7 3s7-1.3 7-3"/></svg>Cache</button>
+          <button type="button" data-sec="lib"><svg class="i" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>Folders &amp; naming</button>
+          <button type="button" data-sec="ms"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>Media servers</button>
+          <button type="button" data-sec="wl"><svg class="i" viewBox="0 0 24 24"><path d="M6 4h12v16l-6-4-6 4z"/></svg>Watchlist</button>
+          <button type="button" data-sec="strm"><svg class="i" viewBox="0 0 24 24"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/></svg>.strm export</button>
+          <button type="button" data-sec="gen"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></svg>General</button>
+        </div>
       </div>
-      <form id="sform" autocomplete="off">
-        <div class="pane on" data-pane="src">
-          <h3>Source</h3>
-          <div class="field"><label>Xtream / Dispatcharr URL</label><input type="text" name="xtream_url" placeholder="http://192.168.1.10:9191"></div>
-          <div class="row2">
-            <div class="field"><label>Username</label><input type="text" name="user"></div>
-            <div class="field"><label>Password</label><input type="password" name="password" autocomplete="new-password"></div>
+      <form id="sform" class="set-body" autocomplete="off">
+        <div class="sp" id="sp-src">
+          <div class="sp-h"><h3>Source</h3><p>Your Xtream or Dispatcharr login.</p></div>
+          <div class="sc">
+            <label class="sr"><span class="l"><b>Server URL</b></span><input type="text" name="xtream_url" placeholder="http://192.168.1.10:9191"></label>
+            <label class="sr"><span class="l"><b>Username</b></span><input type="text" name="user"></label>
+            <label class="sr"><span class="l"><b>Password</b></span><input type="password" name="password" autocomplete="new-password"></label>
           </div>
-          <div class="divider"></div>
-          <div class="field inline"><label>Movies</label><label class="switch"><input type="checkbox" name="enable_movies"><i></i></label></div>
-          <div class="field inline"><label>Series</label><label class="switch"><input type="checkbox" name="enable_series"><i></i></label></div>
-          <div class="field inline"><label>Reload catalog every</label><span class="unit"><input type="number" step="0.5" min="1" name="catalog_refresh_hours"><em>hours</em></span></div>
-        </div>
-
-        <div class="pane" data-pane="conn">
-          <h3>Connections</h3>
-          <div class="field inline"><label>Connection limit<span class="hint">Total parallel connections. Use your provider's max streams.</span></label>
-            <span class="unit"><input type="number" min="1" max="50" name="connection_limit"><em></em></span></div>
-          <div class="field inline"><label>Parallel size lookups<span class="hint">One connection always stays free for playback.</span></label>
-            <span class="unit"><input type="number" min="1" max="20" name="probe_workers"><em></em></span></div>
-          <div class="field inline"><label>Pause between lookups</label><span class="unit"><input type="number" step="0.1" min="0" name="probe_delay_seconds"><em>sec</em></span></div>
-          <div class="field inline"><label>Upstream piece size<span class="hint">Reads are split into completed pieces. 0 passes ranges through unchanged.</span></label>
-            <span class="unit"><input type="number" step="1" min="0" name="chunk_mb"><em>MB</em></span></div>
-          <div class="field inline"><label>Header cache<span class="hint">Keeps the start and end of every file, so library scans need almost no connections. 0 turns it off.<b id="hc-need" style="font-weight:600"></b></span></label>
-            <span class="unit"><input type="number" step="1" min="0" name="header_cache_gb"><em>GB</em></span></div>
-          <div class="field inline"><label>Warm up cache<span class="hint">While nothing is being read, the start and end of files go into the header cache, newest titles first, over one connection. Fills at most 80% of the cache.</span></label>
-            <label class="switch"><input type="checkbox" name="prefetch"><i></i></label></div>
-        </div>
-
-        <div class="pane" data-pane="lib">
-          <h3>Folders &amp; naming</h3>
-          <div class="row2">
-            <div class="field"><label>Movies folder</label><input type="text" name="movies_dir"></div>
-            <div class="field"><label>Series folder</label><input type="text" name="series_dir"></div>
+          <div class="sc">
+            <label class="sr"><span class="l"><b>Movies</b></span><span class="switch"><input type="checkbox" name="enable_movies"><i></i></span></label>
+            <label class="sr"><span class="l"><b>Series</b></span><span class="switch"><input type="checkbox" name="enable_series"><i></i></span></label>
+            <label class="sr"><span class="l"><b>Reload catalog every</b></span><span class="unit"><input type="number" step="0.5" min="1" name="catalog_refresh_hours"><em>hours</em></span></label>
           </div>
-          <div class="field"><label>Strip title prefix (regex)</label><input type="text" name="name_strip_regex" placeholder="^(?:DE|EN|MULTI)\s*[-|:]\s*">
-            <span class="hint">Removes provider prefixes like "DE - " from titles.</span></div>
-          <div class="field inline"><label>Add {tmdb-…} to folder names<span class="hint">Helps Plex and Jellyfin match the right movie.</span></label><label class="switch"><input type="checkbox" name="add_tmdb_tag"><i></i></label></div>
-          <div class="field inline"><label>Merge versions<span class="hint">The same movie in several versions (language, 4K) becomes one movie with versions. Moves files, so the media server rescans them.</span></label><label class="switch"><input type="checkbox" name="merge_versions"><i></i></label></div>
         </div>
 
-        <div class="pane" data-pane="ms">
-          <h3>Media servers</h3>
-          <div class="field inline"><label>Tell the media server about new titles<span class="hint">Mountarr asks Plex or Jellyfin to scan just the new folders. Off: only when you press "Scan media server".</span></label>
-            <label class="switch"><input type="checkbox" name="plex_auto_scan"><i></i></label></div>
-          <div class="row2">
-            <div class="field"><label>Scan at most every</label><span class="unit"><input type="number" min="0" name="plex_scan_interval_minutes"><em>min</em></span></div>
-            <div class="field"><label>Wait before scanning</label><span class="unit"><input type="number" min="0" name="plex_scan_delay_minutes"><em>min</em></span></div>
+        <div class="sp" id="sp-conn" hidden>
+          <div class="sp-h"><h3>Connections</h3><p>Keep the limit at your provider's max streams.</p></div>
+          <div class="sc">
+            <label class="sr"><span class="l"><b>Connection limit</b></span><span class="unit"><input type="number" min="1" max="50" name="connection_limit"><em></em></span></label>
+            <label class="sr"><span class="l"><b>Parallel size lookups</b><small>One connection always stays free for playback</small></span><span class="unit"><input type="number" min="1" max="20" name="probe_workers"><em></em></span></label>
+            <label class="sr"><span class="l"><b>Pause between lookups</b></span><span class="unit"><input type="number" step="0.1" min="0" name="probe_delay_seconds"><em>sec</em></span></label>
+            <label class="sr"><span class="l"><b>Upstream piece size</b><small>Reads are split into whole pieces. 0 passes them through</small></span><span class="unit"><input type="number" step="1" min="0" name="chunk_mb"><em>MB</em></span></label>
           </div>
-          <details class="sub" id="d-plex"><summary>Plex <span class="state" id="st-plex"></span></summary>
-            <div class="row2">
-              <div class="field"><label>Plex URL</label><input type="text" name="plex_url" placeholder="http://192.168.1.10:32400"></div>
-              <div class="field"><label>Plex token</label><input type="password" name="plex_token" autocomplete="new-password"></div>
-            </div>
-            <div class="field"><label>Mount path inside Plex</label><input type="text" name="plex_library_path" placeholder="/mountarr/vod">
-              <span class="hint">The folder that contains the movies and series folders, as Plex sees it.</span></div>
-            <div class="row2">
-              <div class="field"><label>Movies library ID</label><input type="text" name="plex_section_movies" placeholder="auto"></div>
-              <div class="field"><label>Series library ID</label><input type="text" name="plex_section_series" placeholder="auto"></div>
-            </div>
-          </details>
-          <details class="sub" id="d-jf"><summary>Jellyfin / Emby <span class="state" id="st-jf"></span></summary>
-            <div class="row2">
-              <div class="field"><label>Server URL</label><input type="text" name="jellyfin_url" placeholder="http://192.168.1.10:8096"></div>
-              <div class="field"><label>API key</label><input type="password" name="jellyfin_api_key" autocomplete="new-password"></div>
-            </div>
-            <div class="field"><label>Mount path inside Jellyfin/Emby</label><input type="text" name="jellyfin_library_path" placeholder="/mountarr/vod">
-              <span class="hint">Lets Mountarr report just the new folders. Empty: the whole library is refreshed instead. API keys are under Dashboard → API Keys.</span></div>
-          </details>
         </div>
 
-        <div class="pane" data-pane="wl">
-          <h3>Watchlist</h3>
-          <p class="hint" style="margin:0 0 12px">With "Only what I pick", titles on these lists show up by themselves and go away when you take them off the list. Checked every 30 minutes.</p>
-          <div class="field inline"><label>Plex watchlist<span class="hint">Uses the Plex token from Media servers.</span></label>
-            <label class="switch"><input type="checkbox" name="watchlist_plex"><i></i></label></div>
-          <div class="row2">
-            <div class="field"><label>Trakt list</label><input type="text" name="trakt_list" placeholder="username or trakt.tv list link">
-              <span class="hint">Must be public. A user name alone means that user's watchlist.</span></div>
-            <div class="field"><label>Trakt client ID</label><input type="password" name="trakt_client_id" autocomplete="new-password">
-              <span class="hint">From trakt.tv/oauth/applications (create an app, any redirect URL).</span></div>
+        <div class="sp" id="sp-cache" hidden>
+          <div class="sp-h"><h3>Cache</h3><p>Start and end of every file, so library scans need almost no connections.</p></div>
+          <div class="sc">
+            <label class="sr"><span class="l"><b>Header cache</b><small>0 turns it off</small></span><span class="unit"><input type="number" step="1" min="0" name="header_cache_gb"><em>GB</em></span></label>
+            <label class="sr"><span class="l"><b>Warm up cache</b><small>Fills it while nothing is being read, newest titles first</small></span><span class="switch"><input type="checkbox" name="prefetch"><i></i></span></label>
           </div>
-          <div class="field inline"><label>Status<span class="hint" id="wl-state"></span></label>
-            <button type="button" class="btn" id="wl-now">Check now</button></div>
+          <div class="sc" id="hc-now"></div>
         </div>
 
-        <div class="pane" data-pane="coll">
-          <h3>Plex collections</h3>
-          <p class="hint" style="margin:0 0 12px">Mountarr creates these collections in your Plex libraries and keeps them up to date every hour. Turn categories into collections under Library rules. Rotatarr or Kometa can show and rotate them like any other collection.</p>
-          <div class="row2">
-            <div class="field inline"><label>Watchlist<span class="hint">Titles from your watchlists that are in your library.</span></label>
-              <label class="switch"><input type="checkbox" name="collection_watchlist"><i></i></label></div>
-            <div class="field"><label>Shown in Plex as</label><input type="text" name="collection_watchlist_title"></div>
+        <div class="sp" id="sp-lib" hidden>
+          <div class="sp-h"><h3>Folders &amp; naming</h3><p>How the folders look for your media server.</p></div>
+          <div class="sc">
+            <label class="sr"><span class="l"><b>Movies folder</b></span><input type="text" name="movies_dir"></label>
+            <label class="sr"><span class="l"><b>Series folder</b></span><input type="text" name="series_dir"></label>
+            <label class="sr"><span class="l"><b>Strip title prefix</b><small>Regex, removes prefixes like “DE - ” from titles</small></span><input type="text" class="mono" name="name_strip_regex" placeholder="^(?:DE|EN|MULTI)\s*[-|:]\s*"></label>
           </div>
-          <div class="field inline"><label>Status<span class="hint" id="col-state"></span></label>
-            <button type="button" class="btn" id="col-now">Update now</button></div>
+          <div class="sc">
+            <label class="sr"><span class="l"><b>Add {tmdb-…} to folder names</b><small>Helps Plex and Jellyfin match the right movie</small></span><span class="switch"><input type="checkbox" name="add_tmdb_tag"><i></i></span></label>
+            <label class="sr"><span class="l"><b>Merge versions</b><small>Language and 4K versions become one movie. Moves files, so the media server rescans them</small></span><span class="switch"><input type="checkbox" name="merge_versions"><i></i></span></label>
+          </div>
         </div>
 
-        <div class="pane" data-pane="strm">
-          <h3>.strm export</h3>
-          <div class="field inline"><label>Write .strm files<span class="hint">Written to the /strm folder of the container.</span></label><label class="switch"><input type="checkbox" name="strm_enabled"><i></i></label></div>
-          <div class="field"><label>Stream through Mountarr</label><input type="text" name="strm_base_url" placeholder="empty = link straight to the source">
-            <span class="hint">e.g. http://192.168.1.10:8899, so playback uses Mountarr's connection handling.</span></div>
+        <div class="sp" id="sp-ms" hidden>
+          <div class="sp-h"><h3>Media servers</h3><p>Mountarr tells them about new titles and keeps your collections there.</p></div>
+          <div class="sc">
+            <div class="sc-h"><b>Plex</b><span class="state" id="st-plex"></span></div>
+            <label class="sr"><span class="l"><b>Server URL</b></span><input type="text" name="plex_url" placeholder="http://192.168.1.10:32400"></label>
+            <label class="sr"><span class="l"><b>Token</b></span><input type="password" name="plex_token" autocomplete="new-password"></label>
+            <label class="sr"><span class="l"><b>Mount path inside Plex</b><small>The folder with the movies and series folders, as Plex sees it</small></span><input type="text" name="plex_library_path" placeholder="/mountarr/vod"></label>
+            <div class="sr"><span class="l"><b>Library IDs</b><small>Empty: found by the mount path</small></span><span class="pair"><em>Movies</em><input type="text" name="plex_section_movies" placeholder="auto"><em>Series</em><input type="text" name="plex_section_series" placeholder="auto"></span></div>
+          </div>
+          <div class="sc">
+            <div class="sc-h"><b>Jellyfin / Emby</b><span class="state" id="st-jf"></span></div>
+            <label class="sr"><span class="l"><b>Server URL</b></span><input type="text" name="jellyfin_url" placeholder="http://192.168.1.10:8096"></label>
+            <label class="sr"><span class="l"><b>API key</b><small>Dashboard › API Keys in Jellyfin or Emby</small></span><input type="password" name="jellyfin_api_key" autocomplete="new-password"></label>
+            <label class="sr"><span class="l"><b>Mount path inside Jellyfin / Emby</b><small>Empty: the whole library is refreshed instead of the new folders</small></span><input type="text" name="jellyfin_library_path" placeholder="/mountarr/vod"></label>
+          </div>
+          <div class="sc">
+            <div class="sc-h"><b>New titles</b></div>
+            <label class="sr"><span class="l"><b>Tell the media servers about new titles</b><small>Off: only when you press Scan media server</small></span><span class="switch"><input type="checkbox" name="plex_auto_scan"><i></i></span></label>
+            <label class="sr"><span class="l"><b>Scan at most every</b></span><span class="unit"><input type="number" min="0" name="plex_scan_interval_minutes"><em>min</em></span></label>
+            <label class="sr"><span class="l"><b>Wait before scanning</b></span><span class="unit"><input type="number" min="0" name="plex_scan_delay_minutes"><em>min</em></span></label>
+          </div>
         </div>
 
-        <div class="pane" data-pane="gen">
-          <h3>General</h3>
-          <div class="field inline"><label>Check for updates<span class="hint">Asks GitHub twice a day for the latest version number. Nothing about you or your library is sent.</span></label>
-            <label class="switch"><input type="checkbox" name="update_check"><i></i></label></div>
-          <div class="field inline"><label>Detailed log<span class="hint">Also logs every read with its position and how much came from the source.</span></label>
-            <label class="switch"><input type="checkbox" name="debug"><i></i></label></div>
-          <div class="divider"></div>
-          <div class="kv" id="ro2"></div>
+        <div class="sp" id="sp-wl" hidden>
+          <div class="sp-h"><h3>Watchlist</h3><p>With “Only what I pick”, titles on these lists show up by themselves.</p></div>
+          <div class="sc">
+            <div class="sc-h"><b>Plex</b></div>
+            <label class="sr"><span class="l"><b>Use my Plex watchlist</b><small>Uses the Plex token</small></span><span class="switch"><input type="checkbox" name="watchlist_plex"><i></i></span></label>
+          </div>
+          <div class="sc">
+            <div class="sc-h"><b>Trakt</b></div>
+            <label class="sr"><span class="l"><b>List</b><small>Must be public. A user name means that user's watchlist</small></span><input type="text" name="trakt_list" placeholder="username or trakt.tv list link"></label>
+            <label class="sr"><span class="l"><b>Client ID</b><small>From trakt.tv/oauth/applications</small></span><input type="password" name="trakt_client_id" autocomplete="new-password"></label>
+          </div>
+          <div class="sc">
+            <div class="sr"><span class="l"><b>Status</b><small id="wl-state"></small></span><button type="button" class="btn sm" id="wl-now">Check now</button></div>
+          </div>
+        </div>
+
+        <div class="sp" id="sp-strm" hidden>
+          <div class="sp-h"><h3>.strm export</h3><p>Text files with a link instead of the video, for Jellyfin, Emby or Kodi.</p></div>
+          <div class="sc">
+            <label class="sr"><span class="l"><b>Write .strm files</b><small>Into the /strm folder of the container</small></span><span class="switch"><input type="checkbox" name="strm_enabled"><i></i></span></label>
+            <label class="sr"><span class="l"><b>Stream through Mountarr</b><small>So playback uses Mountarr's connection handling. Empty: links go straight to the source</small></span><input type="text" name="strm_base_url" placeholder="http://192.168.1.10:8899"></label>
+          </div>
+        </div>
+
+        <div class="sp" id="sp-gen" hidden>
+          <div class="sp-h"><h3>General</h3></div>
+          <div class="sc">
+            <label class="sr"><span class="l"><b>Check for updates</b><small>Asks GitHub twice a day. Nothing about you is sent</small></span><span class="switch"><input type="checkbox" name="update_check"><i></i></span></label>
+            <label class="sr"><span class="l"><b>Detailed log</b><small>Every read with its position and source</small></span><span class="switch"><input type="checkbox" name="debug"><i></i></span></label>
+          </div>
+          <div class="sc" id="ro2"></div>
         </div>
 
         <div class="savebar" id="savebar"><span class="small" id="savemsg">Unsaved changes</span>
@@ -514,7 +665,7 @@
     <li>Stop the old mount once in the Unraid terminal: <code>fusermount -uz /mnt/addons/mountarr/vod</code> (or simply reboot). Use your own folder if it differs.</li>
     <li><b>Docker → Mountarr → Edit</b>, switch to <i>Advanced View</i> and add to <b>Extra Parameters</b>: <code>--cap-add SYS_ADMIN --device /dev/fuse</code></li>
     <li><b>Add another Path</b>: container path <code>/mountarr</code>, host path the folder Plex already uses (e.g. <code>/mnt/addons/mountarr</code>), access mode <b>Read/Write – Shared</b>. Then <b>Apply</b>.</li>
-    <li>Done. Settings → General shows <i>Mount: built-in ✓</i>. Plex keeps its path, nothing to change there.</li>
+    <li>Done. This hint on the dashboard goes away. Plex keeps its path, nothing to change there.</li>
   </ol>
   <p class="small">Docker Compose: see the quick start in the README on GitHub.</p>
   <div style="text-align:right"><button class="btn primary" type="button" onclick="this.closest('dialog').close()">Got it</button></div>
@@ -545,6 +696,7 @@ function show(t) {
   $$('section').forEach(s => s.classList.toggle('active', s.id === sec));
   if (sec === 'browse') openBrowse(t);
   if (t === 'cats') loadCats();
+  if (t === 'colls') loadColls();
   if (t === 'set') loadSettings();
   if (t === 'dash') loadRails();
   if (t === 'logs') loadLogs(true);
@@ -572,13 +724,14 @@ function card(t, kind) {
   // only the pick that does something in the current mode: Include with "Only what I pick", else Exclude
   const picking = curMode === 'selected';
   const pick = t.picked === (picking ? 'include' : 'exclude') ? t.picked : '';
-  return `<div class="pc" data-key="${esc(t.key)}" data-kind="${kind}"><div class="art">
+  return `<div class="pc ${selecting && selKeys.has(t.key) ? 'sel' : ''}" data-key="${esc(t.key)}" data-kind="${kind}"><div class="art"><span class="chk">✓</span>
       <div class="ph" style="--h:${hue(t.title)}"><span>${esc(t.title)}</span></div>${art}
       <span class="badge ${st[0]}">${st[1]}</span>${t.rating ? `<span class="rate">★ ${t.rating}</span>` : ''}
       ${pick ? `<div class="pick-flag ${pick}">${pick === 'include' ? 'Included' : 'Excluded'}</div>` : ''}
       <div class="ov"><div class="cat">${esc(t.category)}</div>
         ${picking ? `<button class="inc ${pick ? 'sel' : ''}" data-pick="${pick ? 'reset' : 'include'}">${pick ? '✓ Included' : 'Include'}</button>`
           : `<button class="exc ${pick ? 'sel' : ''}" data-pick="${pick ? 'reset' : 'exclude'}">${pick ? '✕ Excluded' : 'Exclude'}</button>`}
+        <button data-addcoll="1">+ Collection</button>
         ${t.failed ? '<button data-retry="1">↻ Retry now</button>' : ''}</div>
     </div><div class="meta"><div class="t" title="${esc(t.label)}">${esc(t.title)}</div><div class="y">${esc(sub)}</div></div></div>`;
 }
@@ -604,10 +757,222 @@ document.addEventListener('click', async e => {
         toast(r.retrying ? 'Looking it up again now' : 'Nothing to retry'); }
   catch (err) { b.disabled = false; toast('Error: ' + err.message); }
 });
+// detail window: a click on a poster (not on its buttons)
+let ppCur = null;
+document.addEventListener('click', e => {
+  const pc = e.target.closest('.pc');
+  if (!pc || e.target.closest('button') || selecting && pc.closest('#grid')) return;
+  openDetail(pc.dataset.kind, pc.dataset.key);
+});
+function closeDetail() { const b = $('#pp'); if (b) b.remove(); ppCur = null; }
+async function openDetail(kind, key) {
+  closeDetail();
+  ppCur = {kind, key};
+  const t = ITEMS.get(kind + '|' + key) || {title: '', key};
+  const back = document.createElement('div'); back.className = 'pp-back'; back.id = 'pp';
+  back.innerHTML = ppHtml({kind, key, title: t.title, year: t.year, rating: t.rating, poster: t.poster, loading: true});
+  document.body.appendChild(back);
+  try { const d = await api(`title?kind=${kind}&key=${encodeURIComponent(key)}`); if (ppCur && ppCur.key === key) { back.innerHTML = ppHtml(d); ppCur.d = d; } }
+  catch (err) { back.querySelector('.pp-plot').textContent = 'Details could not be loaded.'; }
+}
+function ppHtml(d) {
+  const i = d.info || {};
+  const tags = [d.year, i.runtime, d.rating ? `<span class="r">★ ${esc(d.rating)}</span>` : '', ...(i.genre ? i.genre.split(/,\s*/).slice(0, 3) : [])]
+    .filter(Boolean).map(x => String(x).startsWith('<span') ? x : `<span>${esc(x)}</span>`);
+  if (!d.loading) tags.push(d.visible ? '<span class="ok">● In your library</span>' : '<span class="no">Not in your library</span>');
+  const kv = [['Director', i.director], ['Cast', i.cast], ['Country', i.country], ['Category', (d.categories || []).join(', ')],
+    ['Added', d.added ? new Date(d.added * 1000).toLocaleDateString() + ' at the source' : '']].filter(x => x[1]);
+  const picking = d.mode === 'selected';
+  const pick = d.picked === (picking ? 'include' : 'exclude') ? d.picked : '';
+  const files = d.files || [], eps = d.eps || [];
+  const name = d.title + (d.year ? ` (${d.year})` : '');
+  // series: the first episode that plays, specials only when there is nothing else
+  const first = d.kind === 'series' && [...eps.filter(x => x.s > 0), ...eps.filter(x => !x.s)].find(x => x.visible && x.state === 'ready');
+  const playable = d.kind === 'movie' ? files.find(f => f.visible && f.state === 'ready') : first;
+  const acts = d.loading ? '' : [playable ? `<button class="btn primary" data-pp="play" data-path="${esc(playable.path)}" data-t="${esc(first ? epName(d, first) : name)}">▶ Play${first ? ' ' + sxe(first) : ''}</button>` : '',
+    picking ? `<button class="btn" data-pp="${pick ? 'reset' : 'include'}">${pick ? '✓ Included' : 'Include in library'}</button>`
+      : `<button class="btn" data-pp="${pick ? 'reset' : 'exclude'}">${pick ? '✕ Excluded' : 'Exclude from library'}</button>`,
+    d.failed ? '<button class="btn" data-pp="retry">↻ Retry now</button>' : ''].join('');
+  const fileHtml = files.map(f => `<div class="pp-file"><span>${esc(f.path.split('/').pop())}<small>${esc(f.path.split('/').slice(0, -1).join('/'))}</small></span>
+      <span style="text-align:right;white-space:nowrap">${f.size ? size(f.size) : '–'}<small>${f.state === 'ready' ? (f.cached ? 'start + end cached' : 'ready') : f.state === 'waiting' ? 'waiting for size' : 'unreachable'}${f.visible ? '' : ' · hidden'}</small></span></div>`).join('') || '<div class="muted">No files.</div>';
+  return `<div class="pp"><button class="pp-x" data-pp="close" title="Close">✕</button><div class="pp-top">
+    <div class="pp-art" style="${d.poster ? `background-image:url('/${esc(d.poster)}')` : `background:linear-gradient(160deg,hsl(${hue(d.title || '')},50%,36%),hsl(${(hue(d.title || '') + 40) % 360},45%,15%))`}"></div><div>
+    <h2>${esc(d.title)}</h2><div class="pp-tags">${tags.join('')}</div>
+    <p class="pp-plot">${d.loading ? '<span class="muted">Loading details …</span>' : esc(i.plot || '') || '<span class="muted">No description from the source.</span>'}</p>
+    ${kv.length ? `<div class="pp-kv">${kv.map(([k, v]) => `<span>${k}</span><span>${esc(v)}</span>`).join('')}</div>` : ''}
+    <div class="pp-act">${acts}</div></div></div>
+    ${d.loading || d.kind !== 'series' ? '' : epsHtml(d)}
+    ${d.loading ? '' : `<div class="pp-bot${d.kind === 'series' ? ' one' : ''}">${d.kind === 'movie' ? `<div><h4>Files</h4>${fileHtml}</div>` : ''}
+      <div><h4>Collections</h4><div class="pp-chips">${(d.collections || []).map(c => `<span>${esc(c.title)}</span>`).join('')}
+      <button data-addcoll="1" data-kind="${esc(d.kind)}" data-key="${esc(d.key)}">+ Add</button></div></div></div>`}</div>`;
+}
+const sxe = x => `S${String(x.s).padStart(2, '0')}E${String(x.e).padStart(2, '0')}`;
+const epName = (d, x) => `${d.title} · ${sxe(x)}${x.title ? ' · ' + x.title : ''}`;
+const runtime = n => n >= 3600 ? `${Math.floor(n / 3600)} h ${String(Math.floor(n % 3600 / 60)).padStart(2, '0')} min` : n ? Math.max(1, Math.round(n / 60)) + ' min' : '';
+function epsHtml(d) {
+  const eps = d.eps || [];
+  if (!eps.length) return `<div class="pp-eps"><div class="pp-eps-h"><h4>Episodes</h4></div><div class="muted">No episodes from the source yet.</div></div>`;
+  const seasons = [...new Set(eps.map(x => x.s))].sort((a, b) => (a || 1e9) - (b || 1e9));  // specials last
+  if (!seasons.includes(d.season)) d.season = seasons[0];
+  const ready = eps.filter(x => x.state === 'ready').length;
+  const PLAY = '<svg viewBox="0 0 24 24"><path d="M6 4v16l14-8z"/></svg>';
+  const row = x => {
+    const can = x.visible && x.state === 'ready';
+    const sub = x.state === 'ready' ? size(x.size) : x.state === 'waiting' ? 'waiting for size' : 'unreachable';
+    return `<div class="ep"${x.plot ? ` title="${esc(x.plot)}"` : ''}><span class="n">${x.e}</span>`
+      + `<span class="t">${x.title ? `<b>${esc(x.title)}</b>` : `<b class="no">Episode ${x.e}</b>`}<small${x.state === 'unreachable' ? ' class="bad"' : ''}>${sub}</small></span>`
+      + `<span class="d">${runtime(x.secs)}</span><span class="d dt">${x.date ? new Date(x.date + 'T12:00').toLocaleDateString() : ''}</span>`
+      + (can ? `<button class="go" data-pp="play" data-path="${esc(x.path)}" data-t="${esc(epName(d, x))}" title="Play ${sxe(x)}">${PLAY}</button>` : '<span></span>') + '</div>';
+  };
+  return `<div class="pp-eps"><div class="pp-eps-h"><h4>Episodes</h4><span>${fmt(eps.length)}${ready < eps.length ? ` · ${fmt(ready)} ready` : ''}</span></div>`
+    + (seasons.length > 1 ? `<div class="seasons">${seasons.map(n => `<button data-pp="season" data-s="${n}"${n === d.season ? ' class="on"' : ''}>${n ? 'Season ' + n : 'Specials'}</button>`).join('')}</div>` : '')
+    + eps.filter(x => x.s === d.season).map(row).join('') + '</div>';
+}
+document.addEventListener('click', async e => {
+  const back = $('#pp'); if (!back) return;
+  if (e.target === back) return closeDetail();
+  const b = e.target.closest('[data-pp]'); if (!b || !back.contains(b)) return;
+  const a = b.dataset.pp, d = ppCur && ppCur.d;
+  if (a === 'close') return closeDetail();
+  if (!d) return;
+  if (a === 'play') return play(b.dataset.path, b.dataset.t || d.title + (d.year ? ` (${d.year})` : ''));
+  if (a === 'season') { d.season = Number(b.dataset.s); back.querySelector('.pp-eps').outerHTML = epsHtml(d); return; }
+  if (['include', 'exclude', 'reset', 'retry'].includes(a)) {
+    try { const r = await api('titles', {key: d.key, action: a}); if (a === 'retry') toast(r.retrying ? 'Looking it up again now' : 'Nothing to retry'); }
+    catch (err) { return toast('Error: ' + err.message); }
+    if (a !== 'retry') toast(a === 'reset' ? 'Back to the category rule' : a === 'include' ? 'Included – it will appear shortly' : 'Excluded from your library');
+    const t = ITEMS.get(d.kind + '|' + d.key);
+    if (t && a !== 'retry') { t.picked = a === 'reset' ? '' : a; if (a !== 'reset') t.visible = a === 'include'; $$(`.pc[data-key="${CSS.escape(d.key)}"]`).forEach(pc => pc.outerHTML = card(t, d.kind)); }
+    return openDetail(d.kind, d.key);
+  }
+});
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('#pp') && !$('#cmenu')) closeDetail(); });
+
+// pop-out player: drag it by its title bar, resize it at the corners, full screen from the bar or the video
+function playerEl() {
+  let P = $('#player');
+  if (P) return P;
+  P = document.createElement('div'); P.id = 'player'; P.hidden = true;
+  P.innerHTML = `<div class="pl-h"><b></b><button data-pl="fs" title="Full screen">⛶</button><button data-pl="x" title="Close">✕</button></div>
+    <video controls autoplay playsinline preload="metadata"></video><div class="pl-err" hidden></div>
+    <i class="rz nw" data-rz="nw"></i><i class="rz ne" data-rz="ne"></i><i class="rz sw" data-rz="sw"></i><i class="rz se" data-rz="se"></i>`;
+  document.body.appendChild(P);
+  const v = P.querySelector('video'), err = P.querySelector('.pl-err');
+  const say = t => { err.textContent = t; err.hidden = false; };
+  v.addEventListener('error', () => { if (v.getAttribute('src')) say('This browser can\'t play this file (video or audio format). Plex or Jellyfin can.'); });
+  v.addEventListener('loadedmetadata', () => { if (!v.videoWidth) say('Only the sound plays here: the browser can\'t show this video format.'); });
+  let quiet = null;  // a picture but no decoded sound after a few seconds: an audio format the browser lacks (Dolby, DTS)
+  v.addEventListener('playing', () => {
+    clearTimeout(quiet);
+    quiet = setTimeout(() => {
+      const none = 'mozHasAudio' in v ? !v.mozHasAudio : 'webkitAudioDecodedByteCount' in v && v.webkitAudioDecodedByteCount === 0;
+      if (!v.paused && v.getAttribute('src') && v.videoWidth && none) say('No sound: this browser can\'t play the audio of this file (often Dolby). Plex or Jellyfin can.');
+    }, 3000);
+  });
+  err.addEventListener('click', () => { err.hidden = true; });
+  P.addEventListener('click', e => {
+    const b = e.target.closest('[data-pl]'); if (!b) return;
+    if (b.dataset.pl === 'x') return stopPlayer();
+    if (document.fullscreenElement) document.exitFullscreen(); else v.requestFullscreen().catch(() => {});
+  });
+  P.querySelector('.pl-h').addEventListener('dblclick', e => { if (!e.target.closest('button')) v.requestFullscreen().catch(() => {}); });
+  P.addEventListener('pointerdown', e => {
+    const rz = e.target.closest('[data-rz]');
+    if (!rz && (!e.target.closest('.pl-h') || e.target.closest('button'))) return;
+    e.preventDefault();
+    const mode = rz ? rz.dataset.rz : '', r = P.getBoundingClientRect(), x0 = e.clientX, y0 = e.clientY;
+    P.classList.add('drag');
+    const move = ev => {
+      const dx = ev.clientX - x0, dy = ev.clientY - y0;
+      let {left: L, top: T, width: W, height: H} = r;
+      if (!mode) { L += dx; T += dy; }  // moving; else a corner: n, s, e, w
+      if (mode.includes('e')) W = Math.max(320, r.width + dx);
+      if (mode.includes('s')) H = Math.max(220, r.height + dy);
+      if (mode.includes('w')) { W = Math.max(320, r.width - dx); L = r.right - W; }
+      if (mode.includes('n')) { H = Math.max(220, r.height - dy); T = r.bottom - H; }
+      placePlayer({L, T, W, H});
+    };
+    const up = () => {
+      P.classList.remove('drag'); removeEventListener('pointermove', move); removeEventListener('pointerup', up);
+      const q = P.getBoundingClientRect();
+      try { localStorage.setItem('mountarr.player', JSON.stringify({L: q.left, T: q.top, W: q.width, H: q.height})); } catch (x) {}
+    };
+    addEventListener('pointermove', move); addEventListener('pointerup', up);
+  });
+  return P;
+}
+function placePlayer({L, T, W, H}) {
+  const P = $('#player');
+  W = Math.min(W, innerWidth - 16); H = Math.min(H, innerHeight - 16);
+  L = Math.min(Math.max(8, L), innerWidth - W - 8); T = Math.min(Math.max(8, T), innerHeight - H - 8);
+  Object.assign(P.style, {left: L + 'px', top: T + 'px', width: W + 'px', height: H + 'px'});
+}
+function play(path, title) {
+  const P = playerEl(), v = P.querySelector('video');
+  P.querySelector('.pl-h b').textContent = title;
+  P.querySelector('.pl-err').hidden = true;
+  let pos = null;
+  try { pos = JSON.parse(localStorage.getItem('mountarr.player')); } catch (x) {}
+  if (!pos) { const W = Math.min(960, innerWidth - 48), H = Math.round(W * 9 / 16) + 40; pos = {L: (innerWidth - W) / 2, T: (innerHeight - H) / 2, W, H}; }
+  P.hidden = false; placePlayer(pos);
+  v.src = '/api/play/' + path.split('/').map(encodeURIComponent).join('/');
+  v.play().catch(() => {});
+}
+function stopPlayer() {
+  const P = $('#player'); if (!P) return;
+  const v = P.querySelector('video');
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  v.pause(); v.removeAttribute('src'); v.load();  // frees the connection to the source
+  P.hidden = true;
+}
+addEventListener('resize', () => { const P = $('#player'); if (P && !P.hidden) { const q = P.getBoundingClientRect(); placePlayer({L: q.left, T: q.top, W: q.width, H: q.height}); } });
+
+// own collections: add the title from its poster
+let CUSTOM = null;
+function closeMenu() { const m = $('#cmenu'); if (m) m.remove(); }
+async function drawMenu(m, kind, key) {
+  if (!CUSTOM) CUSTOM = await api('custom_collections');
+  const mine = Object.entries(CUSTOM).filter(([, c]) => c.kind === kind);
+  m.innerHTML = mine.map(([id, c]) => `<button type="button" data-cm="${esc(id)}"><i>${c.keys.includes(key) ? '✓' : ''}</i>${esc(c.title)}</button>`).join('')
+    + `<input type="text" id="cm-new" placeholder="New collection" spellcheck="false">`;
+}
+document.addEventListener('click', async e => {
+  const b = e.target.closest('button[data-addcoll]');
+  if (!b) { if (!e.target.closest('#cmenu')) closeMenu(); return; }
+  e.stopPropagation();
+  closeMenu();
+  const pc = b.closest('.pc'), kind = b.dataset.kind || pc.dataset.kind, key = b.dataset.key || pc.dataset.key;
+  const m = document.createElement('div'); m.id = 'cmenu'; m.dataset.kind = kind; m.dataset.key = key;
+  document.body.appendChild(m);
+  await drawMenu(m, kind, key);
+  const r = b.getBoundingClientRect();
+  m.style.left = Math.max(8, Math.min(r.left, innerWidth - m.offsetWidth - 8)) + 'px';
+  m.style.top = (r.bottom + m.offsetHeight + 8 > innerHeight ? r.top - m.offsetHeight - 6 : r.bottom + 6) + 'px';
+  if (!Object.values(CUSTOM).some(c => c.kind === kind)) m.querySelector('input').focus();
+});
+document.addEventListener('click', async e => {
+  const b = e.target.closest('#cmenu button[data-cm]'); if (!b) return;
+  const m = $('#cmenu'), key = m.dataset.key, c = CUSTOM[b.dataset.cm], has = c.keys.includes(key);
+  try { await api('collections', {id: b.dataset.cm, [has ? 'remove' : 'add']: key}); } catch (err) { return toast('Error: ' + err.message); }
+  c.keys = has ? c.keys.filter(k => k !== key) : c.keys.concat(key);
+  toast(has ? `Removed from ${c.title}` : `Added to ${c.title}`);
+  drawMenu(m, m.dataset.kind, key);
+});
+document.addEventListener('keydown', async e => {
+  if (e.key === 'Escape') return closeMenu();
+  if (e.key !== 'Enter' || e.target.id !== 'cm-new') return;
+  const m = $('#cmenu'), v = e.target.value.trim(); if (!v) return;
+  try {
+    const r = await api('collections', {create: {title: v, kind: m.dataset.kind}});
+    await api('collections', {id: r.id, add: m.dataset.key});
+  } catch (err) { return toast('Error: ' + err.message); }
+  CUSTOM = null; toast(`Added to ${v}`);
+  drawMenu(m, m.dataset.kind, m.dataset.key);
+});
 $('#show-failed').addEventListener('click', () => { $('#f-filter').value = 'failed'; show('movie'); });
 
 // ---------- dashboard ----------
-let lastP = null, lastT = null, rate = null, railsTop = false;
+let lastP = null, lastT = null, rate = null, building = false;
 const MOUNT_TIP = 'Mountarr can now mount the file tree itself, no rclone plugin or user scripts needed.';
 const dismissed = new Set(JSON.parse(sessionStorage.getItem('mountarr-dismissed') || '[]'));
 document.addEventListener('click', e => {
@@ -632,37 +997,24 @@ async function refresh() {
     rate = rate === null ? r : rate * .8 + r * .2;
   }
   lastP = s.probed_total; lastT = now;
-  const done = total && !left;
-  $('.hero').classList.toggle('done', !!done);
-  $('#top-card').hidden = !done;
-  if (done && !railsTop) { railsTop = true; loadRail('movie', 'rating', 'rail-top'); }
-  $('#k-ready').textContent = fmt(ready);
-  if (done) {
-    $('#k-wait').textContent = size(s.bytes_visible); $('#kl-wait').textContent = 'library size';
-    $('#k-speed').textContent = fmt(s.files_new_week); $('#kl-speed').textContent = 'new files this week';
-    $('#k-eta').textContent = fmt(s.active_streams); $('#kl-eta').textContent = s.active_streams === 1 ? 'stream right now' : 'streams right now';
-  } else {
-    $('#k-wait').textContent = fmt(left); $('#kl-wait').textContent = 'waiting for size';
-    $('#k-speed').textContent = rate === null ? '…' : Math.round(rate); $('#kl-speed').textContent = 'lookups per minute';
-    $('#k-eta').textContent = rate > .5 ? eta(left / rate) : '–'; $('#kl-eta').textContent = 'until complete';
-  }
+  if (building && total && !left) loadRails();  // the rails were loaded while sizes were still missing
+  building = !total || left > 0;
   const paused = s.last_error && /pausing|unreachable/i.test(s.last_error);
   $('#hero-title').textContent = !total ? 'Loading your catalog…' : left ? (paused ? 'Taking a short break' : 'Building your library')
     : failed ? 'Your library is ready' : 'Your library is complete';
-  $('#hero-sub').textContent = !total ? 'This takes about a minute on first start.'
-    : !left && failed ? `${fmt(ready)} files are available to your media server. ${fmt(failed)} could not be reached at the source and are tried again automatically.`
-    : !left ? `All ${fmt(ready)} selected files are available to your media server.`
-    : `Mountarr looks up the size of each file once, then it appears in your library. ${s.active_streams ? 'Playback has priority right now.' : ''}`;
+  $('#hero-sub').innerHTML = (!total ? ['First start takes about a minute']
+    : left ? [`${fmt(ready)} ready`, `${fmt(left)} waiting for size`, rate === null ? '' : `${Math.round(rate)} lookups per minute`,
+              rate > .5 ? eta(left / rate) + ' left' : '']
+    : [`${fmt(ready)} files`, size(s.bytes_visible), `${fmt(s.files_new_week)} new this week`]).filter(Boolean).map(esc).join('<i>·</i>');
   $('#s-movies').textContent = fmt(s.movies);
   $('#s-series').textContent = fmt(s.series);
-  $('#s-series2').textContent = `${fmt(s.series_info_loaded)} with episode lists`;
+  $('#t-series').title = `${fmt(s.series_info_loaded)} with episode lists`;
   $('#s-conn').textContent = `${s.active_streams + s.active_probes} / ${s.connection_limit}`;
   $('#cb-s').style.width = (100 * s.active_streams / s.connection_limit) + '%';
   $('#cb-p').style.width = (100 * s.active_probes / s.connection_limit) + '%';
   $('#s-failed').textContent = fmt(failed);
-  $('#s-failed2').textContent = !failed ? 'nothing unreachable' : s.next_retry_in != null ? `next retry in ${eta(s.next_retry_in / 60)}` : 'retried automatically later';
-  $('#show-failed').style.display = failed ? '' : 'none';
-  $('#failed-acts').style.display = failed ? '' : 'none';
+  $('#un-tile').hidden = !failed;
+  $('#un-tile').title = s.next_retry_in != null ? `Next automatic retry in ${eta(s.next_retry_in / 60)}` : 'Retried automatically later';
   const up = $('#upd');
   up.hidden = !s.update_available;
   if (s.update_available) up.textContent = `Update available: v${s.latest_version} →`;
@@ -694,7 +1046,6 @@ async function loadRail(kind, sort, id) {
 async function loadRails() {
   await loadRail('movie', 'added', 'rail-movie');
   await loadRail('series', 'added', 'rail-series');
-  if (railsTop) loadRail('movie', 'rating', 'rail-top');
 }
 document.addEventListener('click', async e => {
   const b = e.target.closest('button[data-act]'); if (!b) return;
@@ -709,6 +1060,7 @@ let bKind = 'movie', bOff = 0, bTotal = 0, catsCache = null;
 const PAGE = 60;
 async function openBrowse(kind) {
   if (bKind !== kind) { $('#q').value = ''; $('#f-cat').value = ''; }
+  if (selecting) stopSelect();
   bKind = kind;
   $('#b-title').textContent = kind === 'series' ? 'Series' : 'Movies';
   $('#q').placeholder = kind === 'series' ? 'Search series…' : 'Search movies…';
@@ -731,6 +1083,61 @@ async function loadPage(append) {
   $('#more').style.display = bOff + PAGE < bTotal ? '' : 'none';
 }
 function refreshBrowse() { bOff = 0; loadPage(false); }
+// select mode: click posters, then save them as a collection (new or existing)
+let selecting = false, selKeys = new Set(), selReturn = null;
+async function startSelect(preset) {
+  selecting = true; selKeys = new Set(); selReturn = preset || null; CUSTOM = await api('custom_collections');
+  const mine = Object.entries(CUSTOM).filter(([, c]) => c.kind === bKind);
+  $('#sel-target').innerHTML = '<option value="">New collection</option>'
+    + mine.map(([id, c]) => `<option value="${esc(id)}">${esc(c.title)}</option>`).join('');
+  $('#sel-new').style.display = ''; $('#sel-new').value = '';
+  if (preset && CUSTOM[preset]) {
+    $('#sel-target').value = preset; $('#sel-new').style.display = 'none';
+    CUSTOM[preset].keys.forEach(k => selKeys.add(k));
+  }
+  $('#grid').classList.add('selecting'); $('#selbar').classList.add('show');
+  $('#sel-toggle').classList.add('primary');
+  selDraw();
+}
+function stopSelect() {
+  selecting = false; $('#grid').classList.remove('selecting'); $('#selbar').classList.remove('show');
+  $('#sel-toggle').classList.remove('primary');
+  $$('#grid .pc.sel').forEach(p => p.classList.remove('sel'));
+}
+function selDraw() {
+  $('#sel-count').textContent = `${fmt(selKeys.size)} selected – click posters to add or remove`;
+  $$('#grid .pc').forEach(p => p.classList.toggle('sel', selKeys.has(p.dataset.key)));
+}
+$('#sel-toggle').addEventListener('click', () => selecting ? stopSelect() : startSelect());
+$('#sel-cancel').addEventListener('click', () => { const back = selReturn; stopSelect(); if (back) { coOpen = back; show('colls'); } });
+$('#grid').addEventListener('click', e => {
+  if (!selecting) return;
+  const pc = e.target.closest('.pc'); if (!pc) return;
+  e.preventDefault(); e.stopPropagation();
+  const k = pc.dataset.key;
+  if (selKeys.has(k)) selKeys.delete(k); else selKeys.add(k);
+  selDraw();
+}, true);
+$('#sel-target').addEventListener('change', () => {
+  const id = $('#sel-target').value;
+  $('#sel-new').style.display = id ? 'none' : '';
+  if (id) CUSTOM[id].keys.forEach(k => selKeys.add(k));  // what is in it already shows as picked
+  selDraw();
+});
+$('#sel-save').addEventListener('click', async () => {
+  let id = $('#sel-target').value;
+  const name = id ? CUSTOM[id].title : $('#sel-new').value.trim();
+  if (!name) return toast('Give the new collection a name');
+  try {
+    if (!id) id = (await api('collections', {create: {title: name, kind: bKind}})).id;
+    await api('collections', {id, keys: [...selKeys]});
+  } catch (err) { return toast('Error: ' + err.message); }
+  const back = selReturn;
+  CUSTOM = null; stopSelect();
+  const where = coWhere();
+  toast(`${name}: ${fmt(selKeys.size)} titles` + (where.length ? `, in ${where.join(' and ')} within a minute` : ''));
+  if (back) { coOpen = id; show('colls'); }
+});
 let qT;
 $('#q').addEventListener('input', () => { clearTimeout(qT); qT = setTimeout(refreshBrowse, 280); });
 ['#f-cat', '#f-filter', '#f-sort'].forEach(s => $(s).addEventListener('change', refreshBrowse));
@@ -739,8 +1146,13 @@ $('#more').addEventListener('click', () => { bOff += PAGE; loadPage(true); });
 // ---------- library rules ----------
 let curMode = 'all';
 let mode = 'all', cKind = 'movie', catData = null;
-function setMode(m) { mode = m; $$('#mode .mode-card').forEach(b => b.classList.toggle('on', b.dataset.mode === m)); }
-$$('#mode .mode-card').forEach(b => b.addEventListener('click', async () => {
+const MODE_HINT = {all: 'Everything: the whole catalog. Switch off the categories you don\'t want, or exclude single titles.',
+  selected: 'Only what I pick: switch on categories, include single titles, or let your watchlist fill the library.'};
+function setMode(m) {
+  mode = m; $$('#mode button').forEach(b => b.classList.toggle('on', b.dataset.mode === m));
+  $('#mode-hint').textContent = MODE_HINT[m] || '';
+}
+$$('#mode button').forEach(b => b.addEventListener('click', async () => {
   if (b.dataset.mode === mode) return;
   await api('settings', {mode: b.dataset.mode}); setMode(b.dataset.mode); catsCache = null; loadCats();
   toast(b.dataset.mode === 'all' ? 'Everything mode – the full catalog is added' : 'Pick mode – only what you choose is added');
@@ -748,43 +1160,233 @@ $$('#mode .mode-card').forEach(b => b.addEventListener('click', async () => {
 $$('#cat-kind button').forEach(b => b.addEventListener('click', () => {
   cKind = b.dataset.kind; $$('#cat-kind button').forEach(x => x.classList.toggle('on', x === b)); drawCats();
 }));
+let catShow = '';
+const openGrp = new Set(['']);
+$$('#cat-show button').forEach(b => b.addEventListener('click', () => {
+  catShow = b.dataset.show; $$('#cat-show button').forEach(x => x.classList.toggle('on', x === b)); drawCats();
+}));
 async function loadCats() { catData = await api('categories'); catsCache = catData; setMode(catData.mode); drawCats(); }
+// groups come from the names the source uses: a shared start ("Ultra HD - 2024", "Alle Filme (2023)")
+// or a shared end ("Bond - Collection"); a start that most categories share is a language tag: what follows it counts
+function catGroups(rows) {
+  const SEP = /\s+[-–|:]\s+/;
+  const norm = x => x.toLowerCase().replace(/\s+/g, ' ').trim();
+  const head = n => SEP.test(n) ? n.split(SEP)[0].trim() : /\(?(19|20)\d\d\)?\s*$/.test(n) ? n.replace(/\s*\(?(19|20)\d\d\)?\s*$/, '').trim() : '';
+  const tail = n => SEP.test(n) ? n.split(SEP).pop().trim() : '';
+  const big = Math.max(4, rows.length / 2);
+  const lead = {};
+  rows.forEach(c => { const p = c.name.split(SEP); if (p.length > 1) lead[norm(p[0])] = (lead[norm(p[0])] || 0) + 1; });
+  const nm = c => { const p = c.name.split(SEP); return p.length > 1 && lead[norm(p[0])] >= big ? p.slice(1).join(' - ') : c.name; };
+  const hc = {}, tc = {};
+  rows.forEach(c => { const n = nm(c), h = norm(head(n)), t = norm(tail(n)); if (h) hc[h] = (hc[h] || 0) + 1; if (t) tc[t] = (tc[t] || 0) + 1; });
+  rows.forEach(c => { const n = norm(nm(c)); if (hc[n] >= 1) hc[n] += 1; });  // "Ultra HD" joins "Ultra HD - 2024"
+  const groups = new Map([['', {name: 'Categories', rows: []}]]);
+  for (const c of rows) {
+    const n = nm(c);
+    let h = head(n), k = norm(h);
+    if (!(k && hc[k] >= 2 && hc[k] < big)) { h = hc[norm(n)] >= 2 && hc[norm(n)] < big ? n : ''; k = norm(h); }
+    const t = tail(n), tk = norm(t);
+    let gk = '', gn = 'Categories';
+    if (k && hc[k] >= 2) { gk = 'h:' + k; gn = h; }
+    else if (tk && tc[tk] >= 3 && tc[tk] < big) { gk = 't:' + tk; gn = '… ' + t; }
+    if (!groups.has(gk)) groups.set(gk, {name: gn, rows: []});
+    groups.get(gk).rows.push(c);
+  }
+  const list = [...groups.entries()].filter(([, g]) => g.rows.length);
+  const main = list.filter(([k]) => !k), rest = list.filter(([k]) => k).sort((a, b) => b[1].rows.length - a[1].rows.length || a[1].name.localeCompare(b[1].name));
+  return main.concat(rest);
+}
+const CHEV = '<svg class="chev" viewBox="0 0 24 24" width="14" height="14"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 function drawCats() {
+  const all = catData[cKind] || [];
   const f = $('#cat-q').value.toLowerCase();
-  const rows = (catData[cKind] || []).filter(c => !f || c.name.toLowerCase().includes(f));
-  $('#catlist').innerHTML = rows.map(c => `<label class="catrow ${c.on ? '' : 'off'}"><span class="n" title="${esc(c.name)}">${esc(c.name)}</span>
-      <span class="c">${fmt(c.count)}</span>${catData.plex ? `<button type="button" class="coll ${c.coll ? 'on' : ''}" data-coll="${esc(c.id)}" title="Make a Plex collection of this category">Collection</button>` : ''}<span class="switch"><input type="checkbox" data-cat="${esc(c.id)}" ${c.on ? 'checked' : ''}><i></i></span></label>`).join('')
-    || '<div class="empty">No categories yet – the catalog is still loading.</div>';
+  const on = all.filter(c => c.on);
+  $('#cat-sum').textContent = all.length ? `${fmt(on.length)} of ${fmt(all.length)} on · ${fmt(on.reduce((n, c) => n + c.count, 0))} titles` : '';
+  const groups = catGroups(all);
+  const html = groups.map(([k, g]) => {
+    const rows = g.rows.filter(c => (!f || c.name.toLowerCase().includes(f)) && (!catShow || (catShow === 'on') === c.on));
+    if (!rows.length) return '';
+    const n = g.rows.filter(c => c.on).length, open = f || catShow || openGrp.has(k);
+    return `<div class="lr-grp ${open ? '' : 'closed'}" data-grp="${esc(k)}"><div class="grp-h">${CHEV}<b>${esc(g.name)}</b><span class="n">${g.rows.length} ${g.rows.length === 1 ? 'category' : 'categories'}</span>
+      <span class="r">${n} of ${g.rows.length} on<label class="switch sw-s"><input type="checkbox" data-grpsw="${esc(k)}" ${n === g.rows.length ? 'checked' : ''}><i></i></label></span></div>
+      <div class="grp-b"><div class="lr-list">${rows.map(c => `<label class="lr-row ${c.on ? '' : 'off'}"><span class="nm">${esc(c.name)}</span><span class="c">${fmt(c.count)}</span>
+      <span class="switch sw-s"><input type="checkbox" data-cat="${esc(c.id)}" ${c.on ? 'checked' : ''}><i></i></span></label>`).join('')}</div></div></div>`;
+  }).join('');
+  $('#catlist').innerHTML = html || `<div class="empty">${all.length ? 'No category matches.' : 'No categories yet – the catalog is still loading.'}</div>`;
 }
 $('#cat-q').addEventListener('input', drawCats);
-$('#catlist').addEventListener('click', async e => {
-  const b = e.target.closest('.coll'); if (!b) return;
-  e.preventDefault();
-  const on = !b.classList.contains('on');
-  await api('categories', {kind: cKind, id: b.dataset.coll, collection: on});
-  b.classList.toggle('on', on);
-  const c = catData[cKind].find(x => x.id === b.dataset.coll); if (c) c.coll = on;
-  toast(on ? 'Plex collection will be created' : 'Plex collection will be removed');
+$('#catlist').addEventListener('click', e => {
+  const h = e.target.closest('.grp-h'); if (!h || e.target.closest('.switch')) return;
+  const g = h.parentElement, k = g.dataset.grp;
+  g.classList.toggle('closed');
+  if (g.classList.contains('closed')) openGrp.delete(k); else openGrp.add(k);
 });
 $('#catlist').addEventListener('change', async e => {
+  if (e.target.dataset.grpsw !== undefined) {
+    const k = e.target.dataset.grpsw, g = catGroups(catData[cKind] || []).find(([x]) => x === k);
+    if (!g) return;
+    await api('categories', {kind: cKind, ids: g[1].rows.map(c => c.id), on: e.target.checked});
+    catsCache = null; await loadCats();
+    return toast(`${g[1].name}: ${g[1].rows.length} categories ${e.target.checked ? 'on' : 'off'}`);
+  }
   const id = e.target.dataset.cat; if (id === undefined) return;
   await api('categories', {kind: cKind, id, on: e.target.checked});
-  e.target.closest('.catrow').classList.toggle('off', !e.target.checked);
   const c = catData[cKind].find(x => x.id === id); if (c) c.on = e.target.checked;
-  catsCache = null;
+  catsCache = null; drawCats();
   toast(e.target.checked ? 'Category on' : 'Category off');
 });
-async function bulk(on) {
-  const f = $('#cat-q').value.toLowerCase();
-  const ids = (catData[cKind] || []).filter(c => !f || c.name.toLowerCase().includes(f)).map(c => c.id);
-  await api('categories', {kind: cKind, ids, on}); await loadCats();
-  toast(`${ids.length} categories ${on ? 'on' : 'off'}`);
+
+// ---------- collections ----------
+let coKind = 'movie', coData = null, coOpen = null;
+const coClosed = new Set(['auto']);
+const COL_SUB = {'auto:new_movies': 'Added in the last 30 days', 'auto:top_movies': 'The 100 best rated', 'auto:new_episodes': 'New episodes, last 14 days'};
+// the media servers collections go to, and how many titles of one are in each
+const jfName = () => coData.jf_name || 'Jellyfin/Emby';
+const coWhere = () => coData ? [coData.plex && 'Plex', coData.jellyfin && jfName()].filter(Boolean) : [];
+const inServers = r => [coData.plex && r.in_plex != null ? `${fmt(r.in_plex)} in Plex` : '',
+  coData.jellyfin && r.in_jf != null ? `${fmt(r.in_jf)} in ${jfName()}` : ''].filter(Boolean).join(' · ');
+async function loadColls() {
+  coData = await api('collections_page');
+  const where = coWhere();
+  const fails = [['Plex', coData.status], [jfName(), coData.status_jf]].filter(([, st]) => st && st.startsWith('failed'))
+    .map(([n, st]) => `${n}: last run ${st}`);
+  $('#co-sub').textContent = !where.length ? 'Connect Plex, Jellyfin or Emby under Settings › Media servers so these show up there'
+    : [`${fmt(coData.list.filter(r => r.on).length)} collections on`, `${where.join(' and ')} updated every hour`, ...fails].join(' · ');
+  $('#col-now').hidden = !where.length;
+  drawColls();
+  if (coOpen) openColl(coOpen);
 }
-$('#cat-all').addEventListener('click', () => bulk(true));
-$('#cat-none').addEventListener('click', () => bulk(false));
+$('#col-now').addEventListener('click', async () => {
+  await api('action', {action: 'collections'}); toast('Updating collections');
+  setTimeout(() => { if (tab === 'colls') loadColls(); }, 8000);
+});
+function coCover(r) {
+  const c = r.covers || [];
+  return [0, 1, 2, 3, 4, 5].map(i => c[i] ? `<i style="background-image:url('/${esc(c[i])}')"></i>` : `<i style="--h:${(hue(r.title) + i * 37) % 360}"></i>`).join('');
+}
+function drawColls() {
+  const q = $('#co-q').value.trim().toLowerCase();
+  const rows = (coData ? coData.list : []).filter(r => r.kind === coKind && (!q || r.title.toLowerCase().includes(q)));
+  const tile = r => {
+    const sub = !r.on ? 'off' : r.own && !r.titles ? 'empty' : [`${fmt(r.titles)} ${r.titles === 1 ? 'title' : 'titles'}`, inServers(r)].filter(Boolean).join(' · ');
+    const flag = r.id.startsWith('wl:') ? 'Watchlist' : r.auto ? 'Auto' : r.own ? '' : 'Category';
+    return `<div class="ct ${r.on ? '' : 'off'} ${coOpen === r.id ? 'sel' : ''}" data-co="${esc(r.id)}"><div class="cov">${coCover(r)}${flag ? `<span class="flag">${flag}</span>` : ''}</div>
+      <div class="m"><div class="t">${esc(r.title)}</div><div class="y">${esc((COL_SUB[r.id] && r.on ? COL_SUB[r.id] + ' · ' : '') + sub)}</div></div></div>`;
+  };
+  const groups = [['own', 'Yours', r => r.own], ['cat', 'From categories', r => r.id.includes(':c:')], ['auto', 'Automatic', r => r.auto || r.id.startsWith('wl:')]];
+  $('#co-groups').innerHTML = groups.map(([k, name, fn]) => {
+    const g = rows.filter(fn);
+    if (!g.length && k !== 'own') return '';
+    const on = g.filter(r => r.on).length;
+    const newTile = k === 'own' && !q ? `<div class="ct new" data-conew="1"><div class="cov">+</div><div class="m"><div class="t">New collection</div><div class="y">then pick its titles</div></div></div>` : '';
+    return `<div class="lr-grp ${coClosed.has(k) && !q ? 'closed' : ''}" data-cogrp="${k}"><div class="grp-h">${CHEV}<b>${name}</b><span class="n">${g.length} ${g.length === 1 ? 'collection' : 'collections'}${k === 'auto' ? ` · ${on} on` : ''}</span></div>
+      <div class="grp-b"><div class="co-tiles">${g.map(tile).join('')}${newTile}</div></div></div>`;
+  }).join('') || '<div class="empty">No collection matches.</div>';
+}
+$$('#co-kind button').forEach(b => b.addEventListener('click', () => {
+  coKind = b.dataset.kind; $$('#co-kind button').forEach(x => x.classList.toggle('on', x === b)); closeColl(); drawColls();
+}));
+$('#co-q').addEventListener('input', drawColls);
+$('#co-groups').addEventListener('click', e => {
+  const h = e.target.closest('.grp-h');
+  if (h) { const g = h.parentElement, k = g.dataset.cogrp; g.classList.toggle('closed'); g.classList.contains('closed') ? coClosed.add(k) : coClosed.delete(k); return; }
+  if (e.target.closest('[data-conew]')) return newForm(true);
+  const t = e.target.closest('[data-co]'); if (t) openColl(t.dataset.co);
+});
+async function newForm(show) {
+  $('#co-new').hidden = !show;
+  if (!show) return;
+  const cats = (await api('categories'))[coKind] || [];
+  const used = new Set(cats.filter(c => c.coll).map(c => c.id));
+  $('#co-cat').innerHTML = '<option value="">a source category …</option>' + cats.filter(c => !used.has(c.id)).map(c => `<option value="${esc(c.id)}">${esc(c.name)} (${fmt(c.count)})</option>`).join('');
+  $('#co-name').value = ''; $('#co-name').focus();
+}
+$('#co-newbtn').addEventListener('click', () => newForm($('#co-new').hidden));
+$('#co-cancel').addEventListener('click', () => newForm(false));
+$('#co-name').addEventListener('input', () => { if ($('#co-name').value) $('#co-cat').value = ''; });
+$('#co-cat').addEventListener('change', () => { if ($('#co-cat').value) $('#co-name').value = ''; });
+async function createColl() {
+  const name = $('#co-name').value.trim(), cat = $('#co-cat').value;
+  if (!name && !cat) return toast('Give it a name or pick a category');
+  const r = await api('collections', {create: cat ? {category: cat, kind: coKind} : {title: name, kind: coKind}});
+  newForm(false); CUSTOM = null; coOpen = r.id;
+  toast(cat ? 'Collection from the category added' : 'Collection added – now add its titles');
+  await loadColls();
+}
+$('#co-create').addEventListener('click', createColl);
+$('#co-name').addEventListener('keydown', e => { if (e.key === 'Enter') createColl(); });
+function closeColl() { coOpen = null; const w = $('#cw'); if (w) w.remove(); $$('#co-groups .ct.sel').forEach(x => x.classList.remove('sel')); }
+async function openColl(id) {
+  let d;
+  try { d = await api('collection?id=' + encodeURIComponent(id)); } catch (e) { return closeColl(); }
+  coOpen = id;
+  $$('#co-groups .ct').forEach(x => x.classList.toggle('sel', x.dataset.co === id));
+  let W = $('#cw');
+  if (!W) { W = document.createElement('div'); W.className = 'pp-back'; W.id = 'cw'; document.body.appendChild(W); }
+  const keep = W.firstElementChild ? W.firstElementChild.scrollTop : 0;
+  const src = d.own ? 'Your pick' : d.auto ? (COL_SUB[id] || 'Automatic') : d.source;
+  const sub = [src, fmt(d.total) + (d.total === 1 ? ' title' : ' titles'), coData ? inServers(d) : ''].filter(Boolean).join(' · ');
+  const acts = d.own ? '<button class="btn primary" data-cw="add">Add titles</button><button class="btn danger" data-cw="del">Delete</button>'
+    : !d.auto && !id.startsWith('wl:') ? '<button class="btn danger" data-cw="del">Remove collection</button>' : '';
+  const art = it => it.poster ? `<img src="/${esc(it.poster)}" alt="" loading="lazy">` : '';
+  const grad = it => it.poster ? '' : ` style="background:linear-gradient(160deg,hsl(${hue(it.title)},45%,32%),hsl(${(hue(it.title) + 40) % 360},40%,14%))"`;
+  const notes = [d.total > d.items.length ? `+ ${fmt(d.total - d.items.length)} more` : '',
+    d.missing ? `${fmt(d.missing)} picked ${d.missing === 1 ? 'title is' : 'titles are'} not in your library right now` : ''].filter(Boolean);
+  W.innerHTML = `<div class="pp cw" data-kind="${esc(d.kind)}"><button class="pp-x" data-cw="close" title="Close">✕</button>
+    <div class="cw-top"><div class="cw-mos">${coCover({title: d.title, covers: d.items.filter(it => it.poster).map(it => it.poster)})}</div><div>
+      <div class="cw-name"><input type="text" id="cp-name" value="${esc(d.title)}" data-default="${esc(d.default)}" title="Click to rename" spellcheck="false">
+        <label class="switch" title="On or off"><input type="checkbox" id="cp-on" ${d.on ? 'checked' : ''}><i></i></label></div>
+      <div class="cw-sub">${esc(sub)}</div><div class="cw-act">${acts}</div></div></div>
+    <div class="cw-grid">${d.items.map(it => `<div class="cw-p" data-kind="${esc(d.kind)}" data-key="${esc(it.key)}"><div class="a"${grad(it)}>${art(it)}</div>
+      ${d.own ? `<button class="rm" data-cw="rm" data-key="${esc(it.key)}" title="Remove from this collection">✕</button>` : ''}
+      <div class="t">${esc(it.title)}</div><div class="y">${esc(it.year || '')}</div></div>`).join('')
+      || `<div class="cw-note">${d.own ? 'Empty. Add titles to fill it.' : d.on ? 'No titles right now.' : 'Switched off.'}</div>`}
+      ${notes.map(n => `<div class="cw-note">${n}</div>`).join('')}</div></div>`;
+  W.firstElementChild.scrollTop = keep;
+}
+let delArmed = 0;
+document.addEventListener('click', async e => {
+  const W = $('#cw'); if (!W) return;
+  if (e.target === W) return closeColl();
+  const id = coOpen; if (!id || !W.contains(e.target)) return;
+  const b = e.target.closest('[data-cw]');
+  if (b) {
+    const a = b.dataset.cw;
+    if (a === 'close') return closeColl();
+    if (a === 'add') { const kind = W.firstElementChild.dataset.kind; closeColl(); return addTitles(id, kind); }
+    if (a === 'del') {
+      if (Date.now() > delArmed) { delArmed = Date.now() + 4000; b.textContent = 'Click again to delete'; return; }
+      delArmed = 0;
+      if (id.startsWith('my:')) await api('collections', {id, delete: true}); else await api('collections', {id, on: false});
+      CUSTOM = null; closeColl(); toast('Collection removed'); return loadColls();
+    }
+    if (a === 'rm') { await api('collections', {id, remove: b.dataset.key}); CUSTOM = null; toast('Removed from the collection'); return loadColls(); }
+    return;
+  }
+  const p = e.target.closest('.cw-p');
+  if (p) openDetail(p.dataset.kind, p.dataset.key);
+});
+document.addEventListener('change', async e => {
+  const W = $('#cw'), id = coOpen; if (!W || !id || !W.contains(e.target)) return;
+  if (e.target.id === 'cp-on') { await api('collections', {id, on: e.target.checked}); toast(e.target.checked ? 'Collection on' : 'Collection off'); return loadColls(); }
+  if (e.target.id === 'cp-name') {
+    const v = e.target.value.trim();
+    await api('collections', {id, title: v === e.target.dataset.default ? '' : v}); toast('Collection renamed'); return loadColls();
+  }
+});
+// capture: runs before the detail window's own handler, so Escape closes only the window on top
+document.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && e.target.id === 'cp-name') e.target.blur();
+  if (e.key === 'Escape' && $('#cw') && !$('#pp') && !$('#cmenu')) closeColl();
+}, true);
+// "Add titles": the movie or series browser in select mode, with what is in the collection already picked
+function addTitles(id, kind) {
+  show(kind === 'series' ? 'series' : 'movie');
+  startSelect(id);
+}
 
 // ---------- logs ----------
-let logN = 0, logLines = [];
+let logN = 0, logLines = [], logGen = 0;
 function drawLogs() {
   const box = $('#logbox'), atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 30;
   const f = $('#log-q').value.toLowerCase();
@@ -795,10 +1397,13 @@ function drawLogs() {
   if (atEnd) box.scrollTop = box.scrollHeight;
 }
 async function loadLogs(reset) {
-  if (reset) { logN = 0; logLines = []; }
+  if (reset) { logN = 0; logLines = []; logGen++; }
+  const gen = logGen;
   try {
     const d = await api('logs?after=' + logN);
-    if (d.lines.length) { logLines = logLines.concat(d.lines.map(l => l.t)).slice(-1000); logN = d.lines[d.lines.length - 1].n; }
+    if (gen !== logGen) return;
+    const fresh = d.lines.filter(l => l.n > logN);  // two answers to the same question must not add a line twice
+    if (fresh.length) { logLines = logLines.concat(fresh.map(l => l.t)).slice(-1000); logN = fresh[fresh.length - 1].n; }
     drawLogs();
     if (reset) $('#logbox').scrollTop = $('#logbox').scrollHeight;
   } catch (e) {}
@@ -811,10 +1416,17 @@ $('#log-copy').addEventListener('click', async () => {
 
 // ---------- settings ----------
 let setLoaded = null;
-$$('#stabs button').forEach(b => b.addEventListener('click', () => {
-  $$('#stabs button').forEach(x => x.classList.toggle('on', x === b));
-  $$('.pane').forEach(p => p.classList.toggle('on', p.dataset.pane === b.dataset.pane));
-}));
+// one page per topic; the list on the left picks it and remembers it
+function setPage(id) {
+  if (!$('#sp-' + id)) id = 'src';
+  $$('#sform .sp').forEach(p => p.hidden = p.id !== 'sp-' + id);
+  $$('#stabs button').forEach(b => b.classList.toggle('on', b.dataset.sec === id));
+  localStorage.setItem('set-page', id);
+}
+$$('#stabs button').forEach(b => b.addEventListener('click', () => { setPage(b.dataset.sec); scrollTo(0, 0); }));
+// a value the browser refuses on another page: show that page, so the browser can point at the field
+$('#sform').addEventListener('invalid', e => { const p = e.target.closest('.sp'); if (p && p.hidden) setPage(p.id.slice(3)); }, true);
+setPage(localStorage.getItem('set-page') || 'src');
 function fillSettings(d) {
   for (const el of $('#sform').elements) {
     if (!el.name || !(el.name in d)) continue;
@@ -825,15 +1437,6 @@ function fillSettings(d) {
   on('#st-jf', d.jellyfin_url && d.jellyfin_api_key);
   $('#savebar').classList.remove('show');
 }
-function colState(d) {
-  const c = d._readonly.collections || {};
-  $('#col-state').textContent = !(d.plex_url && d.plex_token) ? 'Connect Plex under Media servers first'
-    : !c.on && !c.collections.length ? 'Off' : (c.status || 'Waiting for the first run') + (c.collections.length ? ': ' + c.collections.slice(0, 6).join(', ') + (c.collections.length > 6 ? ' …' : '') : '');
-}
-$('#col-now').addEventListener('click', async () => {
-  await api('action', {action: 'collections'}); toast('Updating Plex collections');
-  setTimeout(async () => colState(await api('settings')), 8000);
-});
 function wlState(d) {
   const wl = d._readonly.watchlist || {};
   const wlc = Object.entries(wl.count || {}).map(([k, v]) => `${k === 'plex' ? 'Plex' : 'Trakt'}: ${typeof v === 'number' ? v + ' titles' : v}`);
@@ -847,17 +1450,17 @@ async function loadSettings() {
   const d = await api('settings'); setLoaded = d; fillSettings(d);
   const r = d._readonly;
 
-  wlState(d); colState(d);
-  const hc = r.header_cache;
-  $('#hc-need').textContent = (hc && hc.full_size ? ` Whole library: about ${Math.ceil(hc.full_size / 1e9).toLocaleString('en-US')} GB.` : '')
-    + (hc && hc.disk_free != null ? ` Free on this disk: ${Math.floor(hc.disk_free / 1e9).toLocaleString('en-US')} GB, at least 10 GB always stay free.` : '');
-  $('#ro2').innerHTML = [['Version', r.version], ['Data folder', r.data_dir], ['UI password', r.ui_password_set ? 'set' : 'not set (UI_PASSWORD)'],
-    ['File tree token', r.auth_token_set ? 'set' : 'not set (AUTH_TOKEN)'],
-    ['Mount', !r.mount || r.mount.mode === 'script' ? 'mount script on the host'
-      : `${r.mount.mode}, ${r.mount.path}` + (r.mount.ok ? ' ✓' : ' – not working')],
-    ['Header cache', !r.header_cache || !r.header_cache.enabled ? 'off'
-      : `${r.header_cache.files.toLocaleString('en-US')} parts, ${size(r.header_cache.bytes)} of ${size(r.header_cache.limit)}`
-        + (r.header_cache.hit_rate != null ? `, ${Math.round(r.header_cache.hit_rate * 100)}% hits` : '')]].map(([k, v]) => `<span>${esc(k)}</span><span>${esc(v)}</span>`).join('');
+  wlState(d);
+  const kv = rows => rows.filter(Boolean).map(([k, v, dim]) => `<div class="sr ro"><span class="l"><b>${esc(k)}</b></span><span class="v${dim ? ' dim' : ''}">${esc(v)}</span></div>`).join('');
+  const hc = r.header_cache || {}, gb = (n, up) => (up ? Math.ceil : Math.floor)(n / 1e9).toLocaleString('en-US') + ' GB';
+  $('#hc-now').innerHTML = '<div class="sc-h"><b>Now</b></div>' + kv([
+    ['In the cache', hc.enabled ? `${(hc.files || 0).toLocaleString('en-US')} parts, ${size(hc.bytes || 0)} of ${size(hc.limit || 0)}` : 'off', !hc.enabled],
+    hc.enabled && hc.hit_rate != null && ['Reads answered from the cache', Math.round(hc.hit_rate * 100) + '%'],
+    hc.full_size && ['Whole library would need', 'about ' + gb(hc.full_size, true)],
+    hc.disk_free != null && ['Free on this disk', gb(hc.disk_free) + ', at least 10 GB always stay free']]);
+  $('#ro2').innerHTML = '<div class="sc-h"><b>About</b></div>' + kv([['Version', r.version], ['Data folder', r.data_dir],
+    ['UI password', r.ui_password_set ? 'set' : 'not set (UI_PASSWORD)', !r.ui_password_set],
+    ['File tree token', r.auth_token_set ? 'set' : 'not set (AUTH_TOKEN)', !r.auth_token_set]]);
 }
 $('#sform').addEventListener('input', () => { $('#savebar').classList.add('show'); $('#savemsg').textContent = 'Unsaved changes'; });
 $('#discard').addEventListener('click', () => setLoaded && fillSettings(setLoaded));
@@ -876,16 +1479,24 @@ $('#sform').addEventListener('submit', async ev => {
 });
 
 // ---------- start ----------
-function warmText(w) {
-  if (!w || w.state === 'off' || !w.total) return '';
-  const n = `${fmt(w.done)} of ${fmt(w.total)} files`;
-  return ' · warm-up: ' + ({ running: n, waiting: n + ', waits while something reads', full: n + ', cache full', done: 'complete' })[w.state];
-}
+const ACT_IC = {
+  play: '<svg class="i" viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z"/></svg>',
+  scan: '<svg class="i"><use href="#i-scan"/></svg>',
+  analysis: '<svg class="i" viewBox="0 0 24 24"><path d="M4 12h2l2-6 4 12 3-9 2 3h3"/></svg>',
+  prefetch: '<svg class="i" viewBox="0 0 24 24"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 20h14"/></svg>',
+  probe: '<svg class="i"><use href="#i-search"/></svg>'};
+let actOpen = localStorage.getItem('act-open') === '1';
+$('#act-more button').addEventListener('click', () => {
+  actOpen = !actOpen; localStorage.setItem('act-open', actOpen ? '1' : '0'); loadActivity();
+});
+$('#plays').addEventListener('click', e => {
+  const t = e.target.closest('.pn[data-key]'); if (t) openDetail(t.dataset.kind, t.dataset.key);
+});
 async function loadActivity() {
   let a;
   try { a = await api('activity'); } catch (e) { return; }
   const mb = b => b >= 1e6 ? (b / 1e6).toFixed(b >= 1e7 ? 0 : 1) + ' MB' : b ? Math.max(1, Math.round(b / 1e3)) + ' KB' : '';
-  const secs = n => n < 60 ? Math.round(n) + ' s' : Math.round(n / 60) + ' min';
+  const secs = n => n < 60 ? Math.round(n) + ' s' : n < 3600 ? Math.round(n / 60) + ' min' : Math.floor(n / 3600) + ' h ' + String(Math.floor(n % 3600 / 60)).padStart(2, '0');
   const row = (r, live) => {
     // where the reads started: "start", "end", "+3 MB", "end −8 MB" or a percentage in the middle
     const where = o => o < 512e3 ? 'start' : o < 200e6 ? '+' + mb(o) : r.size - o < 512e3 ? 'end'
@@ -893,31 +1504,46 @@ async function loadActivity() {
     const at = r.kind === 'probe' || r.kind === 'prefetch' || !r.size || !(r.ats || []).length ? ''
       : 'read at ' + [...new Set(r.ats.map(where))].join(', ');
     const fromSrc = Math.min(r.src || 0, r.bytes);
-    const src = r.kind === 'probe' ? '' : r.kind === 'prefetch' ? ['into cache', mb(r.bytes)].filter(Boolean).join(' · ')
+    const src = r.kind === 'probe' || !r.bytes ? '' : r.kind === 'prefetch' ? mb(r.bytes) + ' into cache'
       : !fromSrc ? `<span class="src">${mb(r.bytes)} from cache</span>`
       : fromSrc >= r.bytes * 0.98 ? `<span class="src up">${mb(r.bytes)} from source</span>`
       : `<span class="src">${mb(r.bytes - fromSrc)} from cache</span> + <span class="src up">${mb(fromSrc)} from source</span>`;
-    const parts = [r.bytes || r.kind === 'prefetch' ? src : '', live ? secs(r.seconds) : secs(r.ago) + ' ago'].filter(Boolean).join(' · ');
-    return `<div class="act-row ${live ? 'live' : 'old'}" title="${esc(at)}"><span class="act-kind k-${r.kind}"><i></i>${esc(r.label)}</span>`
-      + `<span class="act-title" title="${esc(r.path)}">${esc(r.title)}</span><span class="act-meta">${parts}</span></div>`;
+    return `<div class="ar ${live ? 'live' : 'old'}" title="${esc([r.path, at].filter(Boolean).join('\n'))}">`
+      + `<div class="ic k-${esc(r.kind)}">${ACT_IC[r.kind] || ACT_IC.scan}</div>`
+      + `<div class="tx"><b>${esc(r.title)}</b><span>${[esc(r.label), src].filter(Boolean).join(' · ')}</span></div>`
+      + `<div class="tm">${live ? secs(r.seconds) : secs(r.ago) + ' ago'}</div></div>`;
   };
+  const plays = a.playing || [];
+  const shown = new Set(plays.map(p => p.path));  // what plays has its own tile
   const live = new Set(a.now.map(r => r.kind + r.path));
-  const rows = a.now.map(r => row(r, true)).concat(a.recent.filter(r => !live.has(r.kind + r.path)).map(r => row(r, false)));
-  $('#act-list').innerHTML = rows.length ? rows.join('') : '<div class="act-empty">Nothing is being read right now.</div>';
-  const c = a.cache || {};
-  const gb = c.bytes >= 1e9 ? (c.bytes / 1e9).toFixed(1) + ' GB' : Math.round((c.bytes || 0) / 1e6) + ' MB';
-  $('#act-head').textContent = !c.enabled ? 'Header cache off'
-    : `Header cache: ${fmt(c.files || 0)} files, ${gb}` + warmText(a.warmup);
-  $('#act-head').title = c.enabled ? 'Start and end of these files are on disk. A file read for the first time comes from the source once, after that from the cache.' : '';
+  const rows = a.now.filter(r => !(r.kind === 'play' && shown.has(r.path))).map(r => row(r, true))
+    .concat(a.recent.filter(r => !live.has(r.kind + r.path) && !(r.kind === 'play' && shown.has(r.path))).map(r => row(r, false)));
+  $('#plays').innerHTML = plays.map(p => `<div class="pn"${p.key ? ` data-kind="${esc(p.kind)}" data-key="${esc(p.key)}"` : ''}>`
+    + `<div class="po" style="${p.poster ? `background-image:url('/${esc(p.poster)}')` : `background:hsl(${hue(p.title)},40%,26%)`}"></div>`
+    + `<div class="tx"><h6>Playing${p.server ? ' · ' + esc(p.server) : ''}</h6><b class="t" title="${esc(p.path)}">${esc(p.title)}</b>`
+    + `<div class="m">${p.kind === 'series' ? 'Episode' : 'Movie'}${p.size ? ' · ' + size(p.size) + ' file' : ''}</div></div>`
+    + `<div class="st"><div><b>${secs(p.seconds)}</b><span>running</span></div><div><b>${size(p.bytes)}</b><span>read</span></div></div></div>`).join('');
+  $('#act-n').textContent = plays.length ? `● ${plays.length} playing` : '';
+  const SHOW = 4;
+  $('#act-card').classList.toggle('open', actOpen);
+  $('#act-more').hidden = rows.length <= SHOW;
+  $('#act-more span').textContent = actOpen ? 'Show less' : `Show ${rows.length - SHOW} more`;
+  $('#act-list').innerHTML = rows.length ? rows.slice(0, actOpen ? rows.length : SHOW).join('')
+    : plays.length ? '' : '<div class="act-empty">Nothing is being read right now.</div>';
+  // header cache and warm-up: one quiet line, the details on hover
+  const c = a.cache || {}, w = a.warmup || {};
+  const bar = (f, col) => `<i class="mb"><i style="width:${Math.max(f > 0 ? 2 : 0, Math.min(100, f * 100))}%;background:${col}"></i></i>`;
+  const meta = [];
+  if (c.enabled) meta.push(`<span title="${esc(`${fmt(c.files)} files${c.hit_rate != null ? ` · ${Math.round(c.hit_rate * 100)}% of reads from cache` : ''}`)}">`
+    + `Header cache${bar(c.limit ? c.bytes / c.limit : 0, 'rgba(251,146,60,.75)')}<em>${size(c.bytes)} of ${size(c.limit)}</em></span>`);
+  if (c.enabled && w.state && w.state !== 'off' && w.total) meta.push(`<span title="${esc({running: 'Running', waiting: 'Waits while something reads', full: 'Cache full', done: 'Complete'}[w.state] || '')}">`
+    + `Warm-up${bar(w.done / w.total, 'rgba(124,180,251,.8)')}<em>${fmt(w.done)} of ${fmt(w.total)} files</em></span>`);
+  $('#act-meta').innerHTML = meta.join('') || '<span>Header cache off</span>';
 }
-$('#act-card').classList.toggle('closed', localStorage.getItem('act-closed') === '1');
-$('#act-toggle').addEventListener('click', () => {
-  const closed = $('#act-card').classList.toggle('closed');
-  localStorage.setItem('act-closed', closed ? '1' : '0');
-});
 refresh(); setInterval(refresh, 5000);
 loadActivity(); setInterval(() => { if (tab === 'dash' && !document.hidden) loadActivity(); }, 2000);
-show(['dash', 'movie', 'series', 'cats', 'logs', 'set'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'dash');
+show(['dash', 'movie', 'series', 'cats', 'colls', 'logs', 'set'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'dash');
+addEventListener('load', () => scrollTo(0, 0));  // the address ends in a section's id, so the browser jumps to it
 </script>
 </body>
 </html>

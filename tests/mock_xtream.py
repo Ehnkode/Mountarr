@@ -7,6 +7,8 @@ Behaviour switches (class attributes on MockHandler):
   stall_on_abort   - after a client aborts a transfer, block all requests for N seconds
                      (mimics Dispatcharr keeping a session hanging)
   id_offset        - added to every stream id (simulates upstream re-creating its VOD entries)
+  sizes            - stream id -> size other than SIZE (the source replaced the file)
+  patchy           - add the broken and missing data a raw provider sends
 """
 import json
 import re
@@ -29,11 +31,19 @@ class MockHandler(BaseHTTPRequestHandler):
     busy_ids = set()
     stall_on_abort = 0
     id_offset = 0
+    sizes = {}
     stalled_until = 0.0
     requests = []
     posts = []  # (path, X-Emby-Token, json body) - fake Jellyfin/Emby API
     colls = {}  # fake Plex collections: ratingKey -> {"title", "items", "section"}
     plex_calls = []
+    plex_playing = []  # files the fake Plex plays right now (/status/sessions)
+    jf_colls = {}  # fake Jellyfin/Emby collections: id -> {"Name", "items"}
+    jf_calls = []
+    jf_playing = []  # files the fake Jellyfin plays right now (/Sessions)
+    jf_product = "Jellyfin Server"
+    patchy = False
+    LONG = "A very long title " * 16
 
     def log_message(self, *a):
         pass
@@ -50,7 +60,11 @@ class MockHandler(BaseHTTPRequestHandler):
         if q.get("username") != "user" or q.get("password") != "p@ss":
             return self._json({"user_info": {"auth": 0}})
         if a == "get_vod_streams":
-            return self._json([
+            extra = [None, {"stream_id": 40 + o, "container_extension": "mp4", "rating": "8,5",
+                            "added": time.strftime("%Y-%m-%d %H:%M:%S")},
+                     {"stream_id": 41 + o, "name": MockHandler.LONG, "container_extension": "mkv?token=x",
+                      "category_id": "99"}] if MockHandler.patchy else []
+            return self._json(extra + [
                 {"stream_id": 1 + o, "name": "DE - The Movie (2020)", "container_extension": "mkv",
                  "tmdb": "123", "added": "1700000000", "category_id": "5"},
                 {"stream_id": 2 + o, "name": "Other: Film?", "year": "2019", "rating": "7.4",
@@ -67,12 +81,23 @@ class MockHandler(BaseHTTPRequestHandler):
         if a == "get_series_categories":
             return self._json([{"category_id": "7", "category_name": "Shows"}])
         if a == "get_series":
-            return self._json([{"series_id": 10, "name": "My Show (2018)", "tmdb": "999", "category_id": "7"}])
+            extra = [{"series_id": 11, "name": "Raw Show", "category_id": "7"}] if MockHandler.patchy else []
+            return self._json([{"series_id": 10, "name": "My Show (2018)", "tmdb": "999", "category_id": "7"}] + extra)
+        if a == "get_series_info" and q.get("series_id") == "11":
+            now = str(int(time.time()))
+            return self._json({"episodes": {"2": [
+                {"id": str(110 + o), "season": "Staffel 2", "container_extension": "mkv", "added": now},
+                "broken", {"id": str(111 + o), "title": "Raw Show S02E05", "container_extension": "mkv"},
+                {"id": str(112 + o), "episode_num": "E01", "container_extension": "mkv"}]}})
         if a == "get_series_info":
             return self._json({"episodes": {
-                "1": [{"id": str(100 + o), "episode_num": 1, "season": 1, "container_extension": "mkv"},
-                      {"id": str(101 + o), "episode_num": 2, "season": 1, "container_extension": "mkv"}],
-                "2": [{"id": str(102 + o), "episode_num": 1, "season": 2, "container_extension": "mp4"}]}})
+                "1": [{"id": str(100 + o), "episode_num": 1, "season": 1, "container_extension": "mkv",
+                       "title": "My Show - S01E01 - Pilot",
+                       "info": {"duration_secs": 2841, "releasedate": "2018-03-01", "plot": "It starts."}},
+                      {"id": str(101 + o), "episode_num": 2, "season": 1, "container_extension": "mkv",
+                       "title": "My Show - S01E02", "info": {"duration": "00:44:59"}}],
+                "2": [{"id": str(102 + o), "episode_num": 1, "season": 2, "container_extension": "mp4",
+                       "info": []}]}})
         return self._json([])
 
     PLEX_ITEMS = {"1": [{"ratingKey": "501", "title": "The Movie", "year": 2020, "Guid": [{"id": "tmdb://123"}]},
@@ -82,10 +107,14 @@ class MockHandler(BaseHTTPRequestHandler):
     def _plex(self, method, u):
         """Fake Plex Media Server, just the collection endpoints. True when handled."""
         q = dict(urllib.parse.parse_qsl(u.query))
-        if q.get("X-Plex-Token") != "plextok" or not (u.path == "/" or u.path.startswith("/library/")):
+        if q.get("X-Plex-Token") != "plextok" or not (u.path in ("/", "/status/sessions")
+                                                         or u.path.startswith("/library/")):
             return False
         H, p = MockHandler, u.path
         H.plex_calls.append((method, p, q))
+        if method == "GET" and p == "/status/sessions":
+            meta = [{"Media": [{"Part": [{"file": f}]}]} for f in H.plex_playing]
+            return self._json({"MediaContainer": {"size": len(meta), "Metadata": meta}}) or True
         keys = lambda: q["uri"].rsplit("/", 1)[-1].split(",")
         m = re.match(r"/library/sections/(\d+)/all$", p)
         if method == "GET" and p == "/":
@@ -121,21 +150,83 @@ class MockHandler(BaseHTTPRequestHandler):
         self.end_headers()
         return True
 
+    # each title can be found one way only: its TMDB id, Mountarr's folder, its title and year
+    JF_ITEMS = [{"Id": "jm1", "Type": "Movie", "Name": "The Movie (Director's Cut)", "ProductionYear": 2021,
+                 "Path": "/vod/Movies/Moved by hand/the.movie.mkv", "ProviderIds": {"Tmdb": "123"}},
+                {"Id": "jm2", "Type": "Movie", "Name": "A Different Name", "ProductionYear": 2001,
+                 "Path": "/vod/Movies/Other Film (2019)/Other Film (2019).mp4", "ProviderIds": {}},
+                {"Id": "jm3", "Type": "Movie", "Name": "Unrelated", "ProductionYear": 2001,
+                 "Path": "/vod/Movies/Unrelated (2001)/Unrelated (2001).mkv", "ProviderIds": {"Tmdb": "1"}},
+                {"Id": "js1", "Type": "Series", "Name": "My Show", "ProductionYear": 2018,
+                 "Path": "\\\\nas\\tv\\Show", "ProviderIds": {}}]
+
+    def _status(self, code):
+        self.send_response(code)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        return True
+
+    def _jf(self, method, u, body=None):
+        """Fake Jellyfin/Emby: users, items, collections and sessions. True when handled."""
+        p = u.path
+        if not re.match(r"/(Users|Items|Collections|Sessions|System/Info/Public)(/|$)", p):
+            return False
+        if self.headers.get("Authorization") != 'MediaBrowser Token="jfkey"':  # newer Jellyfin reads only this
+            return self._status(401)
+        H, q = MockHandler, dict(urllib.parse.parse_qsl(u.query))
+        H.jf_calls.append((method, p, q))
+        ids = set(filter(None, q.get("Ids", "").split(",")))
+        if p == "/System/Info/Public":
+            return self._json({"ProductName": H.jf_product}) or True
+        if p == "/Users":
+            return self._json([{"Id": "u0", "Policy": {"IsAdministrator": False}},
+                               {"Id": "u1", "Policy": {"IsAdministrator": True}}]) or True
+        if p == "/Sessions":
+            return self._json([{"NowPlayingItem": {"Path": f, "MediaSources": [{"Path": f}]}} for f in H.jf_playing]) or True
+        if method == "GET" and p == "/Items":
+            if "ParentId" in q:  # a collection's titles: listed for a user only
+                c = H.jf_colls.get(q["ParentId"])
+                items = [{"Id": i} for i in sorted(c["items"])] if c and q.get("userId") == "u1" else []
+            elif q.get("IncludeItemTypes") == "BoxSet":
+                items = [{"Id": k, "Name": c["Name"], "Type": "BoxSet"} for k, c in H.jf_colls.items()]
+            else:
+                items = [i for i in H.JF_ITEMS if i["Type"] in q.get("IncludeItemTypes", "").split(",")]
+            start, n = int(q.get("StartIndex", 0)), min(int(q.get("Limit", 1000)), 2)  # small pages
+            return self._json({"Items": items[start:start + n], "TotalRecordCount": len(items)}) or True
+        if method == "POST" and p == "/Collections":
+            k = f"bs{len(H.jf_calls)}"
+            H.jf_colls[k] = {"Name": q["Name"], "items": ids}
+            return self._json({"Id": k}) or True
+        m = re.match(r"/(?:Collections|Users/u1/Items|Items)/(\w+)", p)
+        if not (m and m.group(1) in H.jf_colls):
+            return self._status(404)
+        c = H.jf_colls[m.group(1)]
+        if p.endswith("/Items") and method in ("POST", "DELETE"):
+            c["items"] = c["items"] | ids if method == "POST" else c["items"] - ids
+        elif p.startswith("/Users/") and method == "GET":
+            return self._json({"Id": m.group(1), "Name": c["Name"], "Type": "BoxSet", "LockedFields": []}) or True
+        elif p.startswith("/Items/") and method == "POST":
+            c["Name"] = body["Name"]
+        elif p.startswith("/Items/") and method == "DELETE":
+            del H.jf_colls[m.group(1)]
+        return self._status(204)
+
     def do_PUT(self):
         self._plex("PUT", urllib.parse.urlsplit(self.path))
 
     def do_DELETE(self):
-        self._plex("DELETE", urllib.parse.urlsplit(self.path))
+        u = urllib.parse.urlsplit(self.path)
+        self._plex("DELETE", u) or self._jf("DELETE", u) or self._status(404)
 
     def do_POST(self):
-        if self._plex("POST", urllib.parse.urlsplit(self.path)):
-            return
+        u = urllib.parse.urlsplit(self.path)
         n = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(n) if n else b""
-        MockHandler.posts.append((self.path, self.headers.get("X-Emby-Token"), json.loads(raw) if raw else None))
-        self.send_response(204)
-        self.send_header("Content-Length", "0")
-        self.end_headers()
+        body = json.loads(raw) if raw else None
+        if self._plex("POST", u) or self._jf("POST", u, body):
+            return
+        MockHandler.posts.append((self.path, self.headers.get("X-Emby-Token"), body))
+        self._status(204)
 
     def do_HEAD(self):
         self._handle(True)
@@ -154,7 +245,7 @@ class MockHandler(BaseHTTPRequestHandler):
             if not head:
                 self.wfile.write(PNG)
             return
-        if self.command == "GET" and u.path != "/library/sections/watchlist/all" and self._plex("GET", u):
+        if self.command == "GET" and u.path != "/library/sections/watchlist/all" and (self._plex("GET", u) or self._jf("GET", u)):
             return
         if u.path == "/library/sections/watchlist/all":  # fake Plex watchlist
             if self.headers.get("X-Plex-Token") != "plextok":
@@ -192,23 +283,24 @@ class MockHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        size = MockHandler.sizes.get(sid, SIZE)
         if head:
             if MockHandler.head_supported:
                 self.send_response(200)
-                self.send_header("Content-Length", str(SIZE))
+                self.send_header("Content-Length", str(size))
             else:
                 self.send_response(405)
                 self.send_header("Content-Length", "0")
             self.end_headers()
             return
         rng = self.headers.get("Range")
-        s, e = 0, SIZE - 1
+        s, e = 0, size - 1
         if rng:
             mm = re.match(r"bytes=(\d+)-(\d*)", rng)
             s = int(mm.group(1))
-            e = min(int(mm.group(2)), SIZE - 1) if mm.group(2) else SIZE - 1
+            e = min(int(mm.group(2)), size - 1) if mm.group(2) else size - 1
             self.send_response(206)
-            self.send_header("Content-Range", f"bytes {s}-{e}/{SIZE}")
+            self.send_header("Content-Range", f"bytes {s}-{e}/{size}")
         else:
             self.send_response(200)
         self.send_header("Content-Length", str(e - s + 1))

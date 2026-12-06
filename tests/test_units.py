@@ -45,6 +45,11 @@ class TestIndexStart(unittest.TestCase):
         head, seg = mkv([(b"\x12\x54\xc3\x67", tags), (b"\x1c\x53\xbb\x6b", cues)], self.SIZE)
         self.assertEqual(M.index_start(head, self.SIZE), seg + cues)
 
+    def test_mkv_attachments_at_the_end_count_too(self):
+        cues, cover = self.SIZE - 400_000, self.SIZE - 1_600_000  # e.g. a cover picture behind the cues
+        head, seg = mkv([(b"\x1c\x53\xbb\x6b", cues), (b"\x19\x41\xa4\x69", cover)], self.SIZE)
+        self.assertEqual(M.index_start(head, self.SIZE), seg + cover)
+
     def test_mkv_cues_in_front_or_missing_is_unknown(self):
         head, _ = mkv([(b"\x1c\x53\xbb\x6b", 4000)], self.SIZE)
         self.assertIsNone(M.index_start(head, self.SIZE))
@@ -99,25 +104,21 @@ class TestMakeRoom(unittest.TestCase):
 
 class TestMountRefresh(unittest.TestCase):
     """A changed tree must reach the mount at once: rclone's cached folder listing would
-    otherwise hide re-included or new titles for --dir-cache-time (10 min)."""
+    otherwise hide re-included or new titles for --dir-cache-time (10 min). rclone reads
+    exactly the folders whose content changed again (remote control, vfs/refresh)."""
 
     class Proc:
-        def __init__(self):
-            self.signals = []
-
         def poll(self):
             return None
 
-        def send_signal(self, sig):
-            self.signals.append(sig)
-
     def setUp(self):
         self.saved = (M.C.mode, M.C.excluded_titles, M.C.enable_series, M.C.strm_enabled,
-                      M.C.list_unknown_size, M.M.proc, M.M.state)
+                      M.C.list_unknown_size, M.M.proc, M.M.state, M.M.rc)
         M.C.mode, M.C.excluded_titles, M.C.enable_series, M.C.strm_enabled = "all", [], False, False
         M.C.list_unknown_size = False
-        self.proc = M.M.proc = self.Proc()
-        M.M.state = "mounted"
+        M.M.proc, M.M.state, M.M.rc = self.Proc(), "mounted", (1, "pw")
+        self.calls = []
+        M.M._rc_call = lambda params: self.calls.append(params) or {v: "OK" for v in params.values()}
         self.s = M.State()
         self.s.movies = [{"id": 1, "name": "Alpha", "year": "2020", "ext": "mkv"},
                          {"id": 2, "name": "Beta", "year": "2021", "ext": "mkv"}]
@@ -125,36 +126,228 @@ class TestMountRefresh(unittest.TestCase):
         self.s.rebuild(initial=True)
 
     def tearDown(self):
+        vars(M.M).pop("_rc_call", None)
         (M.C.mode, M.C.excluded_titles, M.C.enable_series, M.C.strm_enabled,
-         M.C.list_unknown_size, M.M.proc, M.M.state) = self.saved
+         M.C.list_unknown_size, M.M.proc, M.M.state, M.M.rc) = self.saved
 
-    def test_exclude_and_include_again_flush_the_listing(self):
-        self.assertEqual(self.proc.signals, [])  # nothing to flush at start
+    def refreshed(self):
+        for _ in range(200):
+            if not M.M.refreshing:
+                break
+            time.sleep(0.01)
+        calls, self.calls[:] = list(self.calls), []
+        return calls
+
+    def test_exclude_and_include_again_read_the_folder_again(self):
+        self.assertEqual(self.refreshed(), [])  # nothing to read again at start
         M.C.excluded_titles = ["m:beta (2021)"]
         self.s.rebuild()
         self.assertNotIn("Beta (2021)", self.s.tree[M.C.movies_dir])
-        self.assertEqual(self.proc.signals, [M.signal.SIGHUP])
+        self.assertEqual(self.refreshed(), [{"dir": M.C.movies_dir}])
         M.C.excluded_titles = []
         self.s.rebuild()
         self.assertIn("Beta (2021)", self.s.tree[M.C.movies_dir])
-        self.assertEqual(len(self.proc.signals), 2)
+        self.assertEqual(self.refreshed(), [{"dir": M.C.movies_dir}])
 
-    def test_new_title_flushes_unchanged_tree_does_not(self):
+    def test_new_title_reads_its_parent_unchanged_tree_nothing(self):
         self.s.rebuild()
-        self.assertEqual(self.proc.signals, [])
+        self.assertEqual(self.refreshed(), [])
         self.s.movies.append({"id": 3, "name": "Gamma", "year": "2022", "ext": "mkv"})
         self.s.rebuild()
-        self.assertEqual(self.proc.signals, [])  # size unknown yet: not listed, nothing changed
+        self.assertEqual(self.refreshed(), [])  # size unknown yet: not listed, nothing changed
         self.s.sizes["m3"] = 30
         self.s.rebuild()
-        self.assertEqual(self.proc.signals, [M.signal.SIGHUP])
+        self.assertEqual(self.refreshed(), [{"dir": M.C.movies_dir}])  # the new folder itself is not cached
+
+    def test_new_top_folder_reads_the_top_parents_first(self):
+        M.C.enable_series = True
+        self.s.rebuild()
+        self.assertEqual(self.refreshed(), [{}])  # the top folder is the call without a name
+        M.M.refresh(["b/c", "", "a"])
+        self.assertEqual(self.refreshed(), [{}, {"dir": "a", "dir2": "b/c"}])
 
     def test_only_a_running_builtin_mount(self):
         M.M.state = "external"
         M.C.excluded_titles = ["m:beta (2021)"]
         self.s.rebuild()
-        self.assertEqual(self.proc.signals, [])
+        self.assertEqual(self.refreshed(), [])
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPlaybackOrAnalysis(unittest.TestCase):
+    """A long read is playback only when the media server plays the file, or, with none to
+    ask, when the file is read for minutes."""
+
+    def setUp(self):
+        self.act = M.Activity()
+        self.saw = []
+        self.orig = M.WARM.saw_play
+        M.WARM.saw_play = self.saw.append
+        self.addCleanup(setattr, M.WARM, "saw_play", self.orig)
+
+    def read(self, seconds, played, n=32 * 1024 * 1024):
+        self.act.played = lambda path: played
+        aid = self.act.start("play", {"path": "Show/Season 01/Show - s01e01.mkv"})
+        self.act.now[aid]["start"] -= seconds
+        self.act.update(aid, add=n)
+        self.act.end(aid)
+        time.sleep(0.05)
+        return self.act.recent[0]["kind"]
+
+    def test_short_read_is_a_scan(self):
+        self.assertEqual(self.read(5, True, n=4 * 1024 * 1024), "scan")
+
+    def test_media_server_decides(self):
+        self.assertEqual(self.read(20, False), "analysis")
+        self.assertEqual(self.saw, [])
+        self.act.recent.clear()
+        self.assertEqual(self.read(20, True), "play")
+        self.assertEqual(len(self.saw), 1)
+
+    def test_short_read_within_a_playback_stays_playback(self):
+        self.assertEqual(self.read(20, True), "play")
+        self.assertEqual(self.read(2, True, n=4 * 1024 * 1024), "play")  # a seek, the stop or the last part
+        aid = self.act.start("play", {"path": "Show/Season 01/Show - s01e01.mkv"})
+        self.act.update(aid, kind="scan", cached=True, add=1024 * 1024)  # its end, from the header cache
+        self.act.end(aid)
+        self.assertEqual(self.act.recent[0]["kind"], "play")
+        self.assertEqual(len(self.act.recent), 1)  # one line for the playback
+        self.assertEqual(self.act.plays["Show/Season 01/Show - s01e01.mkv"]["bytes"], 37 * 1024 * 1024)
+        self.act.plays.clear()
+        self.assertEqual(self.read(2, True, n=4 * 1024 * 1024), "scan")  # nothing plays it: a scanner
+
+    def test_without_media_server_minutes_of_reading(self):
+        self.assertEqual(self.read(40, None), "analysis")
+        self.act.recent.clear()
+        self.act.runs.clear()
+        self.assertEqual(self.read(400, None), "play")
+
+
+class TestMediaStem(unittest.TestCase):
+    """What a media server says it plays matches the file Mountarr serves, also through .strm files."""
+
+    def test_same_file(self):
+        mine = M.media_stem("Movies/A Film (2020) {tmdb-1}/A Film (2020) {tmdb-1}.mkv")
+        for theirs in ("/x/Movies/A Film (2020) {tmdb-1}/A Film (2020) {tmdb-1}.mkv",
+                       "/strm/Movies/A Film (2020) {tmdb-1}/A Film (2020) {tmdb-1}.strm",
+                       "http://10.0.0.2:8899/tok/Movies/A%20Film%20(2020)%20%7Btmdb-1%7D/A%20Film%20(2020)%20%7Btmdb-1%7D.mkv?x=1",
+                       "D:\\Media\\A Film (2020) {tmdb-1}\\A Film (2020) {tmdb-1}.mkv"):
+            self.assertEqual(M.media_stem(theirs), mine, theirs)
+        self.assertNotEqual(M.media_stem("/x/Movies/B (2021)/B (2021).mkv"), mine)
+        self.assertEqual(M.media_stem(None), "")
+
+
+class TestWriteJson(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.path = os.path.join(self.dir, "state.json")
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def test_backup_used_when_file_is_broken(self):
+        M.write_json(self.path, {"n": 1}, backup=True)
+        M.write_json(self.path, {"n": 2}, backup=True)
+        self.assertEqual(M.read_json(self.path), {"n": 2})
+        with open(self.path, "w") as f:
+            f.write("")  # what a power cut during an unsynced write leaves behind
+        self.assertEqual(M.read_json(self.path), {"n": 1})
+        os.remove(self.path)
+        self.assertEqual(M.read_json(self.path), {"n": 1})
+
+    def test_missing_without_backup(self):
+        with self.assertRaises(FileNotFoundError):
+            M.read_json(self.path)
+
+    def test_private_file(self):
+        M.write_json(self.path, {}, private=True)
+        self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o600)
+
+
+class TestQuietRequests(unittest.TestCase):
+    """A media server's pass over the folders becomes one log line a minute, not one per request."""
+
+    def test_summary_once_a_minute(self):
+        q = M._QuietRequests()
+        self.assertFalse(q.count(None))  # file reads and errors keep their own line
+        for _ in range(3):
+            self.assertTrue(q.count("folders"))
+        for _ in range(7):
+            self.assertTrue(q.count("checks"))
+        self.assertTrue(q.count("ui"))
+        n = len(M.LOG_BUFFER)
+        q.since -= 61
+        q.count("ui")
+        lines = [t for _, t in list(M.LOG_BUFFER)[n:]]
+        self.assertEqual(len(lines), 1)
+        self.assertIn("3 folder listings, 7 file checks (HEAD)", lines[0])
+        q.count("ui")
+        self.assertEqual(len(M.LOG_BUFFER), n + 1)
+
+
+class TestEpisodeNames(unittest.TestCase):
+    def test_name_without_show_and_number(self):
+        n = M.episode_name
+        self.assertEqual(n("#CoupleChallenge – Das stärkste Team gewinnt - S01E01 - Folge 1",
+                           "#CoupleChallenge – Das stärkste Team gewinnt"), "Folge 1")
+        self.assertEqual(n("DE - My Show - S02E10 - The Visit", "My Show"), "The Visit")
+        self.assertEqual(n("My Show - S01E02", "My Show"), "")
+        self.assertEqual(n("My Show s01 e03: Home", "My Show"), "Home")
+        self.assertEqual(n("My Show - Home", "My Show"), "Home")
+        self.assertEqual(n("Episode 4", "My Show"), "Episode 4")
+        self.assertEqual(n("My Show", "My Show"), "")
+        self.assertEqual(n(None, "My Show"), "")
+
+    def test_info_from_the_source(self):
+        info = M.episode_info({"1": [{"id": 7, "title": "A", "info": {"duration_secs": "2841", "air_date": "2020-12-08"}},
+                                     {"id": "8", "info": {"duration": "01:02:03", "releasedate": "soon"}},
+                                     {"title": "no id"}],
+                               "2": [{"id": "9", "info": []}]})
+        self.assertEqual(info["7"], {"title": "A", "secs": 2841, "date": "2020-12-08", "plot": ""})
+        self.assertEqual((info["8"]["secs"], info["8"]["date"]), (3723, ""))
+        self.assertEqual(info["9"]["secs"], 0)
+        self.assertEqual(len(info), 3)
+        self.assertEqual(M.episode_info([{"id": 1, "title": "x"}])["1"]["title"], "x")
+        self.assertEqual(M.episode_info(None), {})
+
+
+class TestPatchySourceData(unittest.TestCase):
+    """What a provider without Dispatcharr in front often sends."""
+
+    def test_extension(self):
+        self.assertEqual(M.ext_of("mkv?token=abc"), "mkv")
+        self.assertEqual(M.ext_of(".MKV"), "mkv")
+        self.assertEqual(M.ext_of(None), "mp4")
+        self.assertEqual(M.ext_of(""), "mp4")
+
+    def test_rating(self):
+        self.assertEqual(M.rating_of("8,5"), 8.5)
+        self.assertEqual(M.rating_of("85"), 8.5)
+        self.assertEqual(M.rating_of("", 4.6), 9.2)
+        self.assertEqual(M.rating_of("7.4", 2), 7.4)
+        self.assertIsNone(M.rating_of("0"))
+        self.assertIsNone(M.rating_of("N/A", None))
+
+    def test_dates(self):
+        self.assertEqual(M.to_ts("1700000000"), 1700000000)
+        self.assertEqual(M.to_ts("2023-11-14 22:13:20"), 1700000000 - 20)
+        self.assertEqual(M.to_ts("2023-11-14"), 1699920000)
+        self.assertIsNone(M.to_ts(str(int(time.time()) + 10 * 365 * 86400)))  # years ahead: unknown
+        self.assertIsNone(M.to_ts("gestern"))
+        self.assertLessEqual(M.to_ts(int(time.time()) + 600), time.time())
+
+    def test_numbers(self):
+        self.assertEqual([M.num_of(v) for v in (3, "3", "E03", "1.0", "Staffel 2", "", None, -1)],
+                         [3, 3, 3, 1, 2, None, None, None])
+
+    def test_long_and_empty_names(self):
+        title, _ = M.title_year("Ein sehr langer Titel " * 20 + "(2001)")
+        self.assertLessEqual(len(title.encode()), M.MAX_TITLE_BYTES)
+        title, _ = M.title_year("Ä" * 200)
+        self.assertLessEqual(len(title.encode()), M.MAX_TITLE_BYTES)
+        title.encode().decode()  # not cut inside a character
+        self.assertEqual(M.title_year(None), ("Unknown", None))
+        self.assertEqual(M.title_year("..."), ("Unknown", None))

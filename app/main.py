@@ -28,6 +28,8 @@ Key ideas
     is free: when a player/scanner seeks, the older connection is replaced
     instead of queued.
 """
+import base64
+import calendar
 import contextlib
 import hashlib
 import hmac
@@ -52,7 +54,7 @@ from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "Mountarr"
-VERSION = "1.5.2"
+VERSION = "1.6.0"
 REPO = "Ehnkode/Mountarr"
 
 
@@ -106,6 +108,9 @@ class Config:
         self.collection_categories = {"movie": [], "series": []}  # category ids that become a collection
         self.collection_watchlist = _env_bool("COLLECTION_WATCHLIST", False)
         self.collection_watchlist_title = _env("COLLECTION_WATCHLIST_TITLE", "On my watchlist")
+        self.collection_auto = []   # collections built from the source's data: new_movies, top_movies, new_episodes
+        self.collection_names = {}  # collection id -> title shown in Plex instead of the default
+        self.collection_custom = {}  # "my:<n>" -> {"title", "kind", "on", "keys": [title keys]}, made in the UI
         self.list_unknown_size = _env_bool("LIST_UNKNOWN_SIZE", False)
 
         self.catalog_refresh_h = float(_env("CATALOG_REFRESH_HOURS", "6"))
@@ -170,6 +175,9 @@ class Config:
         "collection_categories": ("collection_categories", dict, None),
         "collection_watchlist": ("collection_watchlist", bool, None),
         "collection_watchlist_title": ("collection_watchlist_title", str, None),
+        "collection_auto": ("collection_auto", list, None),
+        "collection_names": ("collection_names", dict, None),
+        "collection_custom": ("collection_custom", dict, None),
         "catalog_refresh_hours": ("catalog_refresh_h", float, None),
         "connection_limit": ("connection_limit", int, None), "probe_workers": ("probe_workers", int, None),
         "probe_delay_seconds": ("probe_delay", float, None),
@@ -263,10 +271,46 @@ class Config:
 C = Config()
 
 
+def write_json(path, data, private=False, backup=False, **kw):
+    """Replace `path` so that a power cut leaves either the old or the new file, never a broken
+    one: written to .tmp, flushed to disk, then renamed. `backup` keeps the previous file as .bak."""
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600 if private else 0o644)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, **kw)
+        f.flush()
+        os.fsync(f.fileno())
+    if backup and os.path.isfile(path) and os.path.getsize(path) > 0:
+        os.replace(path, path + ".bak")
+    os.replace(tmp, path)
+    try:
+        dfd = os.open(os.path.dirname(path) or ".", os.O_RDONLY)
+        try:
+            os.fsync(dfd)  # the rename itself is on disk
+        finally:
+            os.close(dfd)
+    except OSError:
+        pass
+
+
+def read_json(path):
+    """Contents of `path`, or of its .bak when the file is missing or broken. FileNotFoundError
+    when neither exists."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError) as e:
+        if not os.path.isfile(path + ".bak"):
+            raise
+        if not isinstance(e, FileNotFoundError):
+            log(f"{os.path.basename(path)} unreadable ({type(e).__name__}), using the backup")
+        with open(path + ".bak", encoding="utf-8") as f:
+            return json.load(f)
+
+
 def load_settings():
     try:
-        with open(C.settings_file, "r", encoding="utf-8") as f:
-            C.apply(json.load(f))
+        C.apply(read_json(C.settings_file))
     except FileNotFoundError:
         pass
     except Exception as e:
@@ -275,11 +319,7 @@ def load_settings():
 
 def save_settings():
     os.makedirs(C.data_dir, exist_ok=True)
-    tmp = C.settings_file + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # contains credentials
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(C.editable(hide_secrets=False), f, ensure_ascii=False, indent=2)
-    os.replace(tmp, C.settings_file)
+    write_json(C.settings_file, C.editable(hide_secrets=False), private=True, backup=True, indent=2)
 USER_AGENT = f"{APP_NAME.lower()}/{VERSION}"
 _poster_index = {}  # kind -> (catalog list, {id: poster url})
 _poster_cache = {}  # url -> (content type, bytes); small FIFO, browsers cache the rest
@@ -342,6 +382,9 @@ _year_end_re = re.compile(r"[\s\-_.(\[]*((?:19|20)\d{2})[)\]]?\s*$")
 _bad_chars = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 
 
+MAX_TITLE_BYTES = 180
+
+
 def clean(s):
     s = unicodedata.normalize("NFC", str(s or ""))
     s = _bad_chars.sub(" ", s)
@@ -361,7 +404,10 @@ def title_year(name, year_field=None, strip_re=None):
         y = re.search(r"(19|20)\d{2}", str(year_field))
         if y:
             year = y.group(0)
-    return clean(name) or "Unknown", year
+    name = clean(name)
+    if len(name.encode()) > MAX_TITLE_BYTES:  # folder and file names must stay below 255 bytes
+        name = name.encode()[:MAX_TITLE_BYTES].decode("utf-8", "ignore").rstrip(" .")
+    return name or "Unknown", year
 
 
 def base_name(title, year):
@@ -401,11 +447,21 @@ def tmdb_tag(item):
 
 
 def to_ts(v):
+    """Unix time from 1700000000, "1700000000" or "2023-05-01 10:00:00"; None when unknown or far ahead."""
     try:
         v = int(float(v))
-        return v if v > 0 else None
     except (TypeError, ValueError):
+        m = re.match(r"\s*(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2}(?::\d{2})?))?", str(v or ""))
+        if not m:
+            return None
+        try:
+            t = time.strptime(f"{m.group(1)} {(m.group(2) or '00:00')[:5]}", "%Y-%m-%d %H:%M")
+            v = int(calendar.timegm(t))
+        except ValueError:
+            return None
+    if v <= 0 or v > time.time() + 86400:  # a date years ahead would stay "new" forever
         return None
+    return min(v, int(time.time()))
 
 
 def img_of(*vals):
@@ -416,16 +472,31 @@ def img_of(*vals):
     return ""
 
 
-def rating_of(v):
-    try:
-        r = float(v)
-        return round(r, 1) if 0 < r <= 10 else None
-    except (TypeError, ValueError):
-        return None
+def rating_of(v, five=None):
+    """Rating out of 10 from 7.4, "7,4", "74" (percent) or, without one, the 5-star rating."""
+    for x, scale in ((v, 1), (five, 2)):
+        try:
+            r = float(str(x).replace(",", ".")) * scale
+        except (TypeError, ValueError):
+            continue
+        if 10 < r <= 100 and scale == 1:
+            r /= 10
+        if 0 < r <= 10:
+            return round(r, 1)
+    return None
 
 
 def ext_of(v):
-    return re.sub(r"[^A-Za-z0-9]", "", str(v or "")).lower() or "mp4"
+    m = re.match(r"\s*\.?([A-Za-z0-9]{2,5})(?![A-Za-z0-9])", str(v or ""))  # "mkv?token=1" -> "mkv"
+    return m.group(1).lower() if m else "mp4"
+
+
+def num_of(v):
+    """A whole number from 3, "3", "E03", "1.0" or "Staffel 2"; None without one."""
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return int(v) if v >= 0 else None
+    m = re.search(r"\d+", str(v or ""))
+    return int(m.group(0)) if m else None
 
 
 def id_sort(x):
@@ -666,6 +737,19 @@ class HeaderCache:
     def key(f):
         return hashlib.sha1(f["url"].split("/", 3)[-1].encode()).hexdigest()[:20]
 
+    def forget(self, key, size):
+        """Delete the parts of the file `key` cached for any size other than `size` (the source
+        replaced the file)."""
+        with self.lock:
+            drop = [n for n in self.index if n.startswith(key + "-") and n.split("-")[1] != str(size)]
+            for n in drop:
+                self.total -= self.index.pop(n)[0]
+        for n in drop:
+            try:
+                os.remove(os.path.join(self.dir, n))
+            except OSError:
+                pass
+
     def prune(self, keep):
         """Delete the parts of files that are no longer in the library (`keep`: their keys)."""
         with self.lock:
@@ -817,17 +901,31 @@ class HeaderCache:
 HC = HeaderCache()
 
 
+def media_stem(path):
+    """File name without folder, extension and URL quoting: a media server playing
+    "/x/Movies/A (2020)/A (2020).mkv", ".../A (2020).strm" or "http://…/A%20(2020).mkv" plays the same file."""
+    name = urllib.parse.unquote(str(path or "").split("?")[0]).replace("\\", "/").rsplit("/", 1)[-1]
+    return os.path.splitext(name)[0].lower()
+
+
 class Activity:
     """What is being read right now, for the dashboard: playback, media scans, prefetch and
     size lookups, plus the last few finished ones."""
-    LABEL = {"play": "Playing", "scan": "Media scan", "prefetch": "Warm-up", "probe": "Size lookup"}
+    LABEL = {"play": "Playing", "scan": "Media scan", "analysis": "Analysis", "prefetch": "Warm-up",
+             "probe": "Size lookup"}
+    BIG = 16 * 1024 * 1024  # a read this long is playback or a media server's analysis, not a scan
+    LONG = 300  # seconds of reading one file that count as playback when no media server can be asked
 
     def __init__(self):
         self.lock = threading.Lock()
         self.now = {}
         self.last_busy = time.time()  # last read other than the warm-up
-        self.recent = deque(maxlen=12)
+        self.recent = deque(maxlen=30)
         self.seq = 0
+        self.runs = {}  # path -> [start, end, bytes] of reading it without a longer break
+        self.plays = {}  # path -> {"since", "seen": when the media server last said so, "bytes", "server"}
+        self.sessions = (0.0, None)  # (when asked, file names the media server plays, None: unknown)
+        self.ask_lock = threading.Lock()
 
     def quiet(self):
         """Seconds since anything other than the warm-up read."""
@@ -860,6 +958,103 @@ class Activity:
                 if cached is not None:
                     a["cached"] = cached
 
+    @staticmethod
+    def _played_files():
+        """Files Plex or Jellyfin/Emby play right now: {media_stem: server name}, None when neither is
+        set up or answers. Their own analysis (thumbnails, intro/credits markers, loudness) is no playback session."""
+        names, asked = {}, False
+        if C.plex_url and C.plex_token:
+            try:
+                url = f"{C.plex_url}/status/sessions?{urllib.parse.urlencode({'X-Plex-Token': C.plex_token})}"
+                req = urllib.request.Request(url, headers={"Accept": "application/json", "X-Plex-Product": APP_NAME,
+                                                           "X-Plex-Client-Identifier": APP_NAME.lower()})
+                with urllib.request.urlopen(req, timeout=5) as r:
+                    mc = json.loads(r.read() or b"{}").get("MediaContainer") or {}
+                for m in mc.get("Metadata") or []:
+                    for media in m.get("Media") or []:
+                        for part in media.get("Part") or []:
+                            names[media_stem(part.get("file"))] = "Plex"
+                asked = True
+            except Exception as e:
+                dlog("Plex sessions not read:", type(e).__name__)
+        if C.jellyfin_url and C.jellyfin_api_key:
+            try:
+                req = urllib.request.Request(f"{C.jellyfin_url}/Sessions", headers={
+                    "X-Emby-Token": C.jellyfin_api_key, "User-Agent": USER_AGENT,
+                    "Authorization": f'MediaBrowser Token="{C.jellyfin_api_key}"'})
+                with urllib.request.urlopen(req, timeout=5) as r:
+                    sessions = json.loads(r.read() or b"[]")
+                name = jellyfin_name()
+                for ses in sessions:
+                    item = (ses or {}).get("NowPlayingItem") or {}
+                    names[media_stem(item.get("Path"))] = name  # a .strm file or a URL with .strm export
+                    for src in item.get("MediaSources") or []:
+                        names[media_stem((src or {}).get("Path"))] = name
+                asked = True
+            except Exception as e:
+                dlog("Jellyfin/Emby sessions not read:", type(e).__name__)
+        names.pop("", None)
+        return names if asked else None
+
+    def played(self, path):
+        """The name of the media server that plays `path` right now, False: none does, None: can't tell.
+        Asked at most every 10 s, the answer serves all reads in between (one question at a time)."""
+        with self.ask_lock:
+            t, names = self.sessions
+            if time.time() - t > 10:
+                names = self._played_files()
+                self.sessions = (time.time(), names)
+        if names is None:
+            return None
+        return names.get(media_stem(path)) or False
+
+    def peek(self, path):
+        """played() from the last answer, without waiting: an older one is renewed in the background."""
+        t, names = self.sessions
+        if time.time() - t > 10 and self.ask_lock.acquire(blocking=False):
+            def ask():
+                try:
+                    self.sessions = (time.time(), self._played_files())
+                finally:
+                    self.ask_lock.release()
+            threading.Thread(target=ask, daemon=True).start()
+        return None if names is None else names.get(media_stem(path)) or False
+
+    def _playing(self, path, server, start, read, t):
+        """The media server plays `path`: one playback while it keeps doing so (2 min of grace)."""
+        pl = self.plays.get(path)
+        if not pl or t - pl["seen"] > 120:
+            pl = self.plays[path] = {"since": start, "seen": t, "bytes": read, "server": server or ""}
+            self.plays = {k: v for k, v in self.plays.items() if t - v["seen"] < 600}
+        pl["seen"], pl["server"] = max(pl["seen"], t), server or pl["server"]
+        return pl
+
+    _meta = {}  # path -> meta(path), looked up once per file
+
+    @classmethod
+    def meta(cls, path):
+        """Kind, title key, poster and size of a file in the tree, for the dashboard."""
+        cache = cls._meta
+        m = cache.get(path)
+        if m is None:
+            parts = path.split("/")
+            kind = "series" if parts[0] == C.series_dir else "movie"
+            folder = parts[1] if len(parts) > 2 else os.path.splitext(parts[-1])[0]
+            tag = re.search(r"\{tmdb-(\d+)\}", folder)
+            key = kind[0] + ":" + re.sub(r"\s*\{tmdb-\d+\}", "", folder).strip().lower()
+            with S.lock:
+                items = S.movies if kind == "movie" else S.series
+                size = S.sizes.get((S.files.get(path) or {}).get("key"))
+            near = [it for it in items if tag and str(it.get("tmdb") or "") == tag.group(1)]
+            hit = [it for it in near or items if S.title_key(kind, it) == key]
+            art = next((it for it in hit if it.get("img")), None)
+            m = {"kind": kind, "key": key if hit else "", "size": size,
+                 "poster": f"api/poster/{kind}/{urllib.parse.quote(str(art['id']))}" if art else ""}
+            if len(cache) > 200:
+                cache.clear()
+            cache[path] = m
+        return m
+
     def end(self, aid):
         with self.lock:
             a = self.now.pop(aid, None)
@@ -868,14 +1063,52 @@ class Activity:
             if a["kind"] != "prefetch":
                 self.last_busy = time.time()
             a["end"] = time.time()
-            if a["kind"] in ("play", "scan") and "at" in a:
-                at, size = a["at"], a.get("size") or 0
-                dlog(f"Read {self.title(a['path'])}: from byte {at:,} of {size:,}, {a['bytes']:,} bytes sent, "
-                     f"{a['src']:,} from the source, {a['end'] - a['start']:.1f}s")
-            if a["kind"] == "play" and a["bytes"] < 16 * 1024 * 1024:
-                a["kind"] = "scan"  # a short read past the cached start: a scanner, not a viewer
-            elif a["kind"] == "play":
-                threading.Thread(target=WARM.saw_play, args=(a["path"],), daemon=True).start()
+            run = None
+            if a["kind"] == "play":
+                p = a["path"]
+                r = self.runs.get(p)
+                if r and a["start"] - r[1] < 30:
+                    r[1], r[2] = max(r[1], a["end"]), r[2] + a["bytes"]
+                else:
+                    self.runs = {k: v for k, v in self.runs.items() if a["end"] - v[1] < 60}
+                    r = self.runs[p] = [a["start"], a["end"], a["bytes"]]
+                run = (r[1] - r[0], r[0], r[2])
+        if a["kind"] in ("play", "scan") and "at" in a:
+            at, size = a["at"], a.get("size") or 0
+            dlog(f"Read {self.title(a['path'])}: from byte {at:,} of {size:,}, {a['bytes']:,} bytes sent, "
+                 f"{a['src']:,} from the source, {a['end'] - a['start']:.1f}s")
+        if a["kind"] in ("play", "scan") and a["bytes"] < self.BIG:
+            with self.lock:  # a short read of a file that plays (the cached end, a seek, the stop): part of it
+                pl = self.plays.get(a["path"])
+                if pl and a["start"] - pl["seen"] < 60:
+                    pl["bytes"] += a["bytes"]
+                    a["kind"] = "play"
+                else:
+                    a["kind"] = "scan"  # a short read past the cached start: a scanner, not a viewer
+        elif a["kind"] == "play":
+            # asking the media server takes up to seconds: not in the reader's thread, whose
+            # connection carries the next read
+            threading.Thread(target=self._classify, args=(a, *run), daemon=True).start()
+            return
+        self._finish(a)
+
+    def _classify(self, a, run, start, read):
+        """Long reads come from players and from the media server's own analysis: only what it
+        really plays (or, with no media server to ask, reads for minutes) is playback."""
+        seen = self.played(a["path"])
+        if seen if seen is not None else run >= self.LONG:
+            with self.lock:
+                pl = self.plays.get(a["path"])
+                if pl and a["end"] - pl["seen"] <= 120:
+                    pl["bytes"] += a["bytes"]
+                self._playing(a["path"], seen if isinstance(seen, str) else "", start, read, a["end"])
+            WARM.saw_play(a["path"])
+        else:
+            a["kind"] = "analysis"
+        self._finish(a)
+
+    def _finish(self, a):
+        with self.lock:
             last = self.recent[0] if self.recent else None
             if last and last["path"] == a["path"] and last["kind"] == a["kind"] and a["end"] - last["end"] < 30:
                 last.update(end=a["end"], bytes=last["bytes"] + a["bytes"], src=last["src"] + a["src"],
@@ -897,12 +1130,20 @@ class Activity:
         t = time.time()
         with self.lock:
             now = sorted(self.now.values(), key=lambda a: a["start"])
-            recent = [a for a in self.recent if t - a["end"] < 120]  # older lines only clutter the view
+            recent = [a for a in self.recent if t - a["end"] < 900]  # older lines only clutter the view
+            for a in now:  # a long read in progress: does the media server play it?
+                seen = self.peek(a["path"]) if a["kind"] == "play" and a["bytes"] >= self.BIG else None
+                if seen:
+                    r = self.runs.get(a["path"])
+                    cont = r and a["start"] - r[1] < 30
+                    self._playing(a["path"], seen, r[0] if cont else a["start"], r[2] if cont else 0, t)
+            plays = {p: dict(v) for p, v in self.plays.items() if t - v["seen"] < 120}
+            watching = set(plays)
 
         def row(a, done):
             label = self.LABEL.get(a["kind"], a["kind"])
-            if a["kind"] == "play" and not done and a["bytes"] < 16 * 1024 * 1024:
-                label = "Reading"  # too early to tell playback from a scanner
+            if a["kind"] == "play" and not done and a["path"] not in watching:
+                label = "Reading"  # not yet known: playback, a scanner or the media server's analysis
             return {"kind": a["kind"], "label": label, "title": self.title(a["path"]),
                     "path": a["path"], "bytes": a["bytes"], "src": a.get("src", 0), "cached": a["cached"],
                     "ats": sorted(set(a.get("ats", [])))[:6], "size": a.get("size"),
@@ -915,7 +1156,12 @@ class Activity:
             if k not in seen:
                 seen.add(k)
                 rows.append(row(a, False))
-        return {"now": rows, "recent": [row(a, True) for a in recent[:8]]}
+        playing = []
+        for p, pl in sorted(plays.items(), key=lambda x: x[1]["since"]):
+            live = [a for a in now if a["path"] == p and a["kind"] == "play"]
+            playing.append({"title": self.title(p), "path": p, "server": pl["server"], "seconds": round(t - pl["since"]),
+                            "bytes": pl["bytes"] + sum(a["bytes"] for a in live), **self.meta(p)})
+        return {"now": rows, "recent": [row(a, True) for a in recent[:20]], "playing": playing}
 
 
 ACT = Activity()
@@ -926,6 +1172,26 @@ class NoSlot(Exception):
 
 
 LOADED = threading.local()  # .waited: the last load_part of this thread got another loader's part
+
+
+def check_size(f, r):
+    """Compare the total size in the source's answer with the known one. A source that replaced
+    a file (new encode, other release) gets the new size listed and the old cache parts dropped,
+    instead of a size that no longer fits and breaks playback near the end."""
+    m = re.search(r"/(\d+)\s*$", r.headers.get("Content-Range", ""))
+    if not m:
+        return
+    total, old = int(m.group(1)), S.sizes.get(f["key"])
+    if old and total != old and total >= MIN_VALID_SIZE:
+        log(f"Size changed at the source: {ACT.title(f['path']) if f.get('path') else f['key']} "
+            f"{old:,} -> {total:,} bytes, listing the new size")
+        S.record_size(f["key"], total)
+        HC.forget(HC.key(f), total)
+        if C.scan_enabled and f.get("path"):
+            with S.lock:  # the media server reads the new file's details at its next partial scan
+                S.plex_new.setdefault("/".join(f["path"].split("/")[:2]), time.time())
+        if f.get("path"):
+            M.refresh([f["path"].rpartition("/")[0]])  # rclone would list the old size for --dir-cache-time
 
 
 def load_part(f, name, first, stop, turn, used=None):
@@ -952,6 +1218,7 @@ def load_part(f, name, first, stop, turn, used=None):
                 if r.status != 206:
                     log("Upstream error: range request ignored (status", r.status, ")")
                     return None
+                check_size(f, r)
                 data = r.read(stop - first + 1)
             if len(data) != stop - first:
                 return None
@@ -973,9 +1240,7 @@ def load_json(path, default):
 
 def save_json(path, data):
     try:
-        with open(path + ".tmp", "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False)
-        os.replace(path + ".tmp", path)
+        write_json(path, data)
     except OSError as e:
         dlog("Could not save", os.path.basename(path), e)
 
@@ -1000,7 +1265,8 @@ def _vint(b, i, marker=False):
 
 def index_start(head, size):
     """Where the part a media analysis reads at the end of a file starts, found in the cached
-    start: MKV cues and tags (from the SeekHead), the MP4 index (moov) behind the media data.
+    start: MKV cues, tags, attachments and a second SeekHead (all listed in the first one), the
+    MP4 index (moov) behind the media data.
     `size` when nothing at the end is needed (MP4 index in front), None when unknown."""
     try:
         if head[:4] == b"\x1aE\xdf\xa3":  # Matroska
@@ -1034,8 +1300,8 @@ def index_start(head, size):
                                 elif cid == 0x53AC:
                                     pos = int.from_bytes(head[m2:m2 + cn], "big")
                                 m = m2 + cn
-                            if pos is not None and target in (0x1C53BB6B, 0x1254C367):  # Cues, Tags
-                                found.append(seg + pos)
+                            if pos is not None and target != 0x1F43B675:  # all but clusters: cues,
+                                found.append(seg + pos)                    # tags, attachments, ...
                         k = k2 + sn
                     break
                 i = j + n
@@ -1492,8 +1758,7 @@ class State:
     # ----- persistence -----
     def load(self):
         try:
-            with open(C.state_file, "r", encoding="utf-8") as f:
-                d = json.load(f)
+            d = read_json(C.state_file)
             self.movies = d.get("movies", [])
             self.series = d.get("series", [])
             self.series_info = d.get("series_info", {})
@@ -1523,10 +1788,7 @@ class State:
                  "categories": {k: dict(v) for k, v in self.categories.items()}}
             self.dirty_state = False
         os.makedirs(C.data_dir, exist_ok=True)
-        tmp = C.state_file + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(d, f, ensure_ascii=False, separators=(",", ":"))
-        os.replace(tmp, C.state_file)
+        write_json(C.state_file, d, backup=True, separators=(",", ":"))
         dlog("State saved")
 
     # ----- tree -----
@@ -1641,7 +1903,8 @@ class State:
         order = sorted(visible, key=lambda p: [x.lower() for x in p.split("/")])
 
         with self.lock:
-            changed = not initial and tree != self.tree
+            # folders whose content changed: rclone's cached listing would hide that for --dir-cache-time
+            stale = [] if initial else [d for d, kids in self.tree.items() if tree.get(d, kids) != kids]
             if C.scan_enabled and not initial:
                 for p in visible - self.visible:
                     parts = p.split("/")
@@ -1650,8 +1913,8 @@ class State:
             self.order = order
             self.order_idx = {p: i for i, p in enumerate(order)}
             self.dirty_tree = self.structure_changed = False
-        if changed:
-            M.refresh()  # the mount's cached folder listings would hide new titles for --dir-cache-time
+        if stale:
+            M.refresh(stale)
         if C.strm_enabled:
             strm_schedule(files)
         dlog(f"Tree rebuilt: {len(files)} files, {len(visible)} visible, {len(pending)} pending")
@@ -1719,6 +1982,16 @@ def cat_ids(it):
     return ids
 
 
+def name_of(it):
+    v = it.get("name") or it.get("title")
+    return "" if v is None else str(v)
+
+
+def cat_of(it):
+    v = it.get("category_id")
+    return "" if v is None else str(v)
+
+
 def refresh_catalog():
     log("Loading catalog ...")
     movies = series = None
@@ -1727,27 +2000,29 @@ def refresh_catalog():
         if not isinstance(raw, list):
             raise RuntimeError("get_vod_streams did not return a list (credentials?)")
         movies = [{
-            "id": str(it["stream_id"]), "name": it.get("name") or it.get("title"),
+            "id": str(it["stream_id"]), "name": name_of(it),
             "ext": ext_of(it.get("container_extension")),
             "year": it.get("year") or it.get("releaseDate") or it.get("release_date"),
             "tmdb": it.get("tmdb") or it.get("tmdb_id"),
-            "added": to_ts(it.get("added")), "cat": str(it.get("category_id")),
-            "img": img_of(it.get("stream_icon"), it.get("cover")), "rating": rating_of(it.get("rating")),
-        } for it in raw if it.get("stream_id") is not None
+            "added": to_ts(it.get("added")), "cat": cat_of(it),
+            "img": img_of(it.get("stream_icon"), it.get("cover")),
+            "rating": rating_of(it.get("rating"), it.get("rating_5based")),
+        } for it in raw if isinstance(it, dict) and it.get("stream_id") is not None
             and (not C.movie_categories or cat_ids(it) & C.movie_categories)]
     if C.enable_series:
         raw = xc_api("get_series")
         if not isinstance(raw, list):
             raise RuntimeError("get_series did not return a list (credentials?)")
         series = [{
-            "id": str(it["series_id"]), "name": it.get("name") or it.get("title"),
+            "id": str(it["series_id"]), "name": name_of(it),
             "year": it.get("year") or it.get("releaseDate") or it.get("release_date"),
             "tmdb": it.get("tmdb") or it.get("tmdb_id"),
-            "cat": str(it.get("category_id")), "mod": str(it.get("last_modified") or ""),
+            "cat": cat_of(it), "mod": str(it.get("last_modified") or ""),
             "added": to_ts(it.get("last_modified")),
-            "img": img_of(it.get("cover"), it.get("stream_icon")), "rating": rating_of(it.get("rating")),
+            "img": img_of(it.get("cover"), it.get("stream_icon")),
+            "rating": rating_of(it.get("rating"), it.get("rating_5based")),
             "plot": str(it.get("plot") or "")[:400],
-        } for it in raw if it.get("series_id") is not None
+        } for it in raw if isinstance(it, dict) and it.get("series_id") is not None
             and (not C.series_categories or cat_ids(it) & C.series_categories)]
     cats = {"movie": {}, "series": {}}
     for kind, action, on in (("movie", "get_vod_categories", C.enable_movies),
@@ -1758,7 +2033,7 @@ def refresh_catalog():
             raw = xc_api(action)
             if isinstance(raw, list):
                 cats[kind] = {str(c.get("category_id")): str(c.get("category_name") or c.get("category_id"))
-                              for c in raw}
+                              for c in raw if isinstance(c, dict) and c.get("category_id") is not None}
         except Exception as e:
             dlog(f"{action} failed:", type(e).__name__)
     with S.lock:
@@ -1782,23 +2057,31 @@ def refresh_catalog():
 
 def fetch_series_info(s):
     d = xc_api("get_series_info", series_id=s["id"])
-    eps_raw = (d or {}).get("episodes") or {}
+    eps_raw = (d if isinstance(d, dict) else {}).get("episodes") or {}
     groups = eps_raw.items() if isinstance(eps_raw, dict) else [(None, eps_raw)]
-    eps = []
+    eps, loose = [], []  # loose: episodes without a usable number, numbered after the others
     for season_key, lst in groups:
-        for ep in lst or []:
-            if ep.get("id") is None:
-                continue
-            try:
-                sn = int(ep.get("season") or season_key or 1)
-            except (TypeError, ValueError):
-                sn = 1
-            try:
-                en = int(ep.get("episode_num") or 0)
-            except (TypeError, ValueError):
-                en = 0
-            eps.append({"id": str(ep["id"]), "s": sn, "e": en,
-                        "ext": ext_of(ep.get("container_extension")), "added": to_ts(ep.get("added"))})
+        for ep in lst if isinstance(lst, list) else []:
+            if not isinstance(ep, dict) or ep.get("id") is None:
+                continue  # one broken entry costs that episode, not the whole series
+            sxe = re.search(r"\bS(\d{1,3})\s*E(\d{1,4})\b", str(ep.get("title") or ""), re.I)
+            sn, k = num_of(ep.get("season")), num_of(season_key)
+            if sn is None or sn == 0 and k:
+                sn = k
+            if sn is None:
+                sn = int(sxe.group(1)) if sxe else 1
+            en = num_of(ep.get("episode_num")) or (int(sxe.group(2)) if sxe else 0)
+            e = {"id": str(ep["id"]), "s": sn, "e": en,
+                 "ext": ext_of(ep.get("container_extension")), "added": to_ts(ep.get("added"))}
+            (eps if en else loose).append(e)
+    taken = {(e["s"], e["e"]) for e in eps}
+    for e in loose:  # s01e00 for all of them would be one special in Plex: next free number instead
+        n = 1
+        while (e["s"], n) in taken:
+            n += 1
+        e["e"] = n
+        taken.add((e["s"], n))
+        eps.append(e)
     with S.lock:
         S.series_info[str(s["id"])] = {"t": time.time(), "mod": s.get("mod"), "eps": eps}
         S.dirty_tree = S.dirty_state = S.structure_changed = True
@@ -1816,6 +2099,9 @@ class Mount:
         self.error = ""
         self.stopping = False
         self.since = 0.0
+        self.rc = None           # (port, password) of rclone's remote control, see refresh()
+        self.rc_lock = threading.Lock()
+        self.stale, self.refreshing, self.rc_failed = set(), False, False
 
     @property
     def point(self):
@@ -1874,7 +2160,7 @@ class Mount:
     def _pipe(self, proc):
         for raw in proc.stderr:
             line = raw.decode(errors="replace").strip()
-            if line:
+            if line and "Serving remote control on" not in line:
                 log("rclone:", line)
 
     def _start(self):
@@ -1889,7 +2175,11 @@ class Mount:
             self._unmount()
         os.makedirs(self.point, exist_ok=True)
         url = f"http://127.0.0.1:{C.port}/" + (f"{urllib.parse.quote(C.auth_token)}/" if C.auth_token else "")
-        env = dict(os.environ, RCLONE_HTTP_URL=url, RCLONE_CONFIG="/dev/null")
+        with socket.socket() as s:  # a free local port for rclone's remote control (refresh())
+            s.bind(("127.0.0.1", 0))
+            self.rc, self.rc_failed = (s.getsockname()[1], os.urandom(16).hex()), False
+        env = dict(os.environ, RCLONE_HTTP_URL=url, RCLONE_CONFIG="/dev/null",
+                   RCLONE_RC_USER="mountarr", RCLONE_RC_PASS=self.rc[1])
         cmd = ["rclone", "mount", ":http:", self.point,
                "--read-only", "--allow-other", "--uid", "99", "--gid", "100", "--umask", "002",
                "--dir-cache-time", "10m", "--attr-timeout", "10m", "--poll-interval", "0",
@@ -1897,7 +2187,7 @@ class Mount:
                "--vfs-read-chunk-size", "32M", "--vfs-read-chunk-size-limit", "512M",
                "--checkers", "4", "--transfers", "2",
                "--timeout", "1m", "--contimeout", "15s", "--low-level-retries", "1",
-               "--log-level", "NOTICE"]
+               "--rc", "--rc-addr", f"127.0.0.1:{self.rc[0]}", "--log-level", "NOTICE"]
         if self._has_flag("--direct-io"):
             cmd.append("--direct-io")  # streamed data skips the page cache: no memory pressure on the host
         self.state, self.error = "starting", ""
@@ -1920,16 +2210,54 @@ class Mount:
             self.proc.terminate()
         self.proc = None
 
-    def refresh(self):
-        """Make rclone drop its cached folder listings (SIGHUP), so a changed tree shows up at once
-        instead of after --dir-cache-time. Only the built-in mount: a host script's rclone is out of
-        reach, there new titles appear after at most 10 minutes."""
+    def refresh(self, dirs=("",)):
+        """Have rclone read these folders of the tree again ("" is the top), so a change shows up
+        at once instead of after --dir-cache-time. Through rclone's remote control (vfs/refresh):
+        a SIGHUP made rclone forget every listing, but a folder the kernel still held from before
+        (--attr-timeout) kept its old listing, so new titles often stayed hidden for 10 minutes.
+        Only the built-in mount: a host script's rclone is out of reach, there new titles appear
+        after at most 10 minutes."""
         p = self.proc
-        if self.state == "mounted" and p and p.poll() is None:
-            try:
-                p.send_signal(signal.SIGHUP)
-            except OSError:
-                pass
+        with self.rc_lock:
+            if self.state != "mounted" or not self.rc or not p or p.poll() is not None:
+                return
+            self.stale.update(dirs)
+            if self.refreshing:
+                return  # the running pass picks these up as well
+            self.refreshing = True
+        threading.Thread(target=self._refresh, daemon=True).start()
+
+    def _refresh(self):
+        while True:
+            with self.rc_lock:
+                dirs, self.stale = sorted(self.stale, key=lambda d: (d.count("/"), d)), set()
+                if not dirs or self.state != "mounted" or not self.rc:
+                    self.refreshing = False
+                    return
+            calls = [{}] if "" in dirs else []  # the top folder is the call without a name
+            named = [d for d in dirs if d]
+            for i in range(0, len(named), 100):
+                calls.append({"dir" + (str(n + 1) if n else ""): d for n, d in enumerate(named[i:i + 100])})
+            for params in calls:
+                try:
+                    res = self._rc_call(params)
+                except (OSError, ValueError) as e:
+                    if not self.rc_failed:
+                        log(f"Mount: rclone did not read the changed folders again ({e}), "
+                            "changes show up within 10 minutes")
+                    self.rc_failed = True
+                    continue
+                bad = {k: v for k, v in res.items() if v != "OK"}
+                if bad:
+                    dlog(f"Mount: folders not read again: {bad}")
+
+    def _rc_call(self, params):
+        port, password = self.rc
+        auth = base64.b64encode(f"mountarr:{password}".encode()).decode()
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/vfs/refresh", data=json.dumps(params).encode(),
+                                     headers={"Content-Type": "application/json", "Authorization": "Basic " + auth})
+        with LOCAL.open(req, timeout=300) as r:
+            return json.load(r).get("result") or {}
 
     def loop(self):
         delay = 10
@@ -1983,6 +2311,7 @@ class Mount:
 
 
 M = Mount()
+LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # 127.0.0.1, never through a proxy
 
 
 # --------------------------------------------------------------------------- #
@@ -2053,14 +2382,21 @@ def strm_sync(files):
     if want == written:
         return
     added = removed = 0
+    failed = []
     for rel, url in want.items():
         if written.get(rel) != url:
             full = os.path.join(root, rel)
-            os.makedirs(os.path.dirname(full), exist_ok=True)
-            with open(full, "w", encoding="utf-8") as fh:
-                fh.write(url + "\n")
+            try:  # one name the file system refuses must not stop the rest
+                os.makedirs(os.path.dirname(full), exist_ok=True)
+                with open(full, "w", encoding="utf-8") as fh:
+                    fh.write(url + "\n")
+            except OSError as e:
+                failed.append(f"{rel} ({e.strerror or type(e).__name__})")
+                continue
             written[rel] = url
             added += 1
+    if failed:
+        log(f"STRM export: {len(failed)} files not written, first: {failed[0]}")
     for rel in [r for r in written if r not in want]:
         full = _inside(root, rel)
         try:
@@ -2125,39 +2461,146 @@ def plex_json(method, path, **params):
 
 
 class Collections:
-    """Plex collections from VOD categories, plus "On my watchlist".
-    Mountarr only touches collections it created itself (remembered in /data/collections.json),
-    so tools such as Rotatarr or Kometa can show and rotate them like any other collection."""
+    """Collections in Plex and in Jellyfin/Emby: from VOD categories, the watchlist, the source's data
+    and your own picks. Mountarr only touches collections it created itself (remembered in
+    /data/collections.json and collections_jellyfin.json), so tools such as Rotatarr or Kometa can show
+    and rotate them like any other collection."""
     EVERY = 3600
     BATCH = 100  # item ids per request, keeps the URL short
 
     def __init__(self):
-        self.mine = {}  # our id ("movie:12", "wl:series") -> {"key", "title", "sid"}
+        self.mine = {}  # our id ("movie:c:action", "wl:series", "auto:top_movies") -> {"key", "title", "sid"}
+        self.counts = {}  # our id -> titles found in Plex at the last run
+        self.mine_jf, self.counts_jf = {}, {}  # the same for Jellyfin/Emby: our id -> {"key", "title"}
         self.wake = threading.Event()
-        self.status = ""
+        self.status = self.status_jf = ""
         self.last = 0.0
 
     @property
     def file(self):
         return os.path.join(C.data_dir, "collections.json")
 
+    @property
+    def file_jf(self):
+        return os.path.join(C.data_dir, "collections_jellyfin.json")
+
     def load(self):
-        try:
-            with open(self.file, encoding="utf-8") as f:
-                self.mine = json.load(f)
-        except (OSError, ValueError):
-            self.mine = {}
+        for attr, path in (("mine", self.file), ("mine_jf", self.file_jf)):
+            try:
+                with open(path, encoding="utf-8") as f:
+                    setattr(self, attr, json.load(f))
+            except (OSError, ValueError):
+                setattr(self, attr, {})
 
     def save(self):
-        tmp = self.file + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(self.mine, f)
-        os.replace(tmp, self.file)
+        write_json(self.file, self.mine)
+        if self.mine_jf or os.path.exists(self.file_jf):
+            write_json(self.file_jf, self.mine_jf)
 
     @staticmethod
-    def enabled():
-        return bool(C.plex_url and C.plex_token and (
-            any(C.collection_categories.get(k) for k in ("movie", "series")) or C.collection_watchlist))
+    def servers():
+        """The media servers collections go to."""
+        return [n for n, on in (("plex", C.plex_url and C.plex_token), ("jellyfin", C.jellyfin_url and C.jellyfin_api_key)) if on]
+
+    # collections from the source's own data: id -> (kind, default title)
+    AUTO = {"new_movies": ("movie", "New arrivals"), "top_movies": ("movie", "Top rated"),
+            "new_episodes": ("series", "New episodes")}
+    NEW_DAYS, EPISODE_DAYS, TOP = 30, 14, 100
+
+    @classmethod
+    def enabled(cls):
+        return bool(cls.servers() and (
+            any(C.collection_categories.get(k) for k in ("movie", "series")) or C.collection_watchlist
+            or C.collection_auto or any(c.get("on", True) for c in C.collection_custom.values())))
+
+    @staticmethod
+    def group_key(name):
+        """Category names that only differ in case, punctuation or a part NAME_STRIP_REGEX removes
+        ("DE - Action", "EN - Action") make one collection."""
+        return re.sub(r"[\W_]+", " ", name).strip().casefold() or name
+
+    def plan(self, kind, everything=False):
+        """Our collection id -> {"title", "default", "kind", "source", "cats", "on", "items"} from the
+        catalog, without asking Plex. `everything` also lists collections that are switched off."""
+        cats = [str(c) for c in C.collection_categories.get(kind, [])]
+        auto = set(C.collection_auto)
+        with S.lock:
+            items = list(S.movies if kind == "movie" else S.series)
+            names = dict(S.categories.get(kind, {}))
+        S._prepare_selection()
+        groups, catmap = {}, {}
+        for cat in cats:
+            raw = names.get(cat, cat)
+            name = (S.strip_re.sub("", raw).strip() if S.strip_re else raw.strip()) or raw
+            cid = f"{kind}:c:{self.group_key(name)}"
+            g = groups.setdefault(cid, {"default": name, "source": [], "cats": [], "on": True})
+            g["source"].append(raw)
+            g["cats"].append(cat)
+            catmap[cat] = cid
+        if C.collection_watchlist or everything:
+            groups[f"wl:{kind}"] = {"default": C.collection_watchlist_title, "source": ["Watchlist"],
+                                    "cats": [], "on": C.collection_watchlist}
+        for aid, (k, title) in self.AUTO.items():
+            if k == kind and (aid in auto or everything):
+                groups[f"auto:{aid}"] = {"default": title, "source": [], "cats": [], "on": aid in auto}
+        mine = {}  # title key -> our own collections it is in
+        for cid, c in C.collection_custom.items():
+            if c.get("kind") == kind and (c.get("on", True) or everything):
+                groups[cid] = {"default": c.get("title") or cid, "source": ["Your pick"], "cats": [],
+                               "on": c.get("on", True)}
+                for k in c.get("keys") or []:
+                    mine.setdefault(k, []).append(cid)
+        for g in groups.values():
+            g["items"], g["kind"] = [], kind
+        now, tops = time.time(), []
+        with S.lock:  # a show is new when an episode is: the source's date of its newest episode
+            newest = {sid: max((e.get("added") or 0 for e in v.get("eps") or []), default=0)
+                      for sid, v in S.series_info.items()} if kind == "series" else {}
+        for it in items:
+            if not S.selected(kind, it):
+                continue
+            cid = catmap.get(str(it.get("cat")))
+            if cid:
+                groups[cid]["items"].append(it)
+            if mine:
+                for cid in mine.get(S.title_key(kind, it), ()):
+                    groups[cid]["items"].append(it)
+            if f"wl:{kind}" in groups and WL.has(kind, it):
+                groups[f"wl:{kind}"]["items"].append(it)
+            added = max(it.get("added") or 0, newest.get(str(it["id"]), 0))
+            if "auto:new_movies" in groups and added > now - self.NEW_DAYS * 86400:
+                groups["auto:new_movies"]["items"].append(it)
+            if "auto:new_episodes" in groups and added > now - self.EPISODE_DAYS * 86400:
+                groups["auto:new_episodes"]["items"].append(it)
+            if "auto:top_movies" in groups and it.get("rating"):
+                tops.append(it)
+        if "auto:top_movies" in groups:
+            seen = set()
+            for it in sorted(tops, key=lambda x: -x["rating"]):
+                k = S.title_key(kind, it)
+                if k not in seen:
+                    seen.add(k)
+                    groups["auto:top_movies"]["items"].append(it)
+                    if len(seen) >= self.TOP:
+                        break
+        # a title of its own from the settings; two collections given the same title become one
+        out, by_title = {}, {}
+        for cid in sorted(groups):
+            g = groups[cid]
+            g["title"] = str(C.collection_names.get(cid) or "").strip() or g["default"]
+            first = by_title.get(g["title"].casefold())
+            if first and g["on"] and out[first]["on"]:
+                f = out[first]
+                f["items"] += g["items"]
+                f["source"] += g["source"]
+                f["cats"] += g["cats"]
+                continue
+            if g["on"]:
+                by_title.setdefault(g["title"].casefold(), cid)
+            out[cid] = g
+        for g in out.values():
+            g["source"] = ", ".join(dict.fromkeys(g["source"]))
+        return out
 
     @staticmethod
     def _plex_items(sid, kind):
@@ -2180,31 +2623,160 @@ class Collections:
             if not items or start >= int(mc.get("totalSize") or mc.get("size") or 0):
                 return by_tmdb, by_title
 
-    def wanted(self, kind, by_tmdb, by_title):
-        """Our collection id -> (title, set of Plex ratingKeys)."""
-        cats = {str(c) for c in C.collection_categories.get(kind, [])}
-        with S.lock:
-            items = list(S.movies if kind == "movie" else S.series)
-            names = dict(S.categories.get(kind, {}))
-        S._prepare_selection()
+    def wanted(self, kind, find, counts, mine=None):
+        """Our collection id -> (title, set of the media server's item keys). `find` gives the key of a
+        catalog entry, None while the server doesn't have it yet (added on a later run)."""
         out = {}
-        for it in items:
-            if not S.selected(kind, it):
-                continue
-            t = str(it.get("tmdb") or "").strip()
-            key = by_tmdb.get(t) if t and t != "0" else None
-            key = key or by_title.get(S.title_key(kind, it))
-            if not key:
-                continue  # not in Plex yet: added on a later run
-            cat = str(it.get("cat"))
-            if cat in cats:
-                name = names.get(cat, cat)
-                if S.strip_re:
-                    name = S.strip_re.sub("", name).strip() or name
-                out.setdefault(f"{kind}:{cat}", (name, set()))[1].add(key)
-            if C.collection_watchlist and WL.has(kind, it):
-                out.setdefault(f"wl:{kind}", (C.collection_watchlist_title, set()))[1].add(key)
+        for cid, g in self.plan(kind).items():
+            keys = {k for k in map(find, g["items"]) if k}
+            counts[cid] = len(keys)
+            # collections made by 1.5 were kept per category id: carry them over instead of a new one
+            for old in [f"{kind}:{c}" for c in g["cats"]] if mine is not None else []:
+                if cid not in mine and old in mine:
+                    mine[cid] = mine.pop(old)
+                    self.save()
+            if keys:
+                out[cid] = (g["title"], keys)
         return out
+
+    def overview(self):
+        """Every collection Mountarr makes or can make, for the settings page."""
+        rows = []
+        for kind, top, on in (("movie", C.movies_dir, C.enable_movies), ("series", C.series_dir, C.enable_series)):
+            if not on:
+                continue
+            for cid, g in self.plan(kind, everything=True).items():
+                if cid.startswith("wl:") and not g["on"] and not WL.enabled():
+                    continue  # no watchlist set up
+                covers = []
+                for it in sorted(g["items"], key=lambda x: -(x.get("added") or 0)):
+                    if it.get("img") and len(covers) < 6:
+                        ref = f"api/poster/{kind}/{urllib.parse.quote(str(it['id']))}"
+                        if ref not in covers:
+                            covers.append(ref)
+                rows.append({"id": cid, "kind": kind, "title": g["title"], "default": g["default"], "covers": covers,
+                             "source": g["source"], "on": g["on"], "auto": cid.startswith("auto:"),
+                             "own": cid.startswith("my:"),
+                             "titles": len({S.title_key(kind, it) for it in g["items"]}),
+                             "in_plex": self.counts.get(cid) if cid in self.mine else None,
+                             "in_jf": self.counts_jf.get(cid) if cid in self.mine_jf else None})
+        rank = {"my": 1, "wl": 2, "auto": 3}  # categories, own collections, watchlist, automatic ones
+        rows.sort(key=lambda r: (rank.get(r["id"].split(":")[0], 0), r["kind"] != "movie", r["title"].casefold()))
+        return rows
+
+    def titles(self, cid):
+        """The titles of one collection for its edit panel: one entry per title, newest first."""
+        kind = cid.split(":")[1] if cid.startswith("wl:") else \
+            self.AUTO[cid[5:]][0] if cid.startswith("auto:") and cid[5:] in self.AUTO else \
+            C.collection_custom.get(cid, {}).get("kind") or cid.split(":")[0]
+        if kind not in ("movie", "series"):
+            raise KeyError(cid)
+        g = self.plan(kind, everything=True).get(cid)
+        if g is None:
+            raise KeyError(cid)
+        seen, out = set(), []
+        for it in sorted(g["items"], key=lambda x: -(x.get("added") or 0)):
+            k = S.title_key(kind, it)
+            if k in seen:
+                continue
+            seen.add(k)
+            title, year = title_year(it["name"], it.get("year"), S.strip_re)
+            out.append({"key": k, "title": title, "year": year,
+                        "poster": f"api/poster/{kind}/{urllib.parse.quote(str(it['id']))}" if it.get("img") else ""})
+        missing = []  # own picks that are not in the library (excluded, or gone from the source)
+        if cid.startswith("my:"):
+            missing = [k for k in C.collection_custom.get(cid, {}).get("keys") or [] if k not in seen]
+        return {"id": cid, "kind": kind, "title": g["title"], "default": g["default"], "on": g["on"],
+                "own": cid.startswith("my:"), "auto": cid.startswith("auto:"), "source": ", ".join(dict.fromkeys(g["source"]))
+                if isinstance(g["source"], list) else g["source"], "cats": g["cats"],
+                "in_plex": self.counts.get(cid) if cid in self.mine else None,
+                "in_jf": self.counts_jf.get(cid) if cid in self.mine_jf else None,
+                "total": len(out), "items": out[:400], "missing": len(missing)}
+
+    def of_title(self, kind, key):
+        """The collections a title is in."""
+        out = []
+        for cid, g in self.plan(kind).items():
+            if any(S.title_key(kind, it) == key for it in g["items"]) or \
+                    (cid.startswith("my:") and key in (C.collection_custom.get(cid, {}).get("keys") or [])):
+                out.append({"id": cid, "title": g["title"], "own": cid.startswith("my:")})
+        return out
+
+    def change(self, cid, body):
+        """Rename a collection or switch it on/off from the settings page; make, fill and delete our
+        own collections. Returns the collection id."""
+        if "create" in body and isinstance(body["create"], dict) and body["create"].get("category"):
+            c = body["create"]  # {"create": {"category", "kind"}}: a collection of a source category
+            kind = "series" if c.get("kind") == "series" else "movie"
+            cat = str(c["category"])
+            lst = {str(x) for x in C.collection_categories.get(kind, [])} | {cat}
+            C.collection_categories = dict(C.collection_categories, **{kind: sorted(lst)})
+            save_settings()
+            self.wake.set()
+            raw = S.categories.get(kind, {}).get(cat, cat)
+            name = (S.strip_re.sub("", raw).strip() if S.strip_re else raw.strip()) or raw
+            return f"{kind}:c:{self.group_key(name)}"
+        if "create" in body:  # {"create": {"title", "kind"}}
+            c = body["create"] if isinstance(body["create"], dict) else {}
+            title = str(c.get("title") or "").strip()[:120]
+            kind = "series" if c.get("kind") == "series" else "movie"
+            if not title:
+                raise ValueError("a collection needs a name")
+            n = 1 + max([int(k[3:]) for k in C.collection_custom if k[3:].isdigit()] or [0])
+            cid = f"my:{n}"
+            C.collection_custom = dict(C.collection_custom, **{cid: {"title": title, "kind": kind, "on": True,
+                                                                     "keys": []}})
+        if cid.startswith("my:"):
+            custom = {k: dict(v) for k, v in C.collection_custom.items()}
+            c = custom.get(cid)
+            if c is None:
+                raise KeyError(cid)
+            keys = list(c.get("keys") or [])
+            if body.get("add") and body["add"] not in keys:
+                keys.append(str(body["add"]))
+            if body.get("remove") in keys:
+                keys.remove(body["remove"])
+            if isinstance(body.get("keys"), list):  # the whole selection from the poster browser
+                keys = list(dict.fromkeys(str(k) for k in body["keys"]))
+            c["keys"] = keys
+            if str(body.get("title") or "").strip():
+                c["title"] = str(body["title"]).strip()[:120]
+                body = {k: v for k, v in body.items() if k != "title"}
+            if "on" in body:
+                c["on"] = bool(body["on"])
+                body = {k: v for k, v in body.items() if k != "on"}
+            if body.get("delete"):
+                del custom[cid]
+                names = dict(C.collection_names)
+                names.pop(cid, None)
+                C.collection_names = names
+            C.collection_custom = custom
+        kind = cid.split(":")[1] if cid.startswith("wl:") else cid.split(":")[0]
+        if "title" in body and not cid.startswith("my:"):
+            names = dict(C.collection_names)
+            t = str(body.get("title") or "").strip()[:120]
+            if t:
+                names[cid] = t
+            else:
+                names.pop(cid, None)
+            C.collection_names = names
+        if "on" in body:
+            on = bool(body["on"])
+            if cid.startswith("auto:"):
+                aid = cid[5:]
+                if aid not in self.AUTO:
+                    raise KeyError(cid)
+                C.collection_auto = sorted(set(C.collection_auto) | {aid} if on else set(C.collection_auto) - {aid})
+            elif cid.startswith("wl:"):
+                C.collection_watchlist = on
+            elif not on and kind in ("movie", "series"):
+                g = self.plan(kind).get(cid)
+                if g:
+                    lst = {str(x) for x in C.collection_categories.get(kind, [])} - set(g["cats"])
+                    C.collection_categories = dict(C.collection_categories, **{kind: sorted(lst)})
+        save_settings()
+        self.wake.set()
+        return cid
 
     def _uri(self, machine, keys):
         return f"server://{machine}/com.plexapp.plugins.library/library/metadata/{','.join(keys)}"
@@ -2220,7 +2792,12 @@ class Collections:
             sid = S.plex_sections.get(top)
             if not sid:
                 continue
-            for cid, (title, keys) in self.wanted(kind, *self._plex_items(sid, kind)).items():
+            by_tmdb, by_title = self._plex_items(sid, kind)
+
+            def find(it, kind=kind):
+                t = str(it.get("tmdb") or "").strip()
+                return (by_tmdb.get(t) if t and t != "0" else None) or by_title.get(S.title_key(kind, it))
+            for cid, (title, keys) in self.wanted(kind, find, self.counts, self.mine).items():
                 want_all[cid] = (title, keys, sid, kind)
         made = 0
         for cid, (title, keys, sid, kind) in want_all.items():
@@ -2267,24 +2844,123 @@ class Collections:
         if made:
             log(f"Plex: {made} collections created, {len(want_all)} kept up to date")
 
+    @staticmethod
+    def _jf_user():
+        """An administrator: Jellyfin and Emby list a collection's titles only for a user."""
+        users = jellyfin_json("GET", "/Users") or []
+        admin = [u for u in users if (u.get("Policy") or {}).get("IsAdministrator")]
+        if not (admin or users):
+            raise RuntimeError("no user on the server")
+        return str((admin or users)[0]["Id"])
+
+    @staticmethod
+    def _jf_pages(uid, **params):
+        """All items of one query, 500 at a time."""
+        start = 0
+        while True:
+            r = jellyfin_json("GET", "/Items", userId=uid, StartIndex=start, Limit=500, **params) or {}
+            items = r.get("Items") or []
+            yield from items
+            start += len(items)
+            if not items or start >= int(r.get("TotalRecordCount") or 0):
+                return
+
+    def _jf_items(self, uid, kind):
+        """{our title key: item id} from the folder names (Mountarr's own, the surest match),
+        {tmdb id: item id} and {title key: item id} from the server's metadata."""
+        by_folder, by_tmdb, by_title = {}, {}, {}
+        for it in self._jf_pages(uid, Recursive="true", IncludeItemTypes="Movie" if kind == "movie" else "Series",
+                                 Fields="ProviderIds,Path,ProductionYear"):
+            iid = str(it.get("Id") or "")
+            parts = str(it.get("Path") or "").replace("\\", "/").rstrip("/").split("/")
+            # a movie's path is its file, a series' path its folder; folder names have dots ("Mr. Robot")
+            folder = parts[-2] if kind == "movie" and len(parts) > 1 else parts[-1]
+            folder = re.sub(r"\s*\{tmdb-\d+\}", "", urllib.parse.unquote(folder)).strip().lower()
+            if folder:
+                by_folder.setdefault(f"{kind[0]}:{folder}", iid)
+            for k, v in (it.get("ProviderIds") or {}).items():
+                if k.lower() == "tmdb" and str(v).strip():
+                    by_tmdb.setdefault(str(v).strip(), iid)
+            if it.get("Name"):
+                tt, yy = title_year(re.sub(r"\s*\{tmdb-\d+\}", "", it["Name"]), it.get("ProductionYear"), None)
+                by_title.setdefault(f"{kind[0]}:{base_name(tt, yy).lower()}", iid)
+        return by_folder, by_tmdb, by_title
+
+    def sync_jf(self):
+        jellyfin_name()
+        uid = self._jf_user()
+        want_all = {}
+        for kind, on in (("movie", C.enable_movies), ("series", C.enable_series)):
+            if not on:
+                continue
+            by_folder, by_tmdb, by_title = self._jf_items(uid, kind)
+
+            def find(it, kind=kind):
+                key, t = S.title_key(kind, it), str(it.get("tmdb") or "").strip()
+                return by_folder.get(key) or (by_tmdb.get(t) if t and t != "0" else None) or by_title.get(key)
+            want_all.update(self.wanted(kind, find, self.counts_jf))
+        exists = {str(b.get("Id")) for b in self._jf_pages(uid, Recursive="true", IncludeItemTypes="BoxSet")}
+        made = 0
+        for cid, (title, keys) in want_all.items():
+            mine = self.mine_jf.get(cid)
+            if mine and mine["key"] not in exists:
+                mine = None  # deleted on the server: make it again
+            if mine:
+                have = {str(i.get("Id")) for i in self._jf_pages(uid, ParentId=mine["key"])}
+                if mine.get("title") != title:
+                    # renamed: the server takes its whole item back with the new name. Before the titles
+                    # change: Emby then reads the collection again, from the folder of its new name
+                    item = jellyfin_json("GET", f"/Users/{uid}/Items/{mine['key']}")
+                    item["Name"] = title
+                    jellyfin_json("POST", f"/Items/{mine['key']}", item)
+                    mine["title"] = title
+                    self.save()
+            else:
+                keys_l = sorted(keys)
+                key = str((jellyfin_json("POST", "/Collections", Name=title, Ids=",".join(keys_l[:self.BATCH])) or {}).get("Id") or "")
+                if not key:
+                    continue
+                mine = self.mine_jf[cid] = {"key": key, "title": title}
+                have = set(keys_l[:self.BATCH])
+                made += 1
+                self.save()
+            add, drop = sorted(keys - have), sorted(have - keys)
+            for i in range(0, len(add), self.BATCH):
+                jellyfin_json("POST", f"/Collections/{mine['key']}/Items", Ids=",".join(add[i:i + self.BATCH]))
+            for i in range(0, len(drop), self.BATCH):
+                jellyfin_json("DELETE", f"/Collections/{mine['key']}/Items", Ids=",".join(drop[i:i + self.BATCH]))
+        for cid in [c for c in self.mine_jf if c not in want_all]:  # switched off, or nothing left in it
+            if self.mine_jf[cid]["key"] in exists:
+                jellyfin_json("DELETE", f"/Items/{self.mine_jf[cid]['key']}")
+            del self.mine_jf[cid]
+            self.save()
+        self.status_jf = f"{len(want_all)} collections"
+        if made:
+            log(f"{jellyfin_name()}: {made} collections created, {len(want_all)} kept up to date")
+
     def info(self):
-        return {"on": self.enabled(), "status": self.status, "last": self.last,
-                "collections": sorted(v["title"] for v in self.mine.values())}
+        return {"on": self.enabled(), "status": self.status, "status_jf": self.status_jf, "last": self.last,
+                "collections": sorted({v["title"] for v in [*self.mine.values(), *self.mine_jf.values()]}),
+                "list": self.overview()}
 
     def loop(self):
         self.load()
         self.wake.wait(60)  # let the catalog load first
         self.wake.clear()
         while True:
-            if self.enabled() or self.mine:
-                try:
-                    if C.plex_url and C.plex_token:
-                        self.sync()
+            for server in self.servers():
+                if self.enabled() or (self.mine if server == "plex" else self.mine_jf):  # or ours to clean up
+                    try:
+                        self.sync() if server == "plex" else self.sync_jf()
                         self.last = time.time()
-                except Exception as e:
-                    where = getattr(e, "where", "")
-                    self.status = f"failed ({getattr(e, 'code', None) or type(e).__name__}{', ' + where if where else ''})"
-                    log("Plex collections:", self.status)
+                    except Exception as e:
+                        where = getattr(e, "where", "")
+                        status = f"failed ({getattr(e, 'code', None) or type(e).__name__}{', ' + where if where else ''})"
+                        if server == "plex":
+                            self.status = status
+                        else:
+                            self.status_jf = status
+                        log(f"{'Plex' if server == 'plex' else jellyfin_name()} collections:", status)
             self.wake.wait(self.EVERY)
             self.wake.clear()
 
@@ -2314,13 +2990,41 @@ def plex_scan(paths):
     return True
 
 
-def jellyfin_post(path, body=None):
-    data = json.dumps(body).encode() if body is not None else b""
-    req = urllib.request.Request(f"{C.jellyfin_url}{path}", data=data, method="POST", headers={
-        "Content-Type": "application/json", "X-Emby-Token": C.jellyfin_api_key,
+def jellyfin_json(method, path, body=None, timeout=60, **params):
+    """Jellyfin and Emby share this API. Both headers: Emby reads X-Emby-Token, newer Jellyfin only
+    the Authorization one."""
+    url = f"{C.jellyfin_url}{path}" + (f"?{urllib.parse.urlencode(params, safe=',')}" if params else "")
+    data = json.dumps(body).encode() if body is not None else b"" if method == "POST" else None
+    req = urllib.request.Request(url, data=data, method=method, headers={
+        "Content-Type": "application/json", "Accept": "application/json", "X-Emby-Token": C.jellyfin_api_key,
         "Authorization": f'MediaBrowser Token="{C.jellyfin_api_key}"', "User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        r.read()
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw = r.read()
+    except urllib.error.HTTPError as e:
+        e.where = f"{method} {path}"  # which call the server refused, for the log
+        raise
+    return json.loads(raw) if raw.strip() else {}
+
+
+def jellyfin_post(path, body=None):
+    jellyfin_json("POST", path, body)
+
+
+_JF_NAMES = {}
+
+
+def jellyfin_name(ask=True):
+    """"Jellyfin" or "Emby": they share the API, only Jellyfin names itself in /System/Info/Public.
+    ask=False: only what an earlier question found out, never waits for the server."""
+    url = C.jellyfin_url
+    if url not in _JF_NAMES and ask:
+        try:
+            product = str(jellyfin_json("GET", "/System/Info/Public", timeout=5).get("ProductName") or "")
+            _JF_NAMES[url] = "Jellyfin" if "jellyfin" in product.lower() else "Emby"
+        except Exception:
+            pass
+    return _JF_NAMES.get(url, "Jellyfin/Emby")
 
 
 def jellyfin_scan(paths):
@@ -2328,10 +3032,10 @@ def jellyfin_scan(paths):
     if C.jellyfin_library_path and len(paths) <= 500:
         jellyfin_post("/Library/Media/Updated", {"Updates": [
             {"Path": f"{C.jellyfin_library_path}/{p}", "UpdateType": "Created"} for p in paths]})
-        log(f"Jellyfin/Emby: reported {len(paths)} new folder(s)")
+        log(f"{jellyfin_name()}: reported {len(paths)} new folder(s)")
     else:
         jellyfin_post("/Library/Refresh")
-        log(f"Jellyfin/Emby: library refresh triggered ({len(paths)} new folder(s))")
+        log(f"{jellyfin_name()}: library refresh triggered ({len(paths)} new folder(s))")
     return True
 
 
@@ -2538,6 +3242,34 @@ def probe_loop(idx):
 # --------------------------------------------------------------------------- #
 # HTTP server
 # --------------------------------------------------------------------------- #
+class _QuietRequests:
+    """Folder listings and size checks, counted between two log lines (see Handler.log_request)."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.since, self.n = 0.0, {"folders": 0, "checks": 0}
+
+    def count(self, kind):
+        """True when the request is not logged on its own line. Writes the summary once a minute."""
+        if kind is None:
+            return False
+        now, line = time.time(), None
+        with self.lock:
+            if kind in self.n:
+                self.since = self.since or now
+                self.n[kind] += 1
+            if self.since and now - self.since >= 60:
+                line = (f"since {time.strftime('%H:%M:%S', time.localtime(self.since))}: "
+                        f"{self.n['folders']} folder listings, {self.n['checks']} file checks (HEAD)")
+                self.since, self.n = 0.0, dict.fromkeys(self.n, 0)
+        if line:
+            log("[http]", line)
+        return True
+
+
+HTTP_QUIET = _QuietRequests()
+
+
 class Server(ThreadingHTTPServer):
     def handle_error(self, request, client_address):
         e = sys.exc_info()[1]
@@ -2553,6 +3285,27 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         if C.debug:
             log("[http]", self.address_string(), fmt % args)
+
+    def log_request(self, code="-", size="-"):
+        """Debug only. A media server going through the folders makes rclone ask for every folder and
+        check every file (HEAD): those are counted and written as one line a minute. The web UI's own
+        requests are left out. Reads of file data and every error stay one line each."""
+        if not C.debug:
+            return
+        try:
+            ok = int(code) < 400
+        except (TypeError, ValueError):
+            ok = True
+        path = urllib.parse.urlsplit(self.path).path
+        kind = None
+        if ok and (path in ("/ui", "/favicon.ico") or path.startswith(("/ui/", "/api/")) and not path.startswith("/api/play/")):
+            kind = "ui"
+        elif ok and self.command == "HEAD":
+            kind = "checks"
+        elif ok and self.command == "GET" and path.endswith("/"):
+            kind = "folders"
+        if not HTTP_QUIET.count(kind):
+            super().log_request(code, size)
 
     def do_HEAD(self):
         self.route(head=True)
@@ -2650,12 +3403,21 @@ class Handler(BaseHTTPRequestHandler):
     def route(self, head):
         path = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path).strip("/")
         if path == "healthz":
+            if M.state == "error":  # Docker/Unraid show the container as unhealthy
+                return self.send_simple(503, "text/plain", f"mount: {M.error or 'not mounted'}\n".encode(), head)
             return self.send_simple(200, "text/plain", b"ok\n", head)
         if path in ("ui", "favicon.ico") or path.startswith("ui/") or path.startswith("api/"):
             if not self.ui_auth_ok():
                 return self.ask_auth()
             if path.startswith("api/poster/"):
                 return self.send_poster(path[len("api/poster/"):], head)
+            if path.startswith("api/play/"):  # the player in the detail window, behind the UI login
+                rel = path[len("api/play/"):]
+                with S.lock:
+                    f = S.files.get(rel) if rel in S.visible else None
+                if f is None:
+                    return self.send_simple(404, "text/plain", b"not found\n", head)
+                return self.send_file_head(f) if head else self.stream_file(f, rel)
             if path.startswith("api/"):
                 try:
                     q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))
@@ -2825,6 +3587,7 @@ class Handler(BaseHTTPRequestHandler):
                 with upstream_request(f["url"], "GET", {"Range": f"bytes={len(data)}-{want - 1}"}) as r:
                     if r.status != 206:
                         return None
+                    check_size(f, r)
                     more = r.read(want - len(data) + 1)
             except Exception as e:
                 dlog("Header cache: growing the start failed:", type(e).__name__)
@@ -2949,6 +3712,8 @@ class Handler(BaseHTTPRequestHandler):
             if r.status != 206:
                 r.close()
                 raise IOError(f"upstream ignored range request (status {r.status})")
+            if pos == start:
+                check_size(f, r)  # once per read is enough
             return r, last
 
         try:
@@ -3052,6 +3817,162 @@ def _mark_changed(catalog=False):
             S.last_catalog = 0.0
 
 
+_info_cache = {}  # (kind, id) -> (when, info) from get_vod_info / get_series_info
+
+
+def _secs(v):
+    """Seconds from 2841, "2841" or "00:47:21"; 0 when unknown."""
+    v = str(v or "").strip()
+    if v.isdigit():
+        return int(v)
+    hms = v.split(":")
+    if 2 <= len(hms) <= 3 and all(x.isdigit() for x in hms):
+        n = 0
+        for x in hms:
+            n = n * 60 + int(x)
+        return n
+    return 0
+
+
+def episode_info(raw):
+    """id -> {title, secs, date, plot} from get_series_info's "episodes" (a dict of seasons or one list)."""
+    groups = raw.values() if isinstance(raw, dict) else [raw] if isinstance(raw, list) else []
+    out = {}
+    for lst in groups:
+        for ep in lst if isinstance(lst, list) else []:
+            if not isinstance(ep, dict) or ep.get("id") is None:
+                continue
+            i = ep.get("info") if isinstance(ep.get("info"), dict) else {}
+            date = str(i.get("releasedate") or i.get("air_date") or i.get("releaseDate") or "").strip()[:10]
+            out[str(ep["id"])] = {"title": str(ep.get("title") or i.get("name") or "").strip(),
+                                  "secs": _secs(i.get("duration_secs")) or _secs(i.get("duration")),
+                                  "date": date if re.match(r"\d{4}-\d{2}-\d{2}$", date) else "",
+                                  "plot": str(i.get("plot") or "").strip()[:400]}
+    return out
+
+
+_SXE = re.compile(r"\bS\d{1,3}\s*E\d{1,4}\b", re.I)
+
+
+def episode_name(raw, show):
+    """The episode's own name: "Show - S01E02 - The Visit" -> "The Visit"; "" when the source has none."""
+    t = (raw or "").strip()
+    m = _SXE.search(t)
+    if m:
+        t = t[m.end():]
+    elif show and t.lower().startswith(show.lower()):
+        t = t[len(show):]
+    t = t.strip(" -–—:|.,_")
+    return "" if not t or t.lower() == (show or "").lower() else t
+
+
+def source_info(kind, sid):
+    """Plot, genre, runtime, director and cast from the source, asked once per title and kept a day."""
+    k = (kind, str(sid))
+    hit = _info_cache.get(k)
+    if hit and time.time() - hit[0] < 86400:
+        return hit[1]
+    action, param = ("get_vod_info", "vod_id") if kind == "movie" else ("get_series_info", "series_id")
+    q = {"username": C.user, "password": C.password, "action": action, param: sid}
+    with upstream_request(f"{C.xtream_url}/player_api.php?{urllib.parse.urlencode(q)}", timeout=15) as r:
+        d = json.loads(r.read().decode("utf-8", "replace") or "{}")
+    i = (d.get("info") if isinstance(d, dict) else None) or {}
+    if not isinstance(i, dict):
+        i = {}
+
+    def first(*names):
+        for n in names:
+            v = i.get(n)
+            if isinstance(v, list):
+                v = ", ".join(str(x) for x in v if x)
+            if v not in (None, "", "0", 0):
+                return str(v).strip()
+        return ""
+
+    runtime = ""
+    secs = first("duration_secs")
+    if secs.isdigit() and int(secs) > 0:
+        runtime = f"{int(secs) // 3600} h {int(secs) % 3600 // 60} min" if int(secs) >= 3600 else f"{int(secs) // 60} min"
+    elif first("duration"):
+        hms = first("duration").split(":")
+        if len(hms) == 3 and all(x.isdigit() for x in hms):
+            h, m = int(hms[0]), int(hms[1])
+            runtime = f"{h} h {m} min" if h else f"{m} min"
+    elif first("episode_run_time").isdigit():
+        runtime = f"{first('episode_run_time')} min per episode"
+    info = {"plot": first("plot", "description"), "genre": first("genre"), "runtime": runtime,
+            "director": first("director"), "cast": first("cast", "actors"), "country": first("country"),
+            "released": first("releasedate", "releaseDate", "release_date")}
+    if kind == "series":
+        info["episodes"] = episode_info(d.get("episodes") if isinstance(d, dict) else None)
+    _info_cache[k] = (time.time(), info)
+    while len(_info_cache) > 500:
+        _info_cache.pop(next(iter(_info_cache)))
+    return info
+
+
+def title_details(kind, key):
+    with S.lock:
+        S._prepare_selection()
+        items = [it for it in (S.movies if kind == "movie" else S.series) if S.title_key(kind, it) == key]
+        if not items:
+            raise KeyError(key)
+        names = S.categories.get(kind, {})
+        it0 = sorted(items, key=lambda x: (not x.get("img"), id_sort(x)))[0]
+        title, year = title_year(it0["name"], it0.get("year"), S.strip_re)
+        if kind == "movie":
+            keys = {f"m{it['id']}" for it in items}
+            eps = {}
+        else:
+            eps = {f"e{e['id']}": e for it in items for e in (S.series_info.get(str(it["id"])) or {}).get("eps", [])}
+            keys = set(eps)
+        cached = {n.split("-", 1)[0] for n in list(HC.index)}  # file keys with parts in the header cache
+        files = []
+        for path, f in S.files.items():
+            if f["key"] in keys:
+                size = S.sizes.get(f["key"])
+                x = {"path": path, "size": size, "visible": path in S.visible,
+                     "state": "ready" if size else "unreachable" if f["key"] in S.failures else "waiting",
+                     "cached": bool(size) and HC.key(f) in cached}
+                if f["key"] in eps:
+                    x.update(id=eps[f["key"]]["id"], s=eps[f["key"]]["s"], e=eps[f["key"]]["e"])
+                files.append(x)
+        d = {"key": key, "kind": kind, "title": title, "year": year, "rating": next((it.get("rating") for it in items
+             if it.get("rating")), None), "poster": f"api/poster/{kind}/{urllib.parse.quote(str(it0['id']))}"
+             if it0.get("img") else "", "categories": sorted({names.get(str(it.get("cat")), "") for it in items} - {""}),
+             "added": max(it.get("added") or 0 for it in items), "visible": any(S.selected(kind, it) for it in items),
+             "picked": "include" if key in S._inc_titles else "exclude" if key in S._exc_titles else "",
+             "plot": it0.get("plot") or "", "mode": C.mode}
+    files.sort(key=lambda x: x["path"])
+    if kind == "movie":
+        d["files"] = files
+    else:
+        d["episodes"] = {"total": len(files), "ready": sum(1 for x in files if x["state"] == "ready"),
+                         "seasons": len({x["path"].split("/")[2] for x in files if x["path"].count("/") >= 3})}
+    d["failed"] = sum(1 for x in files if x["state"] == "unreachable")
+    d["collections"] = COL.of_title(kind, key)
+    try:
+        d["info"] = dict(source_info(kind, it0["id"]))
+    except Exception as e:
+        dlog("Title info not read:", type(e).__name__)
+        d["info"] = {}
+    if not d["info"].get("plot") and d["plot"]:
+        d["info"]["plot"] = d["plot"]
+    if kind == "series":
+        names = d["info"].pop("episodes", None) or {}
+        d["eps"] = []
+        for x in sorted(files, key=lambda x: (x.get("s", 0), x.get("e", 0), x["path"])):
+            m = names.get(x.pop("id", None)) or {}
+            d["eps"].append(dict(x, title=episode_name(m.get("title"), title), secs=m.get("secs") or 0,
+                                 date=m.get("date") or "", plot=m.get("plot") or ""))
+    return d
+
+
+def cat_name(names, cid):
+    """A category's name; the source sent none for it, or none at all for the title."""
+    return names.get(cid) or ("No category" if cid in ("", "None") else f"Category {cid}")
+
+
 def api_get(name, q):
     if name == "status":
         return status()
@@ -3077,10 +3998,10 @@ def api_get(name, q):
                 ids = set(names) | set(counts)
                 if C.mode == "selected":
                     on = {str(x) for x in C.included_categories.get(kind, [])}
-                    rows = [{"id": i, "name": names.get(i, i), "count": counts.get(i, 0), "on": i in on} for i in ids]
+                    rows = [{"id": i, "name": cat_name(names, i), "count": counts.get(i, 0), "on": i in on} for i in ids]
                 else:
                     off = {str(x) for x in C.disabled_categories.get(kind, [])}
-                    rows = [{"id": i, "name": names.get(i, i), "count": counts.get(i, 0), "on": i not in off} for i in ids]
+                    rows = [{"id": i, "name": cat_name(names, i), "count": counts.get(i, 0), "on": i not in off} for i in ids]
                 coll = {str(x) for x in C.collection_categories.get(kind, [])}
                 for r in rows:
                     r["coll"] = r["id"] in coll
@@ -3088,6 +4009,18 @@ def api_get(name, q):
         out["mode"] = C.mode
         out["plex"] = bool(C.plex_url and C.plex_token)
         return out
+    if name == "title":  # the detail window of a poster
+        return title_details("series" if q.get("kind") == "series" else "movie", q.get("key", ""))
+    if name == "collections_page":
+        servers = COL.servers()
+        return {"list": COL.overview(), "status": COL.status, "status_jf": COL.status_jf, "plex": "plex" in servers,
+                "jellyfin": "jellyfin" in servers,
+                "jf_name": jellyfin_name(ask=False) if "jellyfin" in servers else ""}
+    if name == "collection":
+        return COL.titles(q.get("id", ""))
+    if name == "custom_collections":  # our own collections, for the poster browser
+        return {cid: {"title": c.get("title"), "kind": c.get("kind"), "keys": c.get("keys") or []}
+                for cid, c in C.collection_custom.items()}
     if name == "logs":
         after = int(q.get("after", 0) or 0)
         with _log_lock:
@@ -3110,7 +4043,7 @@ def api_get(name, q):
                 key = S.title_key(kind, it)
                 title, year = title_year(it["name"], it.get("year"), S.strip_re)
                 disp = base_name(title, year)
-                if needle and needle not in disp.lower() and needle not in it["name"].lower():
+                if needle and needle not in disp.lower() and needle not in str(it.get("name") or "").lower():
                     continue
                 g = groups.setdefault(key, {"key": key, "title": title, "year": year, "label": disp,
                                             "category": names.get(str(it.get("cat")), ""),
@@ -3198,6 +4131,8 @@ def api_post(name, body):
         save_settings()
         _mark_changed()
         return {"ok": True}
+    if name == "collections":
+        return {"ok": True, "id": COL.change(str(body.get("id")), body)}
     if name == "titles":
         key, action = str(body.get("key")), body.get("action")
         if action == "retry":
@@ -3309,7 +4244,7 @@ def status():
             "connection_limit": C.connection_limit, "probe_workers": C.probe_workers,
             "probes_per_minute": round(S.probed_total / max(1.0, (time.time() - S.started) / 60), 1),
             "plex_pending_folders": len(S.plex_new) if C.scan_enabled else None,
-            "scan_targets": [n for n, on in (("Plex", C.plex_enabled), ("Jellyfin/Emby", C.jellyfin_enabled)) if on],
+            "scan_targets": [n for n, on in (("Plex", C.plex_enabled), (jellyfin_name(ask=False), C.jellyfin_enabled)) if on],
             "latest_version": latest or None,
             "update_available": bool(latest) and version_tuple(latest) > version_tuple(VERSION),
             "last_catalog_refresh": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(S.last_catalog))
