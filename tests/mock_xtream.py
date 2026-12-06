@@ -8,6 +8,7 @@ Behaviour switches (class attributes on MockHandler):
                      (mimics Dispatcharr keeping a session hanging)
   id_offset        - added to every stream id (simulates upstream re-creating its VOD entries)
   sizes            - stream id -> size other than SIZE (the source replaced the file)
+  patchy           - add the broken and missing data a raw provider sends
 """
 import json
 import re
@@ -41,6 +42,8 @@ class MockHandler(BaseHTTPRequestHandler):
     jf_calls = []
     jf_playing = []  # files the fake Jellyfin plays right now (/Sessions)
     jf_product = "Jellyfin Server"
+    patchy = False
+    LONG = "A very long title " * 16
 
     def log_message(self, *a):
         pass
@@ -57,7 +60,11 @@ class MockHandler(BaseHTTPRequestHandler):
         if q.get("username") != "user" or q.get("password") != "p@ss":
             return self._json({"user_info": {"auth": 0}})
         if a == "get_vod_streams":
-            return self._json([
+            extra = [None, {"stream_id": 40 + o, "container_extension": "mp4", "rating": "8,5",
+                            "added": time.strftime("%Y-%m-%d %H:%M:%S")},
+                     {"stream_id": 41 + o, "name": MockHandler.LONG, "container_extension": "mkv?token=x",
+                      "category_id": "99"}] if MockHandler.patchy else []
+            return self._json(extra + [
                 {"stream_id": 1 + o, "name": "DE - The Movie (2020)", "container_extension": "mkv",
                  "tmdb": "123", "added": "1700000000", "category_id": "5"},
                 {"stream_id": 2 + o, "name": "Other: Film?", "year": "2019", "rating": "7.4",
@@ -74,7 +81,14 @@ class MockHandler(BaseHTTPRequestHandler):
         if a == "get_series_categories":
             return self._json([{"category_id": "7", "category_name": "Shows"}])
         if a == "get_series":
-            return self._json([{"series_id": 10, "name": "My Show (2018)", "tmdb": "999", "category_id": "7"}])
+            extra = [{"series_id": 11, "name": "Raw Show", "category_id": "7"}] if MockHandler.patchy else []
+            return self._json([{"series_id": 10, "name": "My Show (2018)", "tmdb": "999", "category_id": "7"}] + extra)
+        if a == "get_series_info" and q.get("series_id") == "11":
+            now = str(int(time.time()))
+            return self._json({"episodes": {"2": [
+                {"id": str(110 + o), "season": "Staffel 2", "container_extension": "mkv", "added": now},
+                "broken", {"id": str(111 + o), "title": "Raw Show S02E05", "container_extension": "mkv"},
+                {"id": str(112 + o), "episode_num": "E01", "container_extension": "mkv"}]}})
         if a == "get_series_info":
             return self._json({"episodes": {
                 "1": [{"id": str(100 + o), "episode_num": 1, "season": 1, "container_extension": "mkv",

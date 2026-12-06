@@ -28,6 +28,7 @@ Key ideas
     is free: when a player/scanner seeks, the older connection is replaced
     instead of queued.
 """
+import calendar
 import contextlib
 import hashlib
 import hmac
@@ -380,6 +381,9 @@ _year_end_re = re.compile(r"[\s\-_.(\[]*((?:19|20)\d{2})[)\]]?\s*$")
 _bad_chars = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 
 
+MAX_TITLE_BYTES = 180
+
+
 def clean(s):
     s = unicodedata.normalize("NFC", str(s or ""))
     s = _bad_chars.sub(" ", s)
@@ -399,7 +403,10 @@ def title_year(name, year_field=None, strip_re=None):
         y = re.search(r"(19|20)\d{2}", str(year_field))
         if y:
             year = y.group(0)
-    return clean(name) or "Unknown", year
+    name = clean(name)
+    if len(name.encode()) > MAX_TITLE_BYTES:  # folder and file names must stay below 255 bytes
+        name = name.encode()[:MAX_TITLE_BYTES].decode("utf-8", "ignore").rstrip(" .")
+    return name or "Unknown", year
 
 
 def base_name(title, year):
@@ -439,11 +446,21 @@ def tmdb_tag(item):
 
 
 def to_ts(v):
+    """Unix time from 1700000000, "1700000000" or "2023-05-01 10:00:00"; None when unknown or far ahead."""
     try:
         v = int(float(v))
-        return v if v > 0 else None
     except (TypeError, ValueError):
+        m = re.match(r"\s*(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2}(?::\d{2})?))?", str(v or ""))
+        if not m:
+            return None
+        try:
+            t = time.strptime(f"{m.group(1)} {(m.group(2) or '00:00')[:5]}", "%Y-%m-%d %H:%M")
+            v = int(calendar.timegm(t))
+        except ValueError:
+            return None
+    if v <= 0 or v > time.time() + 86400:  # a date years ahead would stay "new" forever
         return None
+    return min(v, int(time.time()))
 
 
 def img_of(*vals):
@@ -454,16 +471,31 @@ def img_of(*vals):
     return ""
 
 
-def rating_of(v):
-    try:
-        r = float(v)
-        return round(r, 1) if 0 < r <= 10 else None
-    except (TypeError, ValueError):
-        return None
+def rating_of(v, five=None):
+    """Rating out of 10 from 7.4, "7,4", "74" (percent) or, without one, the 5-star rating."""
+    for x, scale in ((v, 1), (five, 2)):
+        try:
+            r = float(str(x).replace(",", ".")) * scale
+        except (TypeError, ValueError):
+            continue
+        if 10 < r <= 100 and scale == 1:
+            r /= 10
+        if 0 < r <= 10:
+            return round(r, 1)
+    return None
 
 
 def ext_of(v):
-    return re.sub(r"[^A-Za-z0-9]", "", str(v or "")).lower() or "mp4"
+    m = re.match(r"\s*\.?([A-Za-z0-9]{2,5})(?![A-Za-z0-9])", str(v or ""))  # "mkv?token=1" -> "mkv"
+    return m.group(1).lower() if m else "mp4"
+
+
+def num_of(v):
+    """A whole number from 3, "3", "E03", "1.0" or "Staffel 2"; None without one."""
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return int(v) if v >= 0 else None
+    m = re.search(r"\d+", str(v or ""))
+    return int(m.group(0)) if m else None
 
 
 def id_sort(x):
@@ -1942,6 +1974,16 @@ def cat_ids(it):
     return ids
 
 
+def name_of(it):
+    v = it.get("name") or it.get("title")
+    return "" if v is None else str(v)
+
+
+def cat_of(it):
+    v = it.get("category_id")
+    return "" if v is None else str(v)
+
+
 def refresh_catalog():
     log("Loading catalog ...")
     movies = series = None
@@ -1950,27 +1992,29 @@ def refresh_catalog():
         if not isinstance(raw, list):
             raise RuntimeError("get_vod_streams did not return a list (credentials?)")
         movies = [{
-            "id": str(it["stream_id"]), "name": it.get("name") or it.get("title"),
+            "id": str(it["stream_id"]), "name": name_of(it),
             "ext": ext_of(it.get("container_extension")),
             "year": it.get("year") or it.get("releaseDate") or it.get("release_date"),
             "tmdb": it.get("tmdb") or it.get("tmdb_id"),
-            "added": to_ts(it.get("added")), "cat": str(it.get("category_id")),
-            "img": img_of(it.get("stream_icon"), it.get("cover")), "rating": rating_of(it.get("rating")),
-        } for it in raw if it.get("stream_id") is not None
+            "added": to_ts(it.get("added")), "cat": cat_of(it),
+            "img": img_of(it.get("stream_icon"), it.get("cover")),
+            "rating": rating_of(it.get("rating"), it.get("rating_5based")),
+        } for it in raw if isinstance(it, dict) and it.get("stream_id") is not None
             and (not C.movie_categories or cat_ids(it) & C.movie_categories)]
     if C.enable_series:
         raw = xc_api("get_series")
         if not isinstance(raw, list):
             raise RuntimeError("get_series did not return a list (credentials?)")
         series = [{
-            "id": str(it["series_id"]), "name": it.get("name") or it.get("title"),
+            "id": str(it["series_id"]), "name": name_of(it),
             "year": it.get("year") or it.get("releaseDate") or it.get("release_date"),
             "tmdb": it.get("tmdb") or it.get("tmdb_id"),
-            "cat": str(it.get("category_id")), "mod": str(it.get("last_modified") or ""),
+            "cat": cat_of(it), "mod": str(it.get("last_modified") or ""),
             "added": to_ts(it.get("last_modified")),
-            "img": img_of(it.get("cover"), it.get("stream_icon")), "rating": rating_of(it.get("rating")),
+            "img": img_of(it.get("cover"), it.get("stream_icon")),
+            "rating": rating_of(it.get("rating"), it.get("rating_5based")),
             "plot": str(it.get("plot") or "")[:400],
-        } for it in raw if it.get("series_id") is not None
+        } for it in raw if isinstance(it, dict) and it.get("series_id") is not None
             and (not C.series_categories or cat_ids(it) & C.series_categories)]
     cats = {"movie": {}, "series": {}}
     for kind, action, on in (("movie", "get_vod_categories", C.enable_movies),
@@ -1981,7 +2025,7 @@ def refresh_catalog():
             raw = xc_api(action)
             if isinstance(raw, list):
                 cats[kind] = {str(c.get("category_id")): str(c.get("category_name") or c.get("category_id"))
-                              for c in raw}
+                              for c in raw if isinstance(c, dict) and c.get("category_id") is not None}
         except Exception as e:
             dlog(f"{action} failed:", type(e).__name__)
     with S.lock:
@@ -2005,23 +2049,31 @@ def refresh_catalog():
 
 def fetch_series_info(s):
     d = xc_api("get_series_info", series_id=s["id"])
-    eps_raw = (d or {}).get("episodes") or {}
+    eps_raw = (d if isinstance(d, dict) else {}).get("episodes") or {}
     groups = eps_raw.items() if isinstance(eps_raw, dict) else [(None, eps_raw)]
-    eps = []
+    eps, loose = [], []  # loose: episodes without a usable number, numbered after the others
     for season_key, lst in groups:
-        for ep in lst or []:
-            if ep.get("id") is None:
-                continue
-            try:
-                sn = int(ep.get("season") or season_key or 1)
-            except (TypeError, ValueError):
-                sn = 1
-            try:
-                en = int(ep.get("episode_num") or 0)
-            except (TypeError, ValueError):
-                en = 0
-            eps.append({"id": str(ep["id"]), "s": sn, "e": en,
-                        "ext": ext_of(ep.get("container_extension")), "added": to_ts(ep.get("added"))})
+        for ep in lst if isinstance(lst, list) else []:
+            if not isinstance(ep, dict) or ep.get("id") is None:
+                continue  # one broken entry costs that episode, not the whole series
+            sxe = re.search(r"\bS(\d{1,3})\s*E(\d{1,4})\b", str(ep.get("title") or ""), re.I)
+            sn, k = num_of(ep.get("season")), num_of(season_key)
+            if sn is None or sn == 0 and k:
+                sn = k
+            if sn is None:
+                sn = int(sxe.group(1)) if sxe else 1
+            en = num_of(ep.get("episode_num")) or (int(sxe.group(2)) if sxe else 0)
+            e = {"id": str(ep["id"]), "s": sn, "e": en,
+                 "ext": ext_of(ep.get("container_extension")), "added": to_ts(ep.get("added"))}
+            (eps if en else loose).append(e)
+    taken = {(e["s"], e["e"]) for e in eps}
+    for e in loose:  # s01e00 for all of them would be one special in Plex: next free number instead
+        n = 1
+        while (e["s"], n) in taken:
+            n += 1
+        e["e"] = n
+        taken.add((e["s"], n))
+        eps.append(e)
     with S.lock:
         S.series_info[str(s["id"])] = {"t": time.time(), "mod": s.get("mod"), "eps": eps}
         S.dirty_tree = S.dirty_state = S.structure_changed = True
@@ -2276,14 +2328,21 @@ def strm_sync(files):
     if want == written:
         return
     added = removed = 0
+    failed = []
     for rel, url in want.items():
         if written.get(rel) != url:
             full = os.path.join(root, rel)
-            os.makedirs(os.path.dirname(full), exist_ok=True)
-            with open(full, "w", encoding="utf-8") as fh:
-                fh.write(url + "\n")
+            try:  # one name the file system refuses must not stop the rest
+                os.makedirs(os.path.dirname(full), exist_ok=True)
+                with open(full, "w", encoding="utf-8") as fh:
+                    fh.write(url + "\n")
+            except OSError as e:
+                failed.append(f"{rel} ({e.strerror or type(e).__name__})")
+                continue
             written[rel] = url
             added += 1
+    if failed:
+        log(f"STRM export: {len(failed)} files not written, first: {failed[0]}")
     for rel in [r for r in written if r not in want]:
         full = _inside(root, rel)
         try:
@@ -2440,6 +2499,9 @@ class Collections:
         for g in groups.values():
             g["items"], g["kind"] = [], kind
         now, tops = time.time(), []
+        with S.lock:  # a show is new when an episode is: the source's date of its newest episode
+            newest = {sid: max((e.get("added") or 0 for e in v.get("eps") or []), default=0)
+                      for sid, v in S.series_info.items()} if kind == "series" else {}
         for it in items:
             if not S.selected(kind, it):
                 continue
@@ -2451,7 +2513,7 @@ class Collections:
                     groups[cid]["items"].append(it)
             if f"wl:{kind}" in groups and WL.has(kind, it):
                 groups[f"wl:{kind}"]["items"].append(it)
-            added = it.get("added") or 0
+            added = max(it.get("added") or 0, newest.get(str(it["id"]), 0))
             if "auto:new_movies" in groups and added > now - self.NEW_DAYS * 86400:
                 groups["auto:new_movies"]["items"].append(it)
             if "auto:new_episodes" in groups and added > now - self.EPISODE_DAYS * 86400:
@@ -2550,7 +2612,8 @@ class Collections:
 
     def titles(self, cid):
         """The titles of one collection for its edit panel: one entry per title, newest first."""
-        kind = cid.split(":")[1] if cid.startswith("wl:") else "series" if cid == "auto:new_episodes" else \
+        kind = cid.split(":")[1] if cid.startswith("wl:") else \
+            self.AUTO[cid[5:]][0] if cid.startswith("auto:") and cid[5:] in self.AUTO else \
             C.collection_custom.get(cid, {}).get("kind") or cid.split(":")[0]
         if kind not in ("movie", "series"):
             raise KeyError(cid)
@@ -3849,6 +3912,11 @@ def title_details(kind, key):
     return d
 
 
+def cat_name(names, cid):
+    """A category's name; the source sent none for it, or none at all for the title."""
+    return names.get(cid) or ("No category" if cid in ("", "None") else f"Category {cid}")
+
+
 def api_get(name, q):
     if name == "status":
         return status()
@@ -3874,10 +3942,10 @@ def api_get(name, q):
                 ids = set(names) | set(counts)
                 if C.mode == "selected":
                     on = {str(x) for x in C.included_categories.get(kind, [])}
-                    rows = [{"id": i, "name": names.get(i, i), "count": counts.get(i, 0), "on": i in on} for i in ids]
+                    rows = [{"id": i, "name": cat_name(names, i), "count": counts.get(i, 0), "on": i in on} for i in ids]
                 else:
                     off = {str(x) for x in C.disabled_categories.get(kind, [])}
-                    rows = [{"id": i, "name": names.get(i, i), "count": counts.get(i, 0), "on": i not in off} for i in ids]
+                    rows = [{"id": i, "name": cat_name(names, i), "count": counts.get(i, 0), "on": i not in off} for i in ids]
                 coll = {str(x) for x in C.collection_categories.get(kind, [])}
                 for r in rows:
                     r["coll"] = r["id"] in coll
@@ -3919,7 +3987,7 @@ def api_get(name, q):
                 key = S.title_key(kind, it)
                 title, year = title_year(it["name"], it.get("year"), S.strip_re)
                 disp = base_name(title, year)
-                if needle and needle not in disp.lower() and needle not in it["name"].lower():
+                if needle and needle not in disp.lower() and needle not in str(it.get("name") or "").lower():
                     continue
                 g = groups.setdefault(key, {"key": key, "title": title, "year": year, "label": disp,
                                             "category": names.get(str(it.get("cat")), ""),

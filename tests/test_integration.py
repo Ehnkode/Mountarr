@@ -43,6 +43,7 @@ class AppCase(unittest.TestCase):
         H.busy_ids, H.sizes = set(), {}
         H.stalled_until, H.requests, H.posts = 0.0, [], []
         H.colls, H.plex_calls, H.jf_colls, H.jf_calls = {}, [], {}, []
+        H.patchy = False
         self.mock = mock_xtream.start()
         self.data = tempfile.mkdtemp()
         self.start_app()
@@ -561,6 +562,38 @@ class TestWebUI(AppCase):
         self.api("collections", {"id": cid, "delete": True})
         self.assertEqual(self.api("custom_collections"), {})
         self.wait_for(lambda: not H.colls)
+
+    def test_patchy_source_data(self):
+        """A raw provider: broken entries, no names, long names, odd extensions, episodes without numbers."""
+        self.stop_app()
+        H = mock_xtream.MockHandler
+        H.patchy = True
+        strm = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, strm, True)
+        self.start_app(STRM_ENABLED="true", STRM_DIR=strm, DATA_DIR=tempfile.mkdtemp(dir=self.data))
+        self.wait_for(lambda: self.status()["movies"] == 6 and self.status()["series_info_loaded"] == 2)
+        self.wait_sizes(11)
+        movies = {i["key"]: i for i in self.api("titles?kind=movie&q=zzz&limit=200")["items"]} or \
+            {i["key"]: i for i in self.api("titles?kind=movie&limit=200")["items"]}  # search with nameless titles
+        self.assertIn("m:unknown", movies)
+        self.assertEqual(movies["m:unknown"]["rating"], 8.5)
+        self.assertGreater(movies["m:unknown"]["added"], time.time() - 86400)
+        long = next(k for k in movies if k.startswith("m:a very long title"))
+        path = self.api("title?kind=movie&key=" + urllib.parse.quote(long))["files"][0]["path"]
+        self.assertTrue(path.endswith(".mkv"))
+        self.assertTrue(all(len(p.encode()) < 255 for p in path.split("/")))
+        cats = {r["id"]: r["name"] for r in self.api("categories")["movie"]}
+        self.assertEqual((cats["99"], cats[""]), ("Category 99", "No category"))
+        d = self.api("title?kind=series&key=" + urllib.parse.quote("s:raw show"))
+        self.assertEqual(sorted((e["s"], e["e"]) for e in d["eps"]), [(2, 1), (2, 2), (2, 5)])
+        self.wait_for(lambda: sum(len(f) for _, _, f in os.walk(strm)) == 12)  # the unreachable movie too
+        # the collection windows of the automatic collections open
+        self.api("collections", {"id": "auto:new_movies", "on": True})
+        self.api("collections", {"id": "auto:top_movies", "on": True})
+        self.api("collections", {"id": "auto:new_episodes", "on": True})
+        self.assertIn("m:unknown", [i["key"] for i in self.api("collection?id=auto:new_movies")["items"]])
+        self.assertIn("m:unknown", [i["key"] for i in self.api("collection?id=auto:top_movies")["items"]])
+        self.assertIn("s:raw show", [i["key"] for i in self.api("collection?id=auto:new_episodes")["items"]])
 
     def test_title_details_collection_page_and_play(self):
         self.wait_sizes(6)

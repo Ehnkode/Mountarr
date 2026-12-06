@@ -288,3 +288,42 @@ class TestEpisodeNames(unittest.TestCase):
         self.assertEqual(len(info), 3)
         self.assertEqual(M.episode_info([{"id": 1, "title": "x"}])["1"]["title"], "x")
         self.assertEqual(M.episode_info(None), {})
+
+
+class TestPatchySourceData(unittest.TestCase):
+    """What a provider without Dispatcharr in front often sends."""
+
+    def test_extension(self):
+        self.assertEqual(M.ext_of("mkv?token=abc"), "mkv")
+        self.assertEqual(M.ext_of(".MKV"), "mkv")
+        self.assertEqual(M.ext_of(None), "mp4")
+        self.assertEqual(M.ext_of(""), "mp4")
+
+    def test_rating(self):
+        self.assertEqual(M.rating_of("8,5"), 8.5)
+        self.assertEqual(M.rating_of("85"), 8.5)
+        self.assertEqual(M.rating_of("", 4.6), 9.2)
+        self.assertEqual(M.rating_of("7.4", 2), 7.4)
+        self.assertIsNone(M.rating_of("0"))
+        self.assertIsNone(M.rating_of("N/A", None))
+
+    def test_dates(self):
+        self.assertEqual(M.to_ts("1700000000"), 1700000000)
+        self.assertEqual(M.to_ts("2023-11-14 22:13:20"), 1700000000 - 20)
+        self.assertEqual(M.to_ts("2023-11-14"), 1699920000)
+        self.assertIsNone(M.to_ts(str(int(time.time()) + 10 * 365 * 86400)))  # years ahead: unknown
+        self.assertIsNone(M.to_ts("gestern"))
+        self.assertLessEqual(M.to_ts(int(time.time()) + 600), time.time())
+
+    def test_numbers(self):
+        self.assertEqual([M.num_of(v) for v in (3, "3", "E03", "1.0", "Staffel 2", "", None, -1)],
+                         [3, 3, 3, 1, 2, None, None, None])
+
+    def test_long_and_empty_names(self):
+        title, _ = M.title_year("Ein sehr langer Titel " * 20 + "(2001)")
+        self.assertLessEqual(len(title.encode()), M.MAX_TITLE_BYTES)
+        title, _ = M.title_year("Ä" * 200)
+        self.assertLessEqual(len(title.encode()), M.MAX_TITLE_BYTES)
+        title.encode().decode()  # not cut inside a character
+        self.assertEqual(M.title_year(None), ("Unknown", None))
+        self.assertEqual(M.title_year("..."), ("Unknown", None))
