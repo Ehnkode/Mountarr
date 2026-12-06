@@ -108,6 +108,7 @@ class Config:
         self.collection_watchlist_title = _env("COLLECTION_WATCHLIST_TITLE", "On my watchlist")
         self.collection_auto = []   # collections built from the source's data: new_movies, top_movies, new_episodes
         self.collection_names = {}  # collection id -> title shown in Plex instead of the default
+        self.collection_custom = {}  # "my:<n>" -> {"title", "kind", "on", "keys": [title keys]}, made in the UI
         self.list_unknown_size = _env_bool("LIST_UNKNOWN_SIZE", False)
 
         self.catalog_refresh_h = float(_env("CATALOG_REFRESH_HOURS", "6"))
@@ -174,6 +175,7 @@ class Config:
         "collection_watchlist_title": ("collection_watchlist_title", str, None),
         "collection_auto": ("collection_auto", list, None),
         "collection_names": ("collection_names", dict, None),
+        "collection_custom": ("collection_custom", dict, None),
         "catalog_refresh_hours": ("catalog_refresh_h", float, None),
         "connection_limit": ("connection_limit", int, None), "probe_workers": ("probe_workers", int, None),
         "probe_delay_seconds": ("probe_delay", float, None),
@@ -2306,7 +2308,7 @@ class Collections:
     def enabled():
         return bool(C.plex_url and C.plex_token and (
             any(C.collection_categories.get(k) for k in ("movie", "series")) or C.collection_watchlist
-            or C.collection_auto))
+            or C.collection_auto or any(c.get("on", True) for c in C.collection_custom.values())))
 
     @staticmethod
     def group_key(name):
@@ -2338,6 +2340,13 @@ class Collections:
         for aid, (k, title) in self.AUTO.items():
             if k == kind and (aid in auto or everything):
                 groups[f"auto:{aid}"] = {"default": title, "source": [], "cats": [], "on": aid in auto}
+        mine = {}  # title key -> our own collections it is in
+        for cid, c in C.collection_custom.items():
+            if c.get("kind") == kind and (c.get("on", True) or everything):
+                groups[cid] = {"default": c.get("title") or cid, "source": ["Your pick"], "cats": [],
+                               "on": c.get("on", True)}
+                for k in c.get("keys") or []:
+                    mine.setdefault(k, []).append(cid)
         for g in groups.values():
             g["items"], g["kind"] = [], kind
         now, tops = time.time(), []
@@ -2347,6 +2356,9 @@ class Collections:
             cid = catmap.get(str(it.get("cat")))
             if cid:
                 groups[cid]["items"].append(it)
+            if mine:
+                for cid in mine.get(S.title_key(kind, it), ()):
+                    groups[cid]["items"].append(it)
             if f"wl:{kind}" in groups and WL.has(kind, it):
                 groups[f"wl:{kind}"]["items"].append(it)
             added = it.get("added") or 0
@@ -2437,16 +2449,53 @@ class Collections:
                     continue  # no watchlist set up
                 rows.append({"id": cid, "kind": kind, "title": g["title"], "default": g["default"],
                              "source": g["source"], "on": g["on"], "auto": cid.startswith("auto:"),
+                             "own": cid.startswith("my:"),
                              "titles": len({S.title_key(kind, it) for it in g["items"]}),
                              "in_plex": self.counts.get(cid) if cid in self.mine else None})
-        rank = {"wl": 1, "auto": 2}  # categories first, then the watchlist and the automatic ones
+        rank = {"my": 1, "wl": 2, "auto": 3}  # categories, own collections, watchlist, automatic ones
         rows.sort(key=lambda r: (rank.get(r["id"].split(":")[0], 0), r["kind"] != "movie", r["title"].casefold()))
         return rows
 
     def change(self, cid, body):
-        """Rename a collection or switch it on/off from the settings page."""
+        """Rename a collection or switch it on/off from the settings page; make, fill and delete our
+        own collections. Returns the collection id."""
+        if "create" in body:  # {"create": {"title", "kind"}}
+            c = body["create"] if isinstance(body["create"], dict) else {}
+            title = str(c.get("title") or "").strip()[:120]
+            kind = "series" if c.get("kind") == "series" else "movie"
+            if not title:
+                raise ValueError("a collection needs a name")
+            n = 1 + max([int(k[3:]) for k in C.collection_custom if k[3:].isdigit()] or [0])
+            cid = f"my:{n}"
+            C.collection_custom = dict(C.collection_custom, **{cid: {"title": title, "kind": kind, "on": True,
+                                                                     "keys": []}})
+        if cid.startswith("my:"):
+            custom = {k: dict(v) for k, v in C.collection_custom.items()}
+            c = custom.get(cid)
+            if c is None:
+                raise KeyError(cid)
+            keys = list(c.get("keys") or [])
+            if body.get("add") and body["add"] not in keys:
+                keys.append(str(body["add"]))
+            if body.get("remove") in keys:
+                keys.remove(body["remove"])
+            if isinstance(body.get("keys"), list):  # the whole selection from the poster browser
+                keys = list(dict.fromkeys(str(k) for k in body["keys"]))
+            c["keys"] = keys
+            if str(body.get("title") or "").strip():
+                c["title"] = str(body["title"]).strip()[:120]
+                body = {k: v for k, v in body.items() if k != "title"}
+            if "on" in body:
+                c["on"] = bool(body["on"])
+                body = {k: v for k, v in body.items() if k != "on"}
+            if body.get("delete"):
+                del custom[cid]
+                names = dict(C.collection_names)
+                names.pop(cid, None)
+                C.collection_names = names
+            C.collection_custom = custom
         kind = cid.split(":")[1] if cid.startswith("wl:") else cid.split(":")[0]
-        if "title" in body:
+        if "title" in body and not cid.startswith("my:"):
             names = dict(C.collection_names)
             t = str(body.get("title") or "").strip()[:120]
             if t:
@@ -2470,6 +2519,7 @@ class Collections:
                     C.collection_categories = dict(C.collection_categories, **{kind: sorted(lst)})
         save_settings()
         self.wake.set()
+        return cid
 
     def _uri(self, machine, keys):
         return f"server://{machine}/com.plexapp.plugins.library/library/metadata/{','.join(keys)}"
@@ -3358,6 +3408,9 @@ def api_get(name, q):
         out["mode"] = C.mode
         out["plex"] = bool(C.plex_url and C.plex_token)
         return out
+    if name == "custom_collections":  # our own collections, for the poster browser
+        return {cid: {"title": c.get("title"), "kind": c.get("kind"), "keys": c.get("keys") or []}
+                for cid, c in C.collection_custom.items()}
     if name == "logs":
         after = int(q.get("after", 0) or 0)
         with _log_lock:
@@ -3469,8 +3522,7 @@ def api_post(name, body):
         _mark_changed()
         return {"ok": True}
     if name == "collections":
-        COL.change(str(body.get("id")), body)
-        return {"ok": True}
+        return {"ok": True, "id": COL.change(str(body.get("id")), body)}
     if name == "titles":
         key, action = str(body.get("key")), body.get("action")
         if action == "retry":

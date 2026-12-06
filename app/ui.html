@@ -191,6 +191,22 @@
   .col-row .col-meta { grid-column: 1; color: var(--dim); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .col-row .switch { grid-column: 2; grid-row: 1 / 3; }
   .col-row.off input.col-name { color: var(--muted); }
+  .col-row .col-end { grid-column: 2; grid-row: 1 / 3; display: flex; align-items: center; gap: 10px; }
+  .col-del { background: none; border: 0; color: var(--dim); cursor: pointer; font-size: 16px; padding: 2px 6px; border-radius: 6px; }
+  .col-del:hover { color: var(--bad); background: var(--bad-soft); }
+  .col-new { display: flex; gap: 10px; align-items: center; margin-bottom: 16px; flex-wrap: wrap; }
+  .col-new input { flex: 1; min-width: 160px; }
+  .selecting .pc { cursor: pointer; } .selecting .pc .ov, .selecting .pc .rate { display: none; }
+  .pc .chk { display: none; position: absolute; top: 8px; right: 8px; z-index: 3; width: 22px; height: 22px; border-radius: 50%; background: rgba(0,0,0,.5); border: 2px solid rgba(255,255,255,.85); color: #fff; font-size: 13px; font-weight: 700; align-items: center; justify-content: center; }
+  .selecting .pc .chk { display: flex; }
+  .pc.sel .chk { background: var(--accent); border-color: var(--accent); }
+  .pc.sel .art { outline: 3px solid var(--accent); outline-offset: 2px; }
+  #selbar select { max-width: 220px; } #selbar input { width: 200px; }
+  #cmenu { position: fixed; z-index: 20; background: var(--panel2); border: 1px solid var(--line2); border-radius: 12px; padding: 6px; width: 230px; box-shadow: 0 14px 40px rgba(0,0,0,.55); }
+  #cmenu button { display: flex; gap: 8px; width: 100%; text-align: left; background: none; border: 0; color: var(--text); padding: 7px 10px; border-radius: 8px; cursor: pointer; font: inherit; font-size: 13px; }
+  #cmenu button:hover { background: rgba(255,255,255,.07); }
+  #cmenu button i { width: 14px; font-style: normal; color: var(--accent); flex: none; }
+  #cmenu input { width: 100%; margin-top: 4px; font-size: 13px; padding: 7px 10px; }
 
   /* settings */
   .settings { display: grid; grid-template-columns: 200px minmax(0, 720px); gap: 24px; align-items: start; }
@@ -347,9 +363,13 @@
         <option value="failed">Unreachable at the source</option>
       </select>
       <select id="f-sort"><option value="added">Newest first</option><option value="title">A–Z</option><option value="rating">Top rated</option></select>
+      <button type="button" class="btn" id="sel-toggle">Select titles</button>
     </div>
     <div class="posters" id="grid"></div>
     <div class="more"><button class="btn" id="more">Load more</button></div>
+    <div class="savebar" id="selbar"><span class="small" id="sel-count"></span>
+      <select id="sel-target"></select><input type="text" id="sel-new" placeholder="Name of the new collection" spellcheck="false">
+      <button type="button" class="btn" id="sel-cancel">Cancel</button><button type="button" class="btn primary" id="sel-save">Save</button></div>
   </section>
 
   <!-- LIBRARY RULES -->
@@ -483,6 +503,9 @@
           <h3>Plex collections</h3>
           <p class="hint" style="margin:0 0 12px">Kept up to date every hour. Categories become collections under Library rules. Click a name to rename it, the same name twice makes one collection.</p>
           <div class="col-list" id="col-list"></div>
+          <div class="col-new" id="col-new"><input type="text" id="col-new-name" placeholder="New collection" spellcheck="false">
+            <div class="seg" id="col-new-kind"><button type="button" data-kind="movie" class="on">Movies</button><button type="button" data-kind="series">TV shows</button></div>
+            <button type="button" class="btn" id="col-new-add">Add</button></div>
           <div class="field inline"><label>Status<span class="hint" id="col-state"></span></label>
             <button type="button" class="btn" id="col-now">Update now</button></div>
         </div>
@@ -575,13 +598,14 @@ function card(t, kind) {
   // only the pick that does something in the current mode: Include with "Only what I pick", else Exclude
   const picking = curMode === 'selected';
   const pick = t.picked === (picking ? 'include' : 'exclude') ? t.picked : '';
-  return `<div class="pc" data-key="${esc(t.key)}" data-kind="${kind}"><div class="art">
+  return `<div class="pc ${selecting && selKeys.has(t.key) ? 'sel' : ''}" data-key="${esc(t.key)}" data-kind="${kind}"><div class="art"><span class="chk">✓</span>
       <div class="ph" style="--h:${hue(t.title)}"><span>${esc(t.title)}</span></div>${art}
       <span class="badge ${st[0]}">${st[1]}</span>${t.rating ? `<span class="rate">★ ${t.rating}</span>` : ''}
       ${pick ? `<div class="pick-flag ${pick}">${pick === 'include' ? 'Included' : 'Excluded'}</div>` : ''}
       <div class="ov"><div class="cat">${esc(t.category)}</div>
         ${picking ? `<button class="inc ${pick ? 'sel' : ''}" data-pick="${pick ? 'reset' : 'include'}">${pick ? '✓ Included' : 'Include'}</button>`
           : `<button class="exc ${pick ? 'sel' : ''}" data-pick="${pick ? 'reset' : 'exclude'}">${pick ? '✕ Excluded' : 'Exclude'}</button>`}
+        <button data-addcoll="1">+ Collection</button>
         ${t.failed ? '<button data-retry="1">↻ Retry now</button>' : ''}</div>
     </div><div class="meta"><div class="t" title="${esc(t.label)}">${esc(t.title)}</div><div class="y">${esc(sub)}</div></div></div>`;
 }
@@ -606,6 +630,48 @@ document.addEventListener('click', async e => {
   try { const r = await api('titles', {key: t.key, action: 'retry'}); t.failed = 0; pc.outerHTML = card(t, kind);
         toast(r.retrying ? 'Looking it up again now' : 'Nothing to retry'); }
   catch (err) { b.disabled = false; toast('Error: ' + err.message); }
+});
+// own collections: add the title from its poster
+let CUSTOM = null;
+function closeMenu() { const m = $('#cmenu'); if (m) m.remove(); }
+async function drawMenu(m, kind, key) {
+  if (!CUSTOM) CUSTOM = await api('custom_collections');
+  const mine = Object.entries(CUSTOM).filter(([, c]) => c.kind === kind);
+  m.innerHTML = mine.map(([id, c]) => `<button type="button" data-cm="${esc(id)}"><i>${c.keys.includes(key) ? '✓' : ''}</i>${esc(c.title)}</button>`).join('')
+    + `<input type="text" id="cm-new" placeholder="New collection" spellcheck="false">`;
+}
+document.addEventListener('click', async e => {
+  const b = e.target.closest('button[data-addcoll]');
+  if (!b) { if (!e.target.closest('#cmenu')) closeMenu(); return; }
+  e.stopPropagation();
+  closeMenu();
+  const pc = b.closest('.pc'), kind = pc.dataset.kind, key = pc.dataset.key;
+  const m = document.createElement('div'); m.id = 'cmenu'; m.dataset.kind = kind; m.dataset.key = key;
+  document.body.appendChild(m);
+  await drawMenu(m, kind, key);
+  const r = b.getBoundingClientRect();
+  m.style.left = Math.max(8, Math.min(r.left, innerWidth - m.offsetWidth - 8)) + 'px';
+  m.style.top = (r.bottom + m.offsetHeight + 8 > innerHeight ? r.top - m.offsetHeight - 6 : r.bottom + 6) + 'px';
+  if (!Object.values(CUSTOM).some(c => c.kind === kind)) m.querySelector('input').focus();
+});
+document.addEventListener('click', async e => {
+  const b = e.target.closest('#cmenu button[data-cm]'); if (!b) return;
+  const m = $('#cmenu'), key = m.dataset.key, c = CUSTOM[b.dataset.cm], has = c.keys.includes(key);
+  try { await api('collections', {id: b.dataset.cm, [has ? 'remove' : 'add']: key}); } catch (err) { return toast('Error: ' + err.message); }
+  c.keys = has ? c.keys.filter(k => k !== key) : c.keys.concat(key);
+  toast(has ? `Removed from ${c.title}` : `Added to ${c.title}`);
+  drawMenu(m, m.dataset.kind, key);
+});
+document.addEventListener('keydown', async e => {
+  if (e.key === 'Escape') return closeMenu();
+  if (e.key !== 'Enter' || e.target.id !== 'cm-new') return;
+  const m = $('#cmenu'), v = e.target.value.trim(); if (!v) return;
+  try {
+    const r = await api('collections', {create: {title: v, kind: m.dataset.kind}});
+    await api('collections', {id: r.id, add: m.dataset.key});
+  } catch (err) { return toast('Error: ' + err.message); }
+  CUSTOM = null; toast(`Added to ${v}`);
+  drawMenu(m, m.dataset.kind, m.dataset.key);
 });
 $('#show-failed').addEventListener('click', () => { $('#f-filter').value = 'failed'; show('movie'); });
 
@@ -712,6 +778,7 @@ let bKind = 'movie', bOff = 0, bTotal = 0, catsCache = null;
 const PAGE = 60;
 async function openBrowse(kind) {
   if (bKind !== kind) { $('#q').value = ''; $('#f-cat').value = ''; }
+  if (selecting) stopSelect();
   bKind = kind;
   $('#b-title').textContent = kind === 'series' ? 'Series' : 'Movies';
   $('#q').placeholder = kind === 'series' ? 'Search series…' : 'Search movies…';
@@ -734,6 +801,54 @@ async function loadPage(append) {
   $('#more').style.display = bOff + PAGE < bTotal ? '' : 'none';
 }
 function refreshBrowse() { bOff = 0; loadPage(false); }
+// select mode: click posters, then save them as a collection (new or existing)
+let selecting = false, selKeys = new Set();
+async function startSelect() {
+  selecting = true; selKeys = new Set(); CUSTOM = await api('custom_collections');
+  const mine = Object.entries(CUSTOM).filter(([, c]) => c.kind === bKind);
+  $('#sel-target').innerHTML = '<option value="">New collection</option>'
+    + mine.map(([id, c]) => `<option value="${esc(id)}">${esc(c.title)}</option>`).join('');
+  $('#sel-new').style.display = ''; $('#sel-new').value = '';
+  $('#grid').classList.add('selecting'); $('#selbar').classList.add('show');
+  $('#sel-toggle').classList.add('primary');
+  selDraw();
+}
+function stopSelect() {
+  selecting = false; $('#grid').classList.remove('selecting'); $('#selbar').classList.remove('show');
+  $('#sel-toggle').classList.remove('primary');
+  $$('#grid .pc.sel').forEach(p => p.classList.remove('sel'));
+}
+function selDraw() {
+  $('#sel-count').textContent = `${fmt(selKeys.size)} selected – click posters to add or remove`;
+  $$('#grid .pc').forEach(p => p.classList.toggle('sel', selKeys.has(p.dataset.key)));
+}
+$('#sel-toggle').addEventListener('click', () => selecting ? stopSelect() : startSelect());
+$('#sel-cancel').addEventListener('click', stopSelect);
+$('#grid').addEventListener('click', e => {
+  if (!selecting) return;
+  const pc = e.target.closest('.pc'); if (!pc) return;
+  e.preventDefault(); e.stopPropagation();
+  const k = pc.dataset.key;
+  if (selKeys.has(k)) selKeys.delete(k); else selKeys.add(k);
+  selDraw();
+}, true);
+$('#sel-target').addEventListener('change', () => {
+  const id = $('#sel-target').value;
+  $('#sel-new').style.display = id ? 'none' : '';
+  if (id) CUSTOM[id].keys.forEach(k => selKeys.add(k));  // what is in it already shows as picked
+  selDraw();
+});
+$('#sel-save').addEventListener('click', async () => {
+  let id = $('#sel-target').value;
+  const name = id ? CUSTOM[id].title : $('#sel-new').value.trim();
+  if (!name) return toast('Give the new collection a name');
+  try {
+    if (!id) id = (await api('collections', {create: {title: name, kind: bKind}})).id;
+    await api('collections', {id, keys: [...selKeys]});
+  } catch (err) { return toast('Error: ' + err.message); }
+  CUSTOM = null; stopSelect();
+  toast(`${name}: ${fmt(selKeys.size)} titles, in Plex within a minute`);
+});
 let qT;
 $('#q').addEventListener('input', () => { clearTimeout(qT); qT = setTimeout(refreshBrowse, 280); });
 ['#f-cat', '#f-filter', '#f-sort'].forEach(s => $(s).addEventListener('change', refreshBrowse));
@@ -835,14 +950,35 @@ function colState(d) {
 }
 const COL_INFO = {'wl:movie': 'Watchlist', 'wl:series': 'Watchlist', 'auto:new_movies': 'Added at the source in the last 30 days',
   'auto:top_movies': 'The 100 best rated', 'auto:new_episodes': 'New episodes in the last 14 days'};
+const colSource = r => r.own ? (r.titles ? 'Your pick' : 'Add titles with + Collection in ' + (r.kind === 'movie' ? 'Movies' : 'Series')) : COL_INFO[r.id] || r.source;
 function colList(d) {
   const rows = (d._readonly.collections || {}).list || [];
   $('#col-list').innerHTML = rows.map(r => `<div class="col-row ${r.on ? '' : 'off'}">
     <input type="text" class="col-name" data-id="${esc(r.id)}" data-default="${esc(r.default)}" value="${esc(r.title)}" placeholder="${esc(r.default)}" spellcheck="false">
-    <span class="col-meta">${esc([r.kind === 'movie' ? 'Movies' : 'TV shows', COL_INFO[r.id] || r.source,
-      r.on || r.titles ? fmt(r.titles) + (r.titles === 1 ? ' title' : ' titles') : '', r.in_plex != null ? fmt(r.in_plex) + ' in Plex' : ''].filter(Boolean).join(' · '))}</span>
-    <label class="switch"><input type="checkbox" data-col="${esc(r.id)}" ${r.on ? 'checked' : ''}><i></i></label></div>`).join('');
+    <span class="col-meta">${esc([r.kind === 'movie' ? 'Movies' : 'TV shows', colSource(r),
+      (r.on && !r.own) || r.titles ? fmt(r.titles) + (r.titles === 1 ? ' title' : ' titles') : '', r.in_plex != null ? fmt(r.in_plex) + ' in Plex' : ''].filter(Boolean).join(' · '))}</span>
+    <span class="col-end">${r.own ? `<button type="button" class="col-del" data-del="${esc(r.id)}" title="Delete">✕</button>` : ''}
+    <label class="switch"><input type="checkbox" data-col="${esc(r.id)}" ${r.on ? 'checked' : ''}><i></i></label></span></div>`).join('');
 }
+$('#col-list').addEventListener('click', async e => {
+  const b = e.target.closest('[data-del]'); if (!b) return;
+  await api('collections', {id: b.dataset.del, delete: true}); toast('Collection deleted');
+  const d = await api('settings'); colList(d);
+});
+let newKind = 'movie';
+$$('#col-new-kind button').forEach(b => b.addEventListener('click', () => {
+  newKind = b.dataset.kind; $$('#col-new-kind button').forEach(x => x.classList.toggle('on', x === b));
+}));
+async function addCollection() {
+  const v = $('#col-new-name').value.trim(); if (!v) return;
+  await api('collections', {create: {title: v, kind: newKind}});
+  $('#col-new-name').value = ''; CUSTOM = null;
+  toast(`Collection added – fill it with + Collection in ${newKind === 'movie' ? 'Movies' : 'Series'}`);
+  const d = await api('settings'); colList(d);
+}
+$('#col-new-add').addEventListener('click', addCollection);
+$('#col-new').addEventListener('input', e => e.stopPropagation());
+$('#col-new-name').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addCollection(); } });
 $('#col-list').addEventListener('input', e => e.stopPropagation());  // not part of the settings form
 $('#col-list').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); } });
 $('#col-list').addEventListener('change', async e => {

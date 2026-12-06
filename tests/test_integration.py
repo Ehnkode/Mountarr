@@ -517,6 +517,33 @@ class TestWebUI(AppCase):
         self.assertEqual(self.api("settings")["collection_categories"]["movie"], [])
         self.wait_for(lambda: [c["title"] for c in H.colls.values()] == ["Top rated"])
 
+    def test_own_collections(self):
+        self.wait_sizes(6)
+        self.stop_app()
+        H = mock_xtream.MockHandler
+        mock = f"http://127.0.0.1:{self.mock.server_port}"
+        self.start_app(PLEX_URL=mock, PLEX_TOKEN="plextok", PLEX_LIBRARY_PATH="/x",
+                       PLEX_SECTION_MOVIES="1", PLEX_SECTION_SERIES="2")
+        cid = self.api("collections", {"create": {"title": "Sunday", "kind": "movie"}})["id"]
+        self.assertEqual(cid, "my:1")
+        key = self.api("titles?kind=movie&q=other")["items"][0]["key"]
+        self.api("collections", {"id": cid, "add": key})
+        self.assertEqual(self.api("custom_collections")[cid]["keys"], [key])
+        self.wait_for(lambda: [(c["title"], c["items"]) for c in H.colls.values()] == [("Sunday", {"502"})])
+        self.api("collections", {"id": cid, "title": "Sunday night"})
+        self.api("action", {"action": "collections"})
+        self.wait_for(lambda: [c["title"] for c in H.colls.values()] == ["Sunday night"])
+        rows = {r["id"]: r for r in self.api("settings")["_readonly"]["collections"]["list"]}
+        self.assertTrue(rows[cid]["own"])
+        self.assertEqual(rows[cid]["titles"], 1)
+        keys = [t["key"] for t in self.api("titles?kind=movie")["items"]]
+        self.api("collections", {"id": cid, "keys": keys + keys[:1]})  # a whole selection at once
+        self.assertEqual(self.api("custom_collections")[cid]["keys"], keys)
+        self.wait_for(lambda: [c["items"] for c in H.colls.values()] == [{"501", "502"}])
+        self.api("collections", {"id": cid, "delete": True})
+        self.assertEqual(self.api("custom_collections"), {})
+        self.wait_for(lambda: not H.colls)
+
     def test_settings_roundtrip_and_secrets(self):
         s = self.api("settings")
         self.assertEqual(s["password"], "********")
