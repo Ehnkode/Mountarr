@@ -51,6 +51,8 @@ jobs:
             type=semver,pattern={{major}}.{{minor}}
             type=sha,format=short
       - uses: docker/build-push-action@v6
+        env:
+          DOCKER_BUILD_RECORD_RETENTION_DAYS: 7  # build record artifact, default 90 days
         with:
           context: .
           platforms: linux/amd64,linux/arm64,linux/arm/v7

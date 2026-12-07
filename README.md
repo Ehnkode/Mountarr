@@ -28,7 +28,7 @@ Media servers want files, an Xtream VOD catalog is a list of stream URLs. `.strm
 - **Web UI:** dashboard with live activity (what plays on which media server), poster browser with a detail window (series by season, every episode playable) and a pop-out player (plays what your browser can play, no transcoding), category rules grouped the way your source names them, settings with one page per topic, logs and update notice.
 - **Automatic scans** for Plex, Jellyfin and Emby, and a **.strm export** for Jellyfin, Emby and Kodi.
 
-## Quick start (Docker)
+## Docker Compose (any Linux)
 
 ```yaml
 services:
@@ -48,16 +48,29 @@ services:
       XTREAM_PASS: changeme
       UI_PASSWORD: changeme
       CONNECTION_LIMIT: "2"
+      # PUID: "1000"                    # owner of the mounted files (default 99:100)
+      # PGID: "1000"
     volumes:
       - ./data:/data
       - /mnt/mountarr:/mountarr:rshared  # the file tree appears in /mnt/mountarr/vod on the host
 ```
 
-The same image is also on Docker Hub as `ehnkode/mountarr`.
+The same image is also on Docker Hub as `ehnkode/mountarr`, for amd64, arm64 and armv7.
 
 Open `http://<host>:8899/ui`. The first catalog load takes a minute, and then sizes start coming in. Large catalogs take a while to probe completely (100k+ files can take a day or more), but titles appear in the tree as soon as their own size is known.
 
-Map `/mnt/mountarr` into your media server container with **rslave** propagation (`/mnt/mountarr:/mountarr:ro,rslave`) and add `/mountarr/vod/Movies` and `/mountarr/vod/TV Shows` as libraries. The media server can be started before or after Mountarr.
+Media server in a container: map `/mnt/mountarr` with **rslave** propagation (`/mnt/mountarr:/mountarr:ro,rslave`) and add `/mountarr/vod/Movies` and `/mountarr/vod/TV Shows` as libraries. Installed directly on the host: use `/mnt/mountarr/vod/Movies` and `/mnt/mountarr/vod/TV Shows`. The media server can be started before or after Mountarr.
+
+<details><summary>If the container doesn't start or the folder stays empty</summary>
+
+- **`... is not a shared mount`:** the host folder needs shared propagation. Most distributions with systemd (Debian, Ubuntu) have it, check with `findmnt -o PROPAGATION /`. Otherwise (Synology, hosts without systemd, some LXC containers) run this before starting Mountarr, and again after every reboot (e.g. from a boot script):
+  `sudo mount --bind /mnt/mountarr /mnt/mountarr && sudo mount --make-shared /mnt/mountarr`
+- **SELinux** (Fedora, RHEL): add `label=disable` to `security_opt`.
+- **Proxmox:** run Docker in a VM, or in an LXC container with `nesting=1,fuse=1`.
+- **Rootless Docker or Podman:** the mount can't reach the host. Use the .strm export.
+- **Docker Desktop (Mac, Windows):** the mount stays inside Docker's VM. Use the .strm export.
+
+</details>
 
 ## Unraid
 
@@ -121,6 +134,7 @@ Most settings can also be changed in the web UI. Saved UI settings (`/data/setti
 | `PLEX_SCAN_INTERVAL_MINUTES` / `PLEX_SCAN_DELAY_MINUTES` | `30` / `15` | Scan pacing |
 | `STRM_ENABLED`, `STRM_DIR`, `STRM_BASE_URL` | `false`, `/strm`, | .strm export |
 | `BUILTIN_MOUNT` | `true` | Mount the tree inside the container when `/mountarr` is mapped and `/dev/fuse` is available |
+| `PUID`, `PGID` | `99`, `100` | Owner of the files in the built-in mount (Unraid: nobody:users) |
 | `MOUNT_DIR` | `/mountarr` | Container folder for the built-in mount (the tree goes to `<MOUNT_DIR>/vod`) |
 | `MOUNT_HANG_SECONDS` | `60` | If the mount doesn't answer this long, rclone is stopped and the tree is mounted again |
 | `UPDATE_CHECK` | `true` | Ask GitHub twice a day for the latest version number and show a notice in the UI |
