@@ -67,8 +67,6 @@ Media server in a container: map `/mnt/mountarr` with **rslave** propagation (`/
   `sudo mount --bind /mnt/mountarr /mnt/mountarr && sudo mount --make-shared /mnt/mountarr`
 - **SELinux** (Fedora, RHEL): add `label=disable` to `security_opt`.
 - **Proxmox:** run Docker in a VM, or in an LXC container with `nesting=1,fuse=1`.
-- **Rootless Docker or Podman:** the mount can't reach the host. Use the .strm export.
-- **Docker Desktop (Mac, Windows):** the mount stays inside Docker's VM. Use the .strm export.
 
 </details>
 
