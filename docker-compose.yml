@@ -18,7 +18,11 @@ services:
       # MOVIES_DIR_NAME: Movies
       # SERIES_DIR_NAME: TV Shows
       # STRM_ENABLED: "true"                 # .strm files for Jellyfin / Emby / Kodi
+      # PUID: "1000"                         # owner of the mounted files (default 99:100)
+      # PGID: "1000"
     volumes:
       - ./data:/data
-      - /mnt/mountarr:/mountarr:rshared      # file tree in /mnt/mountarr/vod; map into Plex with :ro,rslave
+      # file tree in /mnt/mountarr/vod; map into Plex with :ro,rslave
+      # "not a shared mount": sudo mount --bind /mnt/mountarr /mnt/mountarr && sudo mount --make-shared /mnt/mountarr
+      - /mnt/mountarr:/mountarr:rshared
       # - /path/to/strm:/strm

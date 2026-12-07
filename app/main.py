@@ -90,6 +90,9 @@ class Config:
         # built-in rclone mount: used when MOUNT_DIR is mapped and /dev/fuse is available
         self.mount_dir = _env("MOUNT_DIR", "/mountarr").rstrip("/") or "/mountarr"
         self.builtin_mount = _env_bool("BUILTIN_MOUNT", True)
+        # owner of the files in the mount; 99:100 is nobody:users on Unraid
+        uid, gid = _env("PUID", "99"), _env("PGID", "100")
+        self.puid, self.pgid = (uid if uid.isdigit() else "99"), (gid if gid.isdigit() else "100")
 
         self.movies_dir = _env("MOVIES_DIR_NAME", "Movies")
         self.series_dir = _env("SERIES_DIR_NAME", "TV Shows")
@@ -2181,7 +2184,7 @@ class Mount:
         env = dict(os.environ, RCLONE_HTTP_URL=url, RCLONE_CONFIG="/dev/null",
                    RCLONE_RC_USER="mountarr", RCLONE_RC_PASS=self.rc[1])
         cmd = ["rclone", "mount", ":http:", self.point,
-               "--read-only", "--allow-other", "--uid", "99", "--gid", "100", "--umask", "002",
+               "--read-only", "--allow-other", "--uid", C.puid, "--gid", C.pgid, "--umask", "002",
                "--dir-cache-time", "10m", "--attr-timeout", "10m", "--poll-interval", "0",
                "--vfs-cache-mode", "off", "--buffer-size", "2M",
                "--vfs-read-chunk-size", "32M", "--vfs-read-chunk-size-limit", "512M",
