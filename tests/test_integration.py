@@ -742,6 +742,21 @@ class TestCatalogGuard(AppCase):
         self.api("titles", {"key": key, "action": "tmdb", "tmdb": ""})
         self.wait_for(lambda: ">Other Film (2019)/<" in self.movies_listing())
 
+    def test_tmdb_from_the_details(self):
+        """Dispatcharr leaves tmdb_id empty in the lists until a title's details were asked for."""
+        H = mock_xtream.MockHandler
+        self.stop_app()
+        H.patchy = True
+        self.start_app(TMDB_START_SECONDS="1", DATA_DIR=tempfile.mkdtemp(dir=self.data))
+        key = "m:other film (2019)"
+        self.wait_for(lambda: key not in [i["key"] for i in self.api("titles?kind=movie&filter=no_tmdb&limit=200")["items"]])
+        self.assertEqual(self.api("title?kind=movie&key=" + urllib.parse.quote(key))["tmdb"], "777")
+        self.wait_for(lambda: ">Other Film (2019)/<" in self.movies_listing())  # a found id never moves files
+        self.wait_for(lambda: "s:raw show" not in [i["key"] for i in self.api("titles?kind=series&filter=no_tmdb")["items"]])
+        asked = [r for r in H.requests if r[1] == "/player_api.php"]
+        time.sleep(3)  # each movie is asked once, not again and again
+        self.assertEqual(len([r for r in H.requests if r[1] == "/player_api.php"]), len(asked))
+
     def test_unreachable_list_with_reason(self):
         H = mock_xtream.MockHandler
         self.stop_app()

@@ -456,6 +456,16 @@ def version_label(raw_name):
     return clean(" ".join(parts)) if parts else ""
 
 
+def tmdb_any(item):
+    """The TMDB id from the catalog list, by hand, or found in the title's details (tmdb_x).
+    Only the first two go into folder names, so a found id never moves files."""
+    for t in (item.get("tmdb"), item.get("tmdb_x")):
+        t = str(t or "").strip()
+        if t.isdigit() and t != "0":
+            return t
+    return ""
+
+
 def tmdb_tag(item):
     if not C.add_tmdb_tag:
         return ""
@@ -1656,7 +1666,7 @@ class Watchlist:
     def has(self, kind, item, key=None):
         if not (self.tmdb["movie"] or self.tmdb["series"] or self.keys):
             return False
-        t = str(item.get("tmdb") or "").strip()
+        t = tmdb_any(item)
         if t and t in self.tmdb[kind]:
             return True
         return (key or S.title_key(kind, item)) in self.keys
@@ -1797,6 +1807,7 @@ class State:
         self.sizes = {}         # "m<id>" / "e<id>" / "p:<path>" -> bytes
         self.failures = {}      # key -> [last_ts, count]
         self.fail_reason = {}   # key -> why the last lookup failed ("HTTP 404", "timeout", ...)
+        self.tmdb_found = {}    # "m<id>" / "s<id>" -> [ts, TMDB id or ""] from the title's details
         self.last_catalog = 0.0
         self.last_error = ""
         self.files = {}         # path -> {key,url,mtime}
@@ -1838,6 +1849,7 @@ class State:
                              if isinstance(v, list) and len(v) == 2}
             self.categories = d.get("categories", self.categories)
             self.cat_changes = d.get("cat_changes") or {}
+            self.tmdb_found = d.get("tmdb_found") or {}
             self.fail_reason = {k: v for k, v in (d.get("fail_reason") or {}).items() if k in self.failures}
             log(f"State loaded: {len(self.movies)} movies, {len(self.series)} series, "
                 f"{sum(1 for k in self.sizes if not k.startswith('p:'))} known sizes")
@@ -1858,7 +1870,8 @@ class State:
                  "failures": dict(self.failures), "last_catalog": self.last_catalog,
                  "categories": {k: dict(v) for k, v in self.categories.items()},
                  "cat_changes": json.loads(json.dumps(self.cat_changes)),
-                 "fail_reason": {k: v for k, v in self.fail_reason.items() if k in self.failures}}
+                 "fail_reason": {k: v for k, v in self.fail_reason.items() if k in self.failures},
+                 "tmdb_found": dict(self.tmdb_found)}
             self.dirty_state = False
         os.makedirs(C.data_dir, exist_ok=True)
         write_json(C.state_file, d, backup=True, separators=(",", ":"))
@@ -1895,6 +1908,9 @@ class State:
                 t = t or it["tmdb0"]
                 if it.get("tmdb") != t:
                     it["tmdb"] = t
+                x = (self.tmdb_found.get(kind[0] + str(it["id"])) or [0, ""])[1]
+                if it.get("tmdb_x", "") != x:
+                    it["tmdb_x"] = x
 
     def rebuild(self, initial=False):
         files, used = {}, set()
@@ -2212,8 +2228,27 @@ def account_info(force=False):
     return S.account
 
 
+def found_tmdb(kind, sid, info):
+    """Keep the TMDB id from a title's details (Dispatcharr fills it only there)."""
+    info = info if isinstance(info, dict) else {}
+    t = str(info.get("tmdb_id") or info.get("tmdb") or "").strip()
+    t = t if t.isdigit() and t != "0" else ""
+    k = kind[0] + str(sid)
+    with S.lock:
+        old = (S.tmdb_found.get(k) or [0, None])[1]
+        S.tmdb_found[k] = [time.time(), t]
+        S.dirty_state = True
+        if t != old:
+            for it in (S.movies if kind == "movie" else S.series):
+                if str(it["id"]) == str(sid):
+                    it["tmdb_x"] = t
+            if C.strm_enabled and C.strm_nfo:
+                S.dirty_tree = True  # the .nfo files carry it
+
+
 def fetch_series_info(s):
     d = xc_api("get_series_info", series_id=s["id"])
+    found_tmdb("series", s["id"], d.get("info") if isinstance(d, dict) else None)
     eps_raw = (d if isinstance(d, dict) else {}).get("episodes") or {}
     groups = eps_raw.items() if isinstance(eps_raw, dict) else [(None, eps_raw)]
     eps, loose = [], []  # loose: episodes without a usable number, numbered after the others
@@ -2543,7 +2578,7 @@ def nfo_text(tag, item, kind):
     """A small .nfo: enough for Jellyfin, Emby and Kodi to match the right title. Plot, cast and
     the rest come from their own metadata sources."""
     title, year = title_year(item["name"], item.get("year"), S.strip_re)
-    t = str(item.get("tmdb") or "").strip()
+    t = tmdb_any(item)
     rows = [f"  <title>{html_escape(title)}</title>"]
     if year:
         rows.append(f"  <year>{year}</year>")
@@ -3046,8 +3081,8 @@ class Collections:
             by_tmdb, by_title = self._plex_items(sid, kind)
 
             def find(it, kind=kind):
-                t = str(it.get("tmdb") or "").strip()
-                return (by_tmdb.get(t) if t and t != "0" else None) or by_title.get(S.title_key(kind, it))
+                t = tmdb_any(it)
+                return (by_tmdb.get(t) if t else None) or by_title.get(S.title_key(kind, it))
             for cid, (title, keys) in self.wanted(kind, find, self.counts, self.mine).items():
                 want_all[cid] = (title, keys, sid, kind)
         made = 0
@@ -3147,8 +3182,8 @@ class Collections:
             by_folder, by_tmdb, by_title = self._jf_items(uid, kind)
 
             def find(it, kind=kind):
-                key, t = S.title_key(kind, it), str(it.get("tmdb") or "").strip()
-                return by_folder.get(key) or (by_tmdb.get(t) if t and t != "0" else None) or by_title.get(key)
+                key, t = S.title_key(kind, it), tmdb_any(it)
+                return by_folder.get(key) or (by_tmdb.get(t) if t else None) or by_title.get(key)
             want_all.update(self.wanted(kind, find, self.counts_jf))
         exists = {str(b.get("Id")) for b in self._jf_pages(uid, Recursive="true", IncludeItemTypes="BoxSet")}
         made = 0
@@ -3393,6 +3428,42 @@ def maintenance_loop():
             import traceback
             log("Maintenance error:", type(e).__name__, e, "|", traceback.format_exc(limit=3).replace("\n", " "))
         time.sleep(5)
+
+
+_tmdb_queue = deque()
+
+
+def tmdb_loop():
+    """Movies whose catalog entry has no TMDB id: ask for their details one by one, slowly, picked
+    titles first. Each is asked once; one without an id again after 30 days."""
+    time.sleep(float(os.environ.get("TMDB_START_SECONDS", "120")))  # catalog and episode lists first
+    while True:
+        if not _tmdb_queue:
+            now = time.time()
+            with S.lock:
+                S._prepare_selection()
+                todo = []
+                for m in S.movies:
+                    seen = S.tmdb_found.get("m" + str(m["id"]))
+                    if (tmdb_any({"tmdb": m.get("tmdb0", m.get("tmdb"))}) or not S.selected("movie", m)
+                            or seen and (seen[1] or now - seen[0] < 30 * 86400)):
+                        continue
+                    todo.append(m["id"])
+            if not todo:
+                time.sleep(600)
+                continue
+            _tmdb_queue.extend(todo)
+            log(f"TMDB: looking up {len(todo)} movies without an id in the catalog list")
+        S.wait_if_down()
+        mid = _tmdb_queue.popleft()
+        try:
+            source_info("movie", mid)
+        except Exception as e:
+            dlog("TMDB lookup failed:", type(e).__name__)
+            with S.lock:  # again in a day
+                S.tmdb_found["m" + str(mid)] = [time.time() - 29 * 86400, ""]
+            time.sleep(30)
+        time.sleep(max(1.0, C.series_delay))
 
 
 def series_loop():
@@ -4182,6 +4253,7 @@ def source_info(kind, sid):
             "released": first("releasedate", "releaseDate", "release_date")}
     if kind == "series":
         info["episodes"] = episode_info(d.get("episodes") if isinstance(d, dict) else None)
+    found_tmdb(kind, sid, i)
     _info_cache[k] = (time.time(), info)
     while len(_info_cache) > 500:
         _info_cache.pop(next(iter(_info_cache)))
@@ -4224,8 +4296,8 @@ def title_details(kind, key):
              "added": max(it.get("added") or 0 for it in items), "visible": any(S.selected(kind, it) for it in items),
              "picked": "include" if key in S._inc_titles else "exclude" if key in S._exc_titles else "",
              "plot": it0.get("plot") or "", "mode": C.mode,
-             "tmdb": C.tmdb_overrides.get(key) or next((str(t) for it in items for t in [it.get("tmdb0", it.get("tmdb"))]
-                                                       if str(t or "").isdigit() and str(t) != "0"), ""),
+             "tmdb": C.tmdb_overrides.get(key) or next((t for it in items for t in [tmdb_any(
+                 {"tmdb": it.get("tmdb0", it.get("tmdb")), "tmdb_x": it.get("tmdb_x")})] if t), ""),
              "tmdb_set": bool(C.tmdb_overrides.get(key))}
         if kind == "series":
             d["missing"] = {str(k): v for k, v in missing.items()}
@@ -4282,8 +4354,7 @@ def unreachable_list():
 
 
 def has_tmdb(it):
-    t = str(it.get("tmdb") or "").strip()
-    return t.isdigit() and t != "0"
+    return bool(tmdb_any(it))
 
 
 def gaps(eps):
@@ -4660,6 +4731,7 @@ def main():
     threading.Thread(target=COL.loop, daemon=True).start()
     threading.Thread(target=maintenance_loop, daemon=True).start()
     threading.Thread(target=series_loop, daemon=True).start()
+    threading.Thread(target=tmdb_loop, daemon=True).start()
     threading.Thread(target=update_loop, daemon=True).start()
     ensure_workers()
     srv = Server((C.bind, C.port), Handler)

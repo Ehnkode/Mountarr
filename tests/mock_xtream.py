@@ -94,9 +94,13 @@ class MockHandler(BaseHTTPRequestHandler):
         if a == "get_series":
             extra = [{"series_id": 11, "name": "Raw Show", "category_id": "7"}] if MockHandler.patchy else []
             return self._json([{"series_id": 10, "name": "My Show (2018)", "tmdb": "999", "category_id": "7"}] + extra)
+        if a == "get_vod_info":  # Dispatcharr: the TMDB id only in the details
+            sid = int(q.get("vod_id") or 0) - o
+            return self._json({"info": {"plot": "A plot.", "tmdb_id": "777" if sid == 2 else ""},
+                               "movie_data": {"stream_id": sid + o}})
         if a == "get_series_info" and q.get("series_id") == "11":
             now = str(int(time.time()))
-            return self._json({"episodes": {"2": [
+            return self._json({"info": {"tmdb": "4444"}, "episodes": {"2": [
                 {"id": str(110 + o), "season": "Staffel 2", "container_extension": "mkv", "added": now},
                 "broken", {"id": str(111 + o), "title": "Raw Show S02E05", "container_extension": "mkv"},
                 {"id": str(112 + o), "episode_num": "E01", "container_extension": "mkv"}]}})
