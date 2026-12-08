@@ -9,6 +9,10 @@ Behaviour switches (class attributes on MockHandler):
   id_offset        - added to every stream id (simulates upstream re-creating its VOD entries)
   sizes            - stream id -> size other than SIZE (the source replaced the file)
   patchy           - add the broken and missing data a raw provider sends
+  movie_limit      - send only the first N movies (a source that lost part of its catalog)
+  stall_at         - byte position where the next stream that passes it stops sending for
+                     stall_seconds (once), like a provider that hangs mid-file
+  account          - user_info sent by player_api.php without an action
 """
 import json
 import re
@@ -43,6 +47,11 @@ class MockHandler(BaseHTTPRequestHandler):
     jf_playing = []  # files the fake Jellyfin plays right now (/Sessions)
     jf_product = "Jellyfin Server"
     patchy = False
+    movie_limit = None
+    stall_at = None
+    stall_seconds = 30
+    account = {"status": "Active", "exp_date": "1893456000", "max_connections": "2", "active_cons": "0",
+               "is_trial": "0"}
     LONG = "A very long title " * 16
 
     def log_message(self, *a):
@@ -59,6 +68,8 @@ class MockHandler(BaseHTTPRequestHandler):
         a, o = q.get("action"), MockHandler.id_offset
         if q.get("username") != "user" or q.get("password") != "p@ss":
             return self._json({"user_info": {"auth": 0}})
+        if a is None:
+            return self._json({"user_info": MockHandler.account, "server_info": {}})
         if a == "get_vod_streams":
             extra = [None, {"stream_id": 40 + o, "container_extension": "mp4", "rating": "8,5",
                             "added": time.strftime("%Y-%m-%d %H:%M:%S")},
@@ -74,7 +85,7 @@ class MockHandler(BaseHTTPRequestHandler):
                  "tmdb": "123", "category_id": "6"},
                 {"stream_id": 4 + o, "name": "Broken (2021)", "container_extension": "mp4",
                  "category_id": "6"},
-            ])
+            ][:MockHandler.movie_limit])
         if a == "get_vod_categories":
             return self._json([{"category_id": "5", "category_name": "German"},
                                {"category_id": "6", "category_name": "English"}])
@@ -308,6 +319,12 @@ class MockHandler(BaseHTTPRequestHandler):
         pos = s
         try:
             while pos <= e:
+                st = MockHandler.stall_at
+                if st is not None and pos <= st < pos + 65536:
+                    MockHandler.stall_at = None
+                    MockHandler.stalls = getattr(MockHandler, "stalls", 0) + 1
+                    time.sleep(MockHandler.stall_seconds)
+                    return
                 n = min(65536, e - pos + 1)
                 self.wfile.write(DATA[pos:pos + n])
                 pos += n

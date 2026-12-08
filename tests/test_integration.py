@@ -43,7 +43,8 @@ class AppCase(unittest.TestCase):
         H.busy_ids, H.sizes = set(), {}
         H.stalled_until, H.requests, H.posts = 0.0, [], []
         H.colls, H.plex_calls, H.jf_colls, H.jf_calls = {}, [], {}, []
-        H.patchy = False
+        H.patchy, H.movie_limit, H.stall_at, H.stalls = False, None, None, 0
+        H.account = dict(mock_xtream.MockHandler.account, status="Active", active_cons="0")
         self.mock = mock_xtream.start()
         self.data = tempfile.mkdtemp()
         self.start_app()
@@ -158,6 +159,21 @@ class TestStreaming(AppCase):
         self.assertEqual(code, 206)
         self.assertEqual(len(body), 1_000_000)
         self.assertLess(time.time() - t, 5)
+
+    def test_stalled_source_is_reopened_on_the_same_slot(self):
+        self.stop_app()
+        self.start_app(STALL_TIMEOUT_SECONDS="3", HEADER_CACHE_GB="0", CONNECTION_LIMIT="1")
+        self.wait_sizes(4)
+        H = mock_xtream.MockHandler
+        H.stall_at, H.requests = 300_000, []
+        t = time.time()
+        st, _, body = get(self.url(urllib.parse.quote("Movies/Other Film (2019)/Other Film (2019).mp4")),
+                          {"Range": "bytes=0-2999999"}, timeout=60)
+        self.assertEqual((st, len(body)), (206, 3_000_000))
+        self.assertEqual(body, mock_xtream.DATA[:3_000_000])
+        self.assertEqual(H.stalls, 1)
+        self.assertLess(time.time() - t, 15)  # 3 s noticed + 1 s pause, not 30 s
+        self.assertLessEqual(self.status()["active_streams"], 1)
 
     def test_two_readers_of_one_file(self):
         """Playback plus a second reader of the same file (Jellyfin subtitle extraction) both run
@@ -570,7 +586,8 @@ class TestWebUI(AppCase):
         H.patchy = True
         strm = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, strm, True)
-        self.start_app(STRM_ENABLED="true", STRM_DIR=strm, DATA_DIR=tempfile.mkdtemp(dir=self.data))
+        self.start_app(STRM_ENABLED="true", STRM_DIR=strm, STRM_BASE_URL="direct", STRM_NFO="false",
+                       DATA_DIR=tempfile.mkdtemp(dir=self.data))
         self.wait_for(lambda: self.status()["movies"] == 6 and self.status()["series_info_loaded"] == 2)
         self.wait_sizes(11)
         movies = {i["key"]: i for i in self.api("titles?kind=movie&q=zzz&limit=200")["items"]} or \
@@ -586,6 +603,10 @@ class TestWebUI(AppCase):
         self.assertEqual((cats["99"], cats[""]), ("Category 99", "No category"))
         d = self.api("title?kind=series&key=" + urllib.parse.quote("s:raw show"))
         self.assertEqual(sorted((e["s"], e["e"]) for e in d["eps"]), [(2, 1), (2, 2), (2, 5)])
+        self.assertEqual(d["missing"], {"2": [3, 4]})  # gaps in the numbering of a season
+        gaps = self.api("titles?kind=series&filter=gaps")["items"]
+        self.assertEqual([(g["key"], g["missing"]) for g in gaps], [("s:raw show", 2)])
+        self.assertIn("m:unknown", [i["key"] for i in self.api("titles?kind=movie&filter=no_tmdb&limit=200")["items"]])
         self.wait_for(lambda: sum(len(f) for _, _, f in os.walk(strm)) == 12)  # the unreachable movie too
         # the collection windows of the automatic collections open
         self.api("collections", {"id": "auto:new_movies", "on": True})
@@ -653,6 +674,92 @@ class TestWebUI(AppCase):
         self.assertIn(cm.exception.code, (400, 415))
 
 
+class TestCatalogGuard(AppCase):
+    api, wait_for, movies_listing = TestWebUI.api, TestWebUI.wait_for, TestWebUI.movies_listing
+
+    def test_shrunken_catalog_waits_for_confirmation(self):
+        H = mock_xtream.MockHandler
+        self.wait_sizes(6)
+        H.movie_limit = 0  # the source suddenly sends no movies
+        self.api("action", {"action": "refresh_catalog"})
+        self.wait_for(lambda: self.status()["catalog_hold"])
+        st = self.status()
+        self.assertEqual(st["catalog_hold"], {"movie": {"before": 4, "now": 0}})
+        self.assertEqual(st["movies"], 4)
+        self.assertIn(">Other Film (2019)/<", self.movies_listing())
+        # the source is back: the next refresh clears the hold by itself
+        H.movie_limit = None
+        self.api("action", {"action": "refresh_catalog"})
+        self.wait_for(lambda: not self.status()["catalog_hold"])
+        # smaller again, now confirmed by hand
+        H.movie_limit = 0
+        self.api("action", {"action": "refresh_catalog"})
+        self.wait_for(lambda: self.status()["catalog_hold"])
+        self.assertTrue(self.api("action", {"action": "accept_catalog"})["ok"])
+        self.wait_for(lambda: self.status()["movies"] == 0 and not self.status()["catalog_hold"])
+        self.assertFalse(self.api("action", {"action": "accept_catalog"})["ok"])
+
+    def test_category_changes_and_account(self):
+        H = mock_xtream.MockHandler
+        self.wait_sizes(6)
+        self.assertIsNone(self.status()["category_changes"])  # the first catalog is no change
+        self.assertEqual(self.status()["account"]["max"], 2)
+        orig = H._api
+
+        def api(handler, q):
+            if q.get("action") == "get_vod_categories":
+                return handler._json([{"category_id": "5", "category_name": "German"},
+                                      {"category_id": "8", "category_name": "Kids"}])
+            return orig(handler, q)
+        H._api = api
+        self.addCleanup(setattr, H, "_api", orig)
+        self.api("action", {"action": "refresh_catalog"})
+        self.wait_for(lambda: self.status()["category_changes"])
+        self.assertEqual(self.status()["category_changes"], {"movie": {"new": ["Kids"], "gone": ["English"]}})
+        self.stop_app()  # kept over a restart until seen
+        self.start_app()
+        self.assertEqual(self.status()["category_changes"], {"movie": {"new": ["Kids"], "gone": ["English"]}})
+        self.api("action", {"action": "ack_categories"})
+        self.assertIsNone(self.status()["category_changes"])
+        # account: expiry and status as the source reports them
+        H.account = dict(H.account, status="Expired", active_cons="1")
+        acc = self.api("settings")["_readonly"]["account"]
+        self.assertEqual((acc["status"], acc["exp"], acc["max"], acc["trial"]), ("Active", 1893456000, 2, False))
+        time.sleep(61)
+        self.assertEqual(self.api("settings")["_readonly"]["account"]["status"], "Expired")
+
+    def test_tmdb_by_hand(self):
+        self.wait_sizes(6)
+        key = "m:other film (2019)"
+        self.assertEqual(self.api("title?kind=movie&key=" + urllib.parse.quote(key))["tmdb"], "")
+        self.assertFalse(self.api("titles", {"key": key, "action": "tmdb", "tmdb": "abc"})["ok"])
+        r = self.api("titles", {"key": key, "action": "tmdb", "tmdb": "https://www.themoviedb.org/movie/4242-other"})
+        self.assertEqual(r["tmdb"], "4242")
+        self.wait_for(lambda: "Other Film (2019) {tmdb-4242}/" in self.movies_listing())
+        d = self.api("title?kind=movie&key=" + urllib.parse.quote(key))
+        self.assertEqual((d["tmdb"], d["tmdb_set"]), ("4242", True))
+        self.assertNotIn(key, [i["key"] for i in self.api("titles?kind=movie&filter=no_tmdb")["items"]])
+        self.api("titles", {"key": key, "action": "tmdb", "tmdb": ""})
+        self.wait_for(lambda: ">Other Film (2019)/<" in self.movies_listing())
+
+    def test_unreachable_list_with_reason(self):
+        H = mock_xtream.MockHandler
+        self.stop_app()
+        H.broken_ids = {4, 101}
+        self.data = tempfile.mkdtemp()
+        self.start_app()
+        self.wait_for(lambda: self.status()["files_failed"] == 2)
+        d = self.api("title?kind=movie&key=" + urllib.parse.quote("m:broken (2021)"))
+        self.assertEqual((d["files"][0]["state"], d["files"][0]["why"]), ("unreachable", "server error (503)"))
+        rows = self.api("unreachable")["items"]
+        self.assertEqual([(r["kind"], r["title"], r["category"], r.get("season"), r.get("episode"), r["reason"], r["checks"])
+                          for r in rows], [("movie", "Broken", "English", None, None, "server error (503)", 1),
+                                           ("series", "My Show", "Shows", 1, 2, "server error (503)", 1)])
+        ep = next(e for e in self.api("title?kind=series&key=" + urllib.parse.quote("s:my show (2018)"))["eps"]
+                  if e["state"] == "unreachable")
+        self.assertEqual((ep["s"], ep["e"], ep["why"]), (1, 2, "server error (503)"))
+
+
 class TestUIPassword(AppCase):
     env = {"UI_PASSWORD": "pw"}
 
@@ -686,24 +793,64 @@ class TestStrm(AppCase):
                     out[os.path.relpath(os.path.join(root, f), self.strm)] = fh.read().strip()
         return out
 
-    def test_strm_written_and_cleaned(self):
-        end = time.time() + 60
-        while time.time() < end and len(self.strm_files()) < 6:
+    def wait_files(self, cond, timeout=60):
+        end = time.time() + timeout
+        while time.time() < end and not cond(self.strm_files()):
             time.sleep(0.5)
+        return self.strm_files()
+
+    def test_links_point_at_mountarr(self):
+        self.wait_sizes(6)
+        time.sleep(2)
+        self.assertEqual(self.strm_files(), {})  # no address yet: nothing written, no login in any file
+        self.assertTrue(self.status()["strm_waiting"])
+        get(self.url("api/status"), {"Host": "localhost:8899"})  # a tunnel is no address for the media server
+        time.sleep(1)
+        self.assertTrue(self.status()["strm_waiting"])
+        # a foreign .nfo (the media server's own) is left alone
+        os.makedirs(os.path.join(self.strm, "Movies/Other Film (2019)"))
+        with open(os.path.join(self.strm, "Movies/Other Film (2019)/Other Film (2019).nfo"), "w") as fh:
+            fh.write("<movie><title>mine</title></movie>")
+        get(self.url("api/status"), {"Host": f"192.168.1.10:{self.port}"})  # the web UI opened in the LAN
+        files = self.wait_files(lambda f: sum(k.endswith(".strm") for k in f) >= 6)
+        base = f"http://192.168.1.10:{self.port}"
+        self.assertEqual(files["Movies/Other Film (2019)/Other Film (2019).strm"],
+                         base + "/Movies/Other%20Film%20%282019%29/Other%20Film%20%282019%29.mp4")
+        self.assertFalse(any("p%40ss" in v or "p@ss" in v for v in files.values()))
+        self.assertEqual(files["Movies/Other Film (2019)/Other Film (2019).nfo"], "<movie><title>mine</title></movie>")
+        nfo = files["Movies/The Movie (2020) {tmdb-123}/The Movie (2020).nfo"]
+        self.assertIn('<uniqueid type="tmdb" default="true">123</uniqueid>', nfo)
+        self.assertIn("<title>The Movie</title>", nfo)
+        show = files["TV Shows/My Show (2018) {tmdb-999}/tvshow.nfo"]
+        self.assertTrue(show.startswith("<?xml") and "<tvshow>" in show and ">999</uniqueid>" in show)
+        self.assertEqual(sum(k.endswith("tvshow.nfo") for k in files), 1)
+        # the link plays through Mountarr
+        path = files["Movies/Other Film (2019)/Other Film (2019).strm"][len(base):]
+        st, _, body = get(self.url(path.lstrip("/")), {"Range": "bytes=0-99"})
+        self.assertEqual((st, body), (206, mock_xtream.DATA[:100]))
+        # switching a category off removes its .strm and .nfo files and empty folders, not foreign ones
+        post(self.url("api/categories"), {"kind": "movie", "id": "6", "on": False})
+        self.wait_files(lambda f: "Movies/Other Film (2019)/Other Film (2019).strm" not in f)
         files = self.strm_files()
-        self.assertIn("Movies/Other Film (2019)/Other Film (2019).strm", files)
-        self.assertIn("TV Shows/My Show (2018) {tmdb-999}/Season 01/My Show (2018) - s01e02.strm", files)
+        self.assertIn("Movies/Other Film (2019)/Other Film (2019).nfo", files)
+        self.assertTrue(any(k.startswith("Movies/The Movie") for k in files))
+        # .nfo off: Mountarr's .nfo files go, the .strm files stay
+        post(self.url("api/settings"), {"strm_nfo": False})
+        files = self.wait_files(lambda f: "TV Shows/My Show (2018) {tmdb-999}/tvshow.nfo" not in f)
+        self.assertEqual(sorted(k for k in files if k.endswith(".nfo")), ["Movies/Other Film (2019)/Other Film (2019).nfo"])
+        self.assertTrue(any(k.endswith(".strm") for k in files))
+
+    def test_direct_links_on_request(self):
+        self.stop_app()
+        self.start_app(STRM_BASE_URL="direct", STRM_NFO="false")
+        files = self.wait_files(lambda f: len(f) >= 6)
         base = f"http://127.0.0.1:{self.mock.server_port}"
         self.assertEqual(files["Movies/Other Film (2019)/Other Film (2019).strm"], base + "/movie/user/p%40ss/2.mp4")
-        # switching a category off removes its .strm files and empty folders
-        post(self.url("api/categories"), {"kind": "movie", "id": "6", "on": False})
-        end = time.time() + 60
-        while time.time() < end and os.path.exists(os.path.join(self.strm, "Movies/Other Film (2019)")):
-            time.sleep(0.5)
-        self.assertFalse(os.path.exists(os.path.join(self.strm, "Movies/Other Film (2019)")))
-        self.assertTrue(any(k.startswith("Movies/The Movie") for k in self.strm_files()))
-
-
+        # existing files follow a new address
+        post(self.url("api/settings"), {"strm_base_url": "http://nas:8899/"})
+        files = self.wait_files(lambda f: f["Movies/Other Film (2019)/Other Film (2019).strm"].startswith("http://nas:8899/"))
+        self.assertEqual(files["Movies/Other Film (2019)/Other Film (2019).strm"],
+                         "http://nas:8899/Movies/Other%20Film%20%282019%29/Other%20Film%20%282019%29.mp4")
 
 
 class TestJellyfin(AppCase):

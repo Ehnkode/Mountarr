@@ -351,3 +351,59 @@ class TestPatchySourceData(unittest.TestCase):
         title.encode().decode()  # not cut inside a character
         self.assertEqual(M.title_year(None), ("Unknown", None))
         self.assertEqual(M.title_year("..."), ("Unknown", None))
+
+
+class TestSafetyNets(unittest.TestCase):
+    def test_shrink_guard(self):
+        old = M.C.shrink_percent
+        try:
+            M.C.shrink_percent = 20
+            self.assertFalse(M.shrank(0, 0))      # first catalog
+            self.assertFalse(M.shrank(100, 81))
+            self.assertTrue(M.shrank(100, 79))
+            self.assertTrue(M.shrank(5, 0))       # everything gone, however small
+            self.assertFalse(M.shrank(10, 3))     # small catalogs move a lot
+            self.assertFalse(M.shrank(100, 150))
+            M.C.shrink_percent = 0
+            self.assertFalse(M.shrank(100, 0))
+        finally:
+            M.C.shrink_percent = old
+
+    def test_gaps(self):
+        eps = [{"s": 1, "e": n} for n in (1, 2, 4, 7)] + [{"s": 2, "e": 1}, {"s": 0, "e": 5}]
+        self.assertEqual(M.gaps(eps), {1: [3, 5, 6]})
+
+    def test_reason_text(self):
+        self.assertEqual([M.reason_text(r) for r in ("HTTP 404", "HTTP 403", "HTTP 503", "timeout", "small", "", None)],
+                         ["not found (404)", "refused (403)", "server error (503)", "no answer", "empty file", "", ""])
+
+    def test_nfo(self):
+        t = M.nfo_text("movie", {"name": "Tom & Jerry <Uncut> (1999)", "tmdb": "42", "img": "http://x/p.jpg?a=1&b=2"}, "movie")
+        self.assertIn("<title>Tom &amp; Jerry Uncut</title>", t)
+        self.assertIn("<year>1999</year>", t)
+        self.assertIn('<uniqueid type="tmdb" default="true">42</uniqueid>', t)
+        self.assertIn('<thumb aspect="poster">http://x/p.jpg?a=1&amp;b=2</thumb>', t)
+        self.assertIn(M.NFO_MARK, t)
+        t = M.nfo_text("tvshow", {"name": "Show", "tmdb": "0", "img": "/rel.jpg"}, "series")
+        self.assertNotIn("uniqueid", t)
+        self.assertNotIn("thumb", t)
+
+    def test_address_from_the_web_ui(self):
+        saved = (M.C.strm_enabled, M.C.strm_base_url, M.C.strm_detected_url, M.C.data_dir)
+        tmp = tempfile.mkdtemp()
+        try:
+            M.C.strm_enabled, M.C.strm_base_url, M.C.strm_detected_url, M.C.data_dir = True, "", "", tmp
+            for host in ("localhost:8899", "127.0.0.1:8899", "[::1]:8899", "", "evil host/x"):
+                M.remember_address({"Host": host})
+                self.assertEqual(M.C.strm_detected_url, "", host)
+            M.remember_address({"Host": "nas.lan", "X-Forwarded-Proto": "https"})
+            self.assertEqual(M.C.strm_detected_url, "https://nas.lan")
+            M.remember_address({"Host": "other:1"})  # the first address stays
+            self.assertEqual(M.strm_base(), "https://nas.lan")
+            M.C.strm_base_url = "DIRECT"
+            self.assertEqual(M.strm_url("Movies/A.mkv", {"url": "http://src/movie/u/p/1.mkv"}), "http://src/movie/u/p/1.mkv")
+            M.C.strm_base_url = "http://10.0.0.2:8899"
+            self.assertEqual(M.strm_url("Movies/A B.mkv", {"url": ""}), "http://10.0.0.2:8899/Movies/A%20B.mkv")
+        finally:
+            M.C.strm_enabled, M.C.strm_base_url, M.C.strm_detected_url, M.C.data_dir = saved
+            shutil.rmtree(tmp, ignore_errors=True)
