@@ -1513,6 +1513,13 @@ class Warmup:
             first, stop = max(CACHE_HEAD, at - at % 65536), size
         return [("t", first, stop)]
 
+    @staticmethod
+    def cached(f, size):
+        """Start and end of a file are in the cache (without looking into the start)."""
+        with HC.lock:
+            return HC.name(f, size, "h") in HC.index and (
+                size <= CACHE_HEAD or HC.name(f, size, "t") in HC.index)
+
     def room_for(self, n, used):
         """May `n` more bytes go into the cache, as a part with last use `used`? Within the
         share yes; beyond it only by pushing out warmed parts nobody read that rank lower."""
@@ -1591,6 +1598,9 @@ class Warmup:
             self.total, self.done, stopped = len(files), 0, False
             for f, size, used in files:
                 key = HC.key(f)
+                if stopped:  # cache full: only count what is warmed or cached already
+                    self.done += key in self.warmed or self.cached(f, size)
+                    continue
                 tried = set()
                 while key not in self.warmed and not stopped:
                     todo = self.missing(f, size)  # the start first, then the end found in it
@@ -1601,7 +1611,8 @@ class Warmup:
                     if not self.load(f, size, part, first, stop, used):
                         stopped = True
                 if stopped:
-                    break
+                    self.done += self.cached(f, size)
+                    continue
                 if tried:  # tried once, loaded or not: never again
                     self.warmed.add(key)
                     self.save([key])
