@@ -1023,10 +1023,11 @@ $('#show-failed').addEventListener('click', () => { $('#f-filter').value = 'fail
 // ---------- dashboard ----------
 let lastP = null, lastT = null, rate = null, building = false;
 const MOUNT_TIP = 'Mountarr can now mount the file tree itself, no rclone plugin or user scripts needed.';
-const dismissed = new Set(JSON.parse(sessionStorage.getItem('mountarr-dismissed') || '[]'));
+// hidden for good in this browser; a notice with other content (a new date, another number) shows again
+const dismissed = new Set(JSON.parse(localStorage.getItem('mountarr-dismissed') || '[]'));
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-dismiss]'); if (!b) return;
-  dismissed.add(b.dataset.dismiss); sessionStorage.setItem('mountarr-dismissed', JSON.stringify([...dismissed]));
+  dismissed.add(b.dataset.dismiss); localStorage.setItem('mountarr-dismissed', JSON.stringify([...dismissed].slice(-50)));
   b.closest('.alert').remove();
 });
 const size = b => { const u = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']; let i = 0; b = b || 0; while (b >= 1000 && i < 5) { b /= 1000; i++; } return (i > 2 ? b.toFixed(1) : Math.round(b)) + ' ' + u[i]; };
@@ -1089,15 +1090,18 @@ async function refresh() {
       '<button class="btn sm" type="button" data-goto="cats">Library rules</button><button class="btn sm" type="button" data-act="ack_categories">OK</button>', true]);
   }
   if (ac.status && !/^active$/i.test(ac.status)) msgs.push(['bad', `Source account: ${ac.status}`]);
-  else if (ac.exp && ac.exp * 1000 - Date.now() < 7 * 864e5) msgs.push(['bad', `Your source account expires on ${new Date(ac.exp * 1000).toLocaleDateString()}.`]);
+  else if (ac.exp && ac.exp * 1000 - Date.now() < 7 * 864e5) {
+    const days = Math.max(0, Math.ceil((ac.exp * 1000 - Date.now()) / 864e5));
+    msgs.push([days <= 2 ? 'bad' : 'info', `Your source account expires on ${new Date(ac.exp * 1000).toLocaleDateString()}.`]);
+  }
   if (ac.max && s.connection_limit > ac.max) msgs.push(['info', `Connection limit ${s.connection_limit} is above the ${ac.max} your source account allows.`, '<button class="btn sm" type="button" data-goset="conn">Change</button>']);
   if (s.strm_waiting) msgs.push(['bad', 'The .strm export needs the address your media server reaches Mountarr at.', '<button class="btn sm" type="button" data-goset="strm">Set it</button>']);
   if (s.mount && s.mount.mode === 'script') msgs.push(['info', MOUNT_TIP, '<button class="btn sm" type="button" onclick="document.getElementById(\'mount-guide\').showModal()">How to switch</button>']);
   if (s.mount && s.mount.ok === false) msgs.push(['bad', `Mount not working: ${s.mount.error || 'starting'}`]);
   if (!s.ui_password_set) msgs.push(['', 'No UI_PASSWORD set – anyone on your network can open this page and change settings.']);
   if (s.update_available) msgs.push(['info', `Mountarr ${s.latest_version} is available (you run ${s.version}). Update the container to get it.`]);
-  $('#alerts').innerHTML = msgs.filter(m => !dismissed.has(m[1])).map(m => `<div class="alert ${m[0]}"><svg class="i"><use href="#i-alert"/></svg>`
-    + `<span class="m">${esc(m[1])}</span>${m[2] || ''}${m[3] ? '' : `<button class="x" type="button" title="Hide until the next visit" data-dismiss="${esc(m[1])}">×</button>`}</div>`).join('');
+  $('#alerts').innerHTML = msgs.filter(m => !dismissed.has(m[0] + m[1])).map(m => `<div class="alert ${m[0]}"><svg class="i"><use href="#i-alert"/></svg>`
+    + `<span class="m">${esc(m[1])}</span>${m[2] || ''}${m[3] ? '' : `<button class="x" type="button" title="Hide" data-dismiss="${esc(m[0] + m[1])}">×</button>`}</div>`).join('');
   const dot = $('#hdot'), txt = $('#htext');
   if (s.last_error && !paused) { dot.className = 'dot bad'; txt.textContent = 'Problem – see dashboard'; }
   else if (paused) { dot.className = 'dot warn'; txt.textContent = 'Paused for a moment'; }
