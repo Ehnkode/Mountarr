@@ -606,7 +606,6 @@ class TestWebUI(AppCase):
         self.assertEqual(d["missing"], {"2": [3, 4]})  # gaps in the numbering of a season
         gaps = self.api("titles?kind=series&filter=gaps")["items"]
         self.assertEqual([(g["key"], g["missing"]) for g in gaps], [("s:raw show", 2)])
-        self.assertIn("m:unknown", [i["key"] for i in self.api("titles?kind=movie&filter=no_tmdb&limit=200")["items"]])
         self.wait_for(lambda: sum(len(f) for _, _, f in os.walk(strm)) == 12)  # the unreachable movie too
         # the collection windows of the automatic collections open
         self.api("collections", {"id": "auto:new_movies", "on": True})
@@ -727,35 +726,6 @@ class TestCatalogGuard(AppCase):
         self.assertEqual((acc["status"], acc["exp"], acc["max"], acc["trial"]), ("Active", 1893456000, 2, False))
         time.sleep(61)
         self.assertEqual(self.api("settings")["_readonly"]["account"]["status"], "Expired")
-
-    def test_tmdb_by_hand(self):
-        self.wait_sizes(6)
-        key = "m:other film (2019)"
-        self.assertEqual(self.api("title?kind=movie&key=" + urllib.parse.quote(key))["tmdb"], "")
-        self.assertFalse(self.api("titles", {"key": key, "action": "tmdb", "tmdb": "abc"})["ok"])
-        r = self.api("titles", {"key": key, "action": "tmdb", "tmdb": "https://www.themoviedb.org/movie/4242-other"})
-        self.assertEqual(r["tmdb"], "4242")
-        self.wait_for(lambda: "Other Film (2019) {tmdb-4242}/" in self.movies_listing())
-        d = self.api("title?kind=movie&key=" + urllib.parse.quote(key))
-        self.assertEqual((d["tmdb"], d["tmdb_set"]), ("4242", True))
-        self.assertNotIn(key, [i["key"] for i in self.api("titles?kind=movie&filter=no_tmdb")["items"]])
-        self.api("titles", {"key": key, "action": "tmdb", "tmdb": ""})
-        self.wait_for(lambda: ">Other Film (2019)/<" in self.movies_listing())
-
-    def test_tmdb_from_the_details(self):
-        """Dispatcharr leaves tmdb_id empty in the lists until a title's details were asked for."""
-        H = mock_xtream.MockHandler
-        self.stop_app()
-        H.patchy = True
-        self.start_app(TMDB_START_SECONDS="1", DATA_DIR=tempfile.mkdtemp(dir=self.data))
-        key = "m:other film (2019)"
-        self.wait_for(lambda: key not in [i["key"] for i in self.api("titles?kind=movie&filter=no_tmdb&limit=200")["items"]])
-        self.assertEqual(self.api("title?kind=movie&key=" + urllib.parse.quote(key))["tmdb"], "777")
-        self.wait_for(lambda: ">Other Film (2019)/<" in self.movies_listing())  # a found id never moves files
-        self.wait_for(lambda: "s:raw show" not in [i["key"] for i in self.api("titles?kind=series&filter=no_tmdb")["items"]])
-        asked = [r for r in H.requests if r[1] == "/player_api.php"]
-        time.sleep(3)  # each movie is asked once, not again and again
-        self.assertEqual(len([r for r in H.requests if r[1] == "/player_api.php"]), len(asked))
 
     def test_unreachable_list_with_reason(self):
         H = mock_xtream.MockHandler

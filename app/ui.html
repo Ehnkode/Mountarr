@@ -317,9 +317,6 @@
   .seasons button.bad { border-color: rgba(248,113,113,.7); color: #fecaca; }
   .seasons button.bad.on { background: var(--bad-soft); border-color: var(--bad); }
   .seasons .dotm { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--warn); margin-left: 7px; vertical-align: 2px; }
-  .tm { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; } .tm a { color: var(--text); }
-  .tm .tm-no { color: var(--dim); } .tm .tm-own { font-style: normal; font-size: 11px; color: var(--accent); }
-  .tm input { width: 220px; padding: 5px 9px; font-size: 13px; }
   .acct { display: flex; gap: 8px; align-items: center; } .acct .pill { padding: 2px 9px; border-radius: 99px; font-size: 11.5px; background: var(--ok-soft); color: var(--ok); }
   .acct .pill.bad { background: var(--bad-soft); color: var(--bad); }
   .ep .t b { display: block; font-weight: 500; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -495,7 +492,7 @@
         <option value="">All titles</option><option value="visible">Shown in the folder</option>
         <option value="hidden">Hidden by your rules</option><option value="picked">Picked by you</option>
         <option value="failed">Unreachable at the source</option>
-        <option value="no_tmdb">Without TMDB ID</option><option value="gaps" data-only="series">Episodes missing</option>
+        <option value="gaps" data-only="series">Episodes missing</option>
       </select>
       <select id="f-sort"><option value="added">Newest first</option><option value="title">A–Z</option><option value="rating">Top rated</option></select>
       <button type="button" class="btn" id="sel-toggle">Select titles</button>
@@ -813,25 +810,12 @@ function ppHtml(d) {
     <div class="pp-art" style="${d.poster ? `background-image:url('/${esc(d.poster)}')` : `background:linear-gradient(160deg,hsl(${hue(d.title || '')},50%,36%),hsl(${(hue(d.title || '') + 40) % 360},45%,15%))`}"></div><div>
     <h2>${esc(d.title)}</h2><div class="pp-tags">${tags.join('')}</div>
     <p class="pp-plot">${d.loading ? '<span class="muted">Loading details …</span>' : esc(i.plot || '') || '<span class="muted">No description from the source.</span>'}</p>
-    ${kv.length || !d.loading ? `<div class="pp-kv">${kv.map(([k, v]) => `<span>${k}</span><span>${esc(v)}</span>`).join('')}${d.loading ? '' : tmdbRow(d)}</div>` : ''}
+    ${kv.length ? `<div class="pp-kv">${kv.map(([k, v]) => `<span>${k}</span><span>${esc(v)}</span>`).join('')}</div>` : ''}
     <div class="pp-act">${acts}</div></div></div>
     ${d.loading || d.kind !== 'series' ? '' : epsHtml(d)}
     ${d.loading ? '' : `<div class="pp-bot${d.kind === 'series' ? ' one' : ''}">${d.kind === 'movie' ? `<div><h4>Files</h4>${fileHtml}</div>` : ''}
       <div><h4>Collections</h4><div class="pp-chips">${(d.collections || []).map(c => `<span>${esc(c.title)}</span>`).join('')}
       <button data-addcoll="1" data-kind="${esc(d.kind)}" data-key="${esc(d.key)}">+ Add</button></div></div></div>`}</div>`;
-}
-function tmdbRow(d) {
-  const link = d.tmdb ? `<a class="tm-id" href="https://www.themoviedb.org/${d.kind === 'series' ? 'tv' : 'movie'}/${esc(d.tmdb)}" target="_blank" rel="noopener">${esc(d.tmdb)}</a>` : '<span class="tm-no">none</span>';
-  return `<span>TMDB</span><span class="tm" id="pp-tmdb">${link}${d.tmdb_set ? ' <em class="tm-own">set by you</em>' : ''}`
-    + `<button type="button" class="linkbtn" data-pp="tmdb-edit">${d.tmdb ? 'Change' : 'Set'}</button>`
-    + (d.tmdb_set ? '<button type="button" class="linkbtn" data-pp="tmdb-reset">Use source</button>' : '') + '</span>';
-}
-async function saveTmdb(d, v) {
-  let r;
-  try { r = await api('titles', {key: d.key, action: 'tmdb', tmdb: v}); } catch (err) { return toast('Error: ' + err.message); }
-  if (r.ok === false) return toast(r.error);
-  toast(v ? 'TMDB ID saved – the folder name follows within a minute' : 'Back to the source\'s TMDB ID');
-  openDetail(d.kind, d.key);
 }
 const sxe = x => `S${String(x.s).padStart(2, '0')}E${String(x.e).padStart(2, '0')}`;
 const epName = (d, x) => `${d.title} · ${sxe(x)}${x.title ? ' · ' + x.title : ''}`;
@@ -870,15 +854,6 @@ document.addEventListener('click', async e => {
   if (a === 'close') return closeDetail();
   if (!d) return;
   if (a === 'play') return play(b.dataset.path, b.dataset.t || d.title + (d.year ? ` (${d.year})` : ''));
-  if (a === 'tmdb-reset') return saveTmdb(d, '');
-  if (a === 'tmdb-edit') {
-    const box = back.querySelector('#pp-tmdb');
-    box.innerHTML = `<input type="text" id="pp-tmdb-in" value="${esc(d.tmdb_set ? d.tmdb : '')}" placeholder="${esc(d.tmdb || '603')} or themoviedb.org link" spellcheck="false">`
-      + '<button type="button" class="linkbtn" data-pp="tmdb-save">Save</button><button type="button" class="linkbtn" data-pp="tmdb-cancel">Cancel</button>';
-    return box.querySelector('input').focus();
-  }
-  if (a === 'tmdb-save') return saveTmdb(d, back.querySelector('#pp-tmdb-in').value.trim());
-  if (a === 'tmdb-cancel') { back.querySelector('#pp-tmdb').outerHTML = tmdbRow(d).replace(/^<span>TMDB<\/span>/, ''); return; }
   if (a === 'season') { d.season = Number(b.dataset.s); back.querySelector('.pp-eps').outerHTML = epsHtml(d); return; }
   if (['include', 'exclude', 'reset', 'retry'].includes(a)) {
     try { const r = await api('titles', {key: d.key, action: a}); if (a === 'retry') toast(r.retrying ? 'Looking it up again now' : 'Nothing to retry'); }
@@ -889,13 +864,7 @@ document.addEventListener('click', async e => {
     return openDetail(d.kind, d.key);
   }
 });
-document.addEventListener('keydown', e => {
-  if (e.target.id === 'pp-tmdb-in' && ppCur && ppCur.d) {
-    if (e.key === 'Enter') return saveTmdb(ppCur.d, e.target.value.trim());
-    if (e.key === 'Escape') { e.stopPropagation(); return $('#pp-tmdb').outerHTML = tmdbRow(ppCur.d).replace(/^<span>TMDB<\/span>/, ''); }
-  }
-  if (e.key === 'Escape' && $('#pp') && !$('#cmenu')) closeDetail();
-});
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('#pp') && !$('#cmenu')) closeDetail(); });
 
 // pop-out player: drag it by its title bar, resize it at the corners, full screen from the bar or the video
 function playerEl() {

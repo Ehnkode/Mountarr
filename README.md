@@ -27,7 +27,7 @@ Media servers want files, an Xtream VOD catalog is a list of stream URLs. `.strm
 - **Versions:** the same movie in several languages or in 4K becomes one movie with versions (optional).
 - **Web UI:** dashboard with live activity (what plays on which media server), poster browser with a detail window (series by season, every episode playable) and a pop-out player (plays what your browser can play, no transcoding), category rules grouped the way your source names them, settings with one page per topic, logs and update notice.
 - **Automatic scans** for Plex, Jellyfin and Emby, and a **.strm export** for Jellyfin, Emby and Kodi.
-- **Catalog checks:** filters for titles without a TMDB ID and series with missing episodes, a TMDB ID set by hand in the detail window, and the reason when a file is unreachable.
+- **Catalog checks:** a filter for series with missing episodes, gaps and unreachable episodes marked per season, and the reason when a file is unreachable.
 
 ## Docker Compose (any Linux)
 
