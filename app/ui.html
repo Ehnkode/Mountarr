@@ -788,8 +788,9 @@ async function openDetail(kind, key) {
 }
 function ppHtml(d) {
   const i = d.info || {};
-  const tags = [d.year, i.runtime, d.rating ? `<span class="r">★ ${esc(d.rating)}</span>` : '', ...(i.genre ? i.genre.split(/,\s*/).slice(0, 3) : [])]
-    .filter(Boolean).map(x => String(x).startsWith('<span') ? x : `<span>${esc(x)}</span>`);
+  const tag = x => x ? [`<span>${esc(x)}</span>`] : [];
+  const tags = [...tag(d.year), ...tag(i.runtime), ...(d.rating ? [`<span class="r">★ ${esc(d.rating)}</span>`] : []),
+    ...(i.genre ? i.genre.split(/,\s*/).slice(0, 3) : []).flatMap(tag)];
   if (!d.loading) tags.push(d.visible ? '<span class="ok">● In your library</span>' : '<span class="no">Not in your library</span>');
   const kv = [['Director', i.director], ['Cast', i.cast], ['Country', i.country], ['Category', (d.categories || []).join(', ')],
     ['Added', d.added ? new Date(d.added * 1000).toLocaleDateString() + ' at the source' : '']].filter(x => x[1]);

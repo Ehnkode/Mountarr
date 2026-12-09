@@ -2049,6 +2049,11 @@ S = State()
 # --------------------------------------------------------------------------- #
 # Catalog
 # --------------------------------------------------------------------------- #
+def id_ok(v):
+    """Ids end up in upstream URLs and file names: digits, letters, - and _ only."""
+    return v is not None and re.fullmatch(r"[\w-]{1,64}", str(v), re.A) is not None
+
+
 def cat_ids(it):
     ids = {str(it.get("category_id"))}
     if isinstance(it.get("category_ids"), list):
@@ -2081,7 +2086,7 @@ def refresh_catalog():
             "added": to_ts(it.get("added")), "cat": cat_of(it),
             "img": img_of(it.get("stream_icon"), it.get("cover")),
             "rating": rating_of(it.get("rating"), it.get("rating_5based")),
-        } for it in raw if isinstance(it, dict) and it.get("stream_id") is not None
+        } for it in raw if isinstance(it, dict) and id_ok(it.get("stream_id"))
             and (not C.movie_categories or cat_ids(it) & C.movie_categories)]
     if C.enable_series:
         raw = xc_api("get_series")
@@ -2096,7 +2101,7 @@ def refresh_catalog():
             "img": img_of(it.get("cover"), it.get("stream_icon")),
             "rating": rating_of(it.get("rating"), it.get("rating_5based")),
             "plot": str(it.get("plot") or "")[:400],
-        } for it in raw if isinstance(it, dict) and it.get("series_id") is not None
+        } for it in raw if isinstance(it, dict) and id_ok(it.get("series_id"))
             and (not C.series_categories or cat_ids(it) & C.series_categories)]
     cats = {"movie": {}, "series": {}}
     for kind, action, on in (("movie", "get_vod_categories", C.enable_movies),
@@ -2204,7 +2209,7 @@ def fetch_series_info(s):
     eps, loose = [], []  # loose: episodes without a usable number, numbered after the others
     for season_key, lst in groups:
         for ep in lst if isinstance(lst, list) else []:
-            if not isinstance(ep, dict) or ep.get("id") is None:
+            if not isinstance(ep, dict) or not id_ok(ep.get("id")):
                 continue  # one broken entry costs that episode, not the whole series
             sxe = re.search(r"\bS(\d{1,3})\s*E(\d{1,4})\b", str(ep.get("title") or ""), re.I)
             sn, k = num_of(ep.get("season")), num_of(season_key)
@@ -3572,9 +3577,19 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_simple(405)
         if not self.ui_auth_ok():
             return self.ask_auth()
-        if "application/json" not in (self.headers.get("Content-Type") or ""):
-            return self.send_simple(415, "text/plain", b"json required\n")  # blocks simple CSRF posts
-        n = int(self.headers.get("Content-Length") or 0)
+        if self.headers.get("Sec-Fetch-Site", "").lower() == "cross-site":
+            return self.send_simple(403, "text/plain", b"cross-site request\n")
+        # exactly application/json: a page elsewhere can only send that after a CORS preflight,
+        # which is never answered ("text/plain; x=application/json" needs none)
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if ctype != "application/json":
+            return self.send_simple(415, "text/plain", b"json required\n")
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = -1
+        if n < 0:
+            return self.send_simple(400, "text/plain", b"bad length\n")
         if n > 1_000_000:
             return self.send_simple(413)
         try:
@@ -3585,6 +3600,8 @@ class Handler(BaseHTTPRequestHandler):
             result = api_post(path[4:], body)
         except KeyError:
             return self.send_simple(404, "text/plain", b"unknown endpoint\n")
+        except Refused as e:
+            return self.send_simple(400, "text/plain", f"{e}\n".encode())
         except Exception as e:
             log("API error:", type(e).__name__, e)
             return self.send_json({"error": str(e)}, 500)
@@ -4102,7 +4119,7 @@ def episode_info(raw):
     out = {}
     for lst in groups:
         for ep in lst if isinstance(lst, list) else []:
-            if not isinstance(ep, dict) or ep.get("id") is None:
+            if not isinstance(ep, dict) or not id_ok(ep.get("id")):
                 continue
             i = ep.get("info") if isinstance(ep.get("info"), dict) else {}
             date = str(i.get("releasedate") or i.get("air_date") or i.get("releaseDate") or "").strip()[:10]
@@ -4269,8 +4286,9 @@ def gaps(eps):
     for e in eps:
         if e.get("s"):
             seen.setdefault(e["s"], set()).add(e["e"])
+    # numbers far above the episode count (e.g. dates as 20240101) are no gaps
     return {s: [n for n in range(1, max(nums) + 1) if n not in nums]
-            for s, nums in sorted(seen.items()) if len(nums) < max(nums)}
+            for s, nums in sorted(seen.items()) if len(nums) < max(nums) <= len(nums) + 2000}
 
 
 def cat_name(names, cid):
@@ -4401,8 +4419,32 @@ def api_get(name, q):
     raise KeyError(name)
 
 
+class Refused(Exception):
+    """A request the API turns down, with the reason shown to the user (HTTP 400)."""
+
+
+# a saved secret only goes to the address it was entered for: whoever changes the address
+# enters the secret again, so the UI cannot be used to send it somewhere else
+SECRET_FOR_URL = {"xtream_url": ("password", "the source password"),
+                  "plex_url": ("plex_token", "the Plex token"),
+                  "jellyfin_url": ("jellyfin_api_key", "the Jellyfin/Emby API key")}
+
+
+def check_secrets(body):
+    for url_key, (secret, label) in SECRET_FOR_URL.items():
+        if url_key not in body:
+            continue
+        new = str(body[url_key]).strip().rstrip("/")
+        attr = C.EDITABLE[url_key][0]
+        if new == getattr(C, attr) or not getattr(C, C.EDITABLE[secret][0]):
+            continue
+        if str(body.get(secret, "********")) == "********":
+            raise Refused(f"New address: enter {label} again.")
+
+
 def api_post(name, body):
     if name == "settings":
+        check_secrets(body)
         changed = C.apply(body)
         save_settings()
         S.slots.limit = C.connection_limit
