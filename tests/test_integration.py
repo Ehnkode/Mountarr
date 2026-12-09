@@ -812,6 +812,13 @@ class TestFirstPassword(AppCase):
         self.assertIn(b"<aside", get(self.url("ui"), cookie)[2])  # the web UI itself
         self.assertEqual(get(self.url("api/status"), cookie)[0], 200)
         self.assertEqual(post(self.url("api/settings"), {"debug": False}, cookie)["changed"], [])
+        browser = dict(auth, **{"Sec-Fetch-Mode": "cors"})
+        with self.assertRaises(urllib.error.HTTPError):  # a browser needs the login cookie, basic auth won't do
+            get(self.url("api/status"), browser)
+        req = urllib.request.Request(self.url("api/logout"), data=b"{}", method="POST",
+                                     headers={"Content-Type": "application/json", **cookie})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            self.assertIn("Max-Age=0", r.headers["Set-Cookie"])
         with self.assertRaises(urllib.error.HTTPError):  # a forged cookie
             get(self.url("api/status"), {"Authorization": "", "Cookie": "mountarr_session=9999999999.abc"})
         self.stop_app()  # survives a restart, logins too

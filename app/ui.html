@@ -441,6 +441,7 @@
   <div class="side-bottom"><nav class="nav-bottom">
     <button data-tab="logs"><svg class="i"><use href="#i-log"/></svg><span>Logs</span></button>
     <button data-tab="set"><svg class="i"><use href="#i-gear"/></svg><span>Settings</span></button>
+    <button id="logout"><svg class="i" viewBox="0 0 24 24"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l-5-5 5-5M5 12h11"/></svg><span>Log out</span></button>
   </nav><a class="update" id="upd" href="https://github.com/Ehnkode/Mountarr/releases" target="_blank" rel="noopener" hidden></a>
   <div class="side-foot" style="margin-top:0"><span class="dot" id="hdot"></span><span id="htext">Connecting…</span></div></div>
 </aside>
@@ -714,7 +715,7 @@ function show(t) {
   history.replaceState(null, '', '#' + t);
   window.scrollTo(0, 0);
 }
-$$('nav button').forEach(b => b.addEventListener('click', () => show(b.dataset.tab)));
+$$('nav button[data-tab]').forEach(b => b.addEventListener('click', () => show(b.dataset.tab)));
 window.addEventListener('hashchange', () => {
   const h = location.hash.slice(1);
   if (h !== tab && $$('nav button').some(b => b.dataset.tab === h)) show(h);
@@ -1525,6 +1526,11 @@ $('#sform').addEventListener('submit', async ev => {
     toast(r.warnings.length ? r.warnings.join(' ') : r.changed.length ? 'Settings saved' : 'Nothing changed');
     await loadSettings();
   } catch (e) { toast('Error: ' + e.message); }
+});
+
+$('#logout').addEventListener('click', async () => {
+  await fetch('/api/logout', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
+  location.replace('/ui');
 });
 
 // ---------- start ----------

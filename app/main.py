@@ -3748,6 +3748,9 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return self.send_simple(400, "text/plain", b"bad json\n")
         try:
+            if path == "api/logout":
+                return self.send_simple(200, "application/json", b'{"ok": true}', extra=dict(
+                    SECURITY_HEADERS, **{"Set-Cookie": f"{UIP.COOKIE}=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict"}))
             if path in ("api/setup_password", "api/login"):
                 pw = body.get("password") if isinstance(body, dict) else None
                 if not isinstance(pw, str) or not pw:
@@ -3776,11 +3779,13 @@ class Handler(BaseHTTPRequestHandler):
                          SECURITY_HEADERS)
 
     def ui_auth_ok(self):
-        """Login cookie from the login page, or basic auth (scripts, older bookmarks)."""
+        """Login cookie from the login page, or basic auth for scripts. Browsers (they send
+        Sec-Fetch-*) only count with the cookie: a basic login they still remember from before
+        would otherwise outlast "Log out"."""
         if UIP.cookie_ok(self.headers.get("Cookie")):
             return True
         h = self.headers.get("Authorization") or ""
-        return h.startswith("Basic ") and UIP.check_header(h)
+        return h.startswith("Basic ") and "Sec-Fetch-Mode" not in self.headers and UIP.check_header(h)
 
     def send_poster(self, ref, head):
         """Proxy a poster image from the catalog (only URLs that came from the source itself)."""
