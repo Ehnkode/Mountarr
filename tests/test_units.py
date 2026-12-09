@@ -102,6 +102,45 @@ class TestMakeRoom(unittest.TestCase):
         self.assertLess(M.Warmup.stamp(1, new), M.WARM_BASE)
 
 
+class TestFullDisk(unittest.TestCase):
+    """A disk that takes no new files (Unraid below a share's minimum free space) must not
+    leave settings unsaveable or .tmp leftovers behind."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.path = os.path.join(self.dir, "settings.json")
+        self.open = M.os.open
+
+    def tearDown(self):
+        M.os.open = self.open
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def refuse_new(self, path, flags, *a):
+        if flags & os.O_CREAT:
+            raise OSError(M.errno.ENOSPC, "No space left on device")
+        return self.open(path, flags, *a)
+
+    def test_rewrites_the_existing_file_in_place(self):
+        M.write_json(self.path, {"a": "long old value"}, backup=True)
+        M.os.open = self.refuse_new
+        M.write_json(self.path, {"a": 1}, backup=True)
+        self.assertEqual(M.read_json(self.path), {"a": 1})
+        self.assertEqual(os.listdir(self.dir), ["settings.json"])
+
+    def test_clear_message_when_there_is_no_file_yet(self):
+        M.os.open = self.refuse_new
+        with self.assertRaises(OSError):
+            M.write_json(self.path, {"a": 1})
+        self.assertEqual(os.listdir(self.dir), [])
+        data_dir = M.C.data_dir
+        try:
+            M.C.data_dir = self.dir
+            with self.assertRaises(M.Refused):
+                M.save_settings()
+        finally:
+            M.C.data_dir = data_dir
+
+
 class TestMountRefresh(unittest.TestCase):
     """A changed tree must reach the mount at once: rclone's cached folder listing would
     otherwise hide re-included or new titles for --dir-cache-time (10 min). rclone reads

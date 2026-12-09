@@ -31,6 +31,7 @@ Key ideas
 import base64
 import calendar
 import contextlib
+import errno
 import hashlib
 import hmac
 import http.client
@@ -289,11 +290,25 @@ def write_json(path, data, private=False, backup=False, **kw):
     """Replace `path` so that a power cut leaves either the old or the new file, never a broken
     one: written to .tmp, flushed to disk, then renamed. `backup` keeps the previous file as .bak."""
     tmp = path + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600 if private else 0o644)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, **kw)
-        f.flush()
-        os.fsync(f.fileno())
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600 if private else 0o644)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, **kw)
+            f.flush()
+            os.fsync(f.fileno())
+    except OSError as e:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)  # no half-written leftovers
+        if e.errno != errno.ENOSPC or not os.path.isfile(path):
+            raise
+        # the disk takes no new files (Unraid: below the share's minimum free space), but the
+        # existing file can still be rewritten; the .bak of the last save covers a power cut
+        with open(path, "r+", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, **kw)
+            f.truncate()
+            f.flush()
+            os.fsync(f.fileno())
+        return
     if backup and os.path.isfile(path) and os.path.getsize(path) > 0:
         os.replace(path, path + ".bak")
     os.replace(tmp, path)
@@ -333,7 +348,14 @@ def load_settings():
 
 def save_settings():
     os.makedirs(C.data_dir, exist_ok=True)
-    write_json(C.settings_file, C.editable(hide_secrets=False), private=True, backup=True, indent=2)
+    try:
+        write_json(C.settings_file, C.editable(hide_secrets=False), private=True, backup=True, indent=2)
+    except OSError as e:
+        if e.errno != errno.ENOSPC:
+            raise
+        raise Refused(f"The disk with {C.data_dir} is full, settings not saved. Free some space on it.") from e
+
+
 class UIPassword:
     """The web UI password: UI_PASSWORD, else the one set on the first visit (stored as a salted
     PBKDF2 hash in DATA_DIR/auth.json; delete that file and restart to set a new one)."""
@@ -985,7 +1007,13 @@ class HeaderCache:
                 os.utime(path + ".tmp", (used, used))  # the LRU order survives restarts
             os.replace(path + ".tmp", path)
         except OSError as e:
-            dlog("Header cache write failed:", e)
+            with contextlib.suppress(OSError):
+                os.remove(path + ".tmp")
+            if e.errno != errno.ENOSPC:
+                dlog("Header cache write failed:", e)
+            elif time.time() - getattr(self, "_refused_t", 0) > 3600:  # once an hour
+                log("Header cache: the disk refuses new files (full), nothing cached meanwhile")
+                self._refused_t = time.time()
             return
         with self.lock:
             old = self.index.get(name)
