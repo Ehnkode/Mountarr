@@ -21,27 +21,32 @@
   button { width: 100%; font: inherit; font-weight: 600; color: #fff; background: #f97316; border: 0; border-radius: 9px; padding: 10px; cursor: pointer; }
   button:hover { background: #ea580c; }
   #msg { min-height: 20px; margin-top: 10px; color: #f87171; font-size: 13px; }
+  [data-mode="login"] .setup, [data-mode="setup"] .login { display: none; }
 </style>
 </head>
-<body>
+<body data-mode="setup">
 <form id="f">
   <div class="brand"><img src="/ui/logo.svg" alt=""><b>Mountarr</b></div>
-  <h1>Set a password for the web UI</h1>
+  <h1 class="setup">Set a password for the web UI</h1>
   <label for="p1">Password</label>
-  <input id="p1" type="password" autocomplete="new-password" minlength="8" required autofocus>
-  <label for="p2">Repeat</label>
-  <input id="p2" type="password" autocomplete="new-password" minlength="8" required>
-  <button type="submit">Save</button>
+  <input id="p1" type="password" required autofocus>
+  <label for="p2" class="setup">Repeat</label>
+  <input id="p2" type="password" class="setup">
+  <button type="submit"><span class="setup">Save</span><span class="login">Log in</span></button>
   <div id="msg"></div>
 </form>
 <script>
+const setup = document.body.dataset.mode === 'setup', p1 = document.getElementById('p1'), p2 = document.getElementById('p2');
+p1.autocomplete = setup ? 'new-password' : 'current-password';
+if (setup) { p1.minLength = 8; p2.required = true; }
 document.getElementById('f').addEventListener('submit', async e => {
   e.preventDefault();
-  const p1 = document.getElementById('p1').value, p2 = document.getElementById('p2').value, msg = document.getElementById('msg');
-  if (p1 !== p2) { msg.textContent = 'The passwords differ.'; return; }
-  const r = await fetch('/api/setup_password', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({password: p1})});
-  if (!r.ok) { msg.textContent = (await r.text()).trim() || 'Error ' + r.status; return; }
-  location.replace('/ui');  // the browser now asks for the login (any user name)
+  const msg = document.getElementById('msg');
+  if (setup && p1.value !== p2.value) { msg.textContent = 'The passwords differ.'; return; }
+  const r = await fetch(setup ? '/api/setup_password' : '/api/login',
+    {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({password: p1.value})});
+  if (!r.ok) { msg.textContent = (await r.text()).trim() || 'Error ' + r.status; p1.select(); return; }
+  location.replace('/ui');
 });
 </script>
 </body>

@@ -108,7 +108,7 @@ Most settings can also be changed in the web UI. Saved UI settings (`/data/setti
 |---|---|---|
 | `XTREAM_URL` | `http://127.0.0.1:9191` | Xtream / Dispatcharr base URL |
 | `XTREAM_USER`, `XTREAM_PASS` | | Xtream credentials |
-| `UI_PASSWORD` | | Basic auth for `/ui` and `/api` (any user name). Without it the web UI asks for a password on the first visit (stored hashed in `/data/auth.json`; delete that file and restart to set a new one). |
+| `UI_PASSWORD` | | Password of the web UI. Without it the web UI asks for one on the first visit (stored hashed in `/data/auth.json`; delete that file and restart to set a new one). Scripts can use basic auth with any user name. |
 | `AUTH_TOKEN` | | If set, the file tree is served only under `/<token>/` |
 | `PORT` | `8899` | HTTP port |
 | `MOVIES_DIR_NAME` / `SERIES_DIR_NAME` | `Movies` / `TV Shows` | Top-level folder names |

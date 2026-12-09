@@ -361,8 +361,12 @@ class UIPassword:
     PBKDF2 hash in DATA_DIR/auth.json; delete that file and restart to set a new one)."""
     ROUNDS = 200_000
 
+    COOKIE = "mountarr_session"
+    SESSION_DAYS = 30
+
     def __init__(self):
         self.stored = None  # {"salt", "hash", "rounds"}
+        self._key = None  # signs the login cookies, kept in auth.json
         self.ok = set()  # sha256 of Authorization headers that passed, saves PBKDF2 on every request
         self.lock = threading.Lock()
 
@@ -373,6 +377,8 @@ class UIPassword:
     def load(self):
         try:
             d = read_json(self.file)
+            if isinstance(d.get("key"), str) and len(d["key"]) >= 32:
+                self._key = d["key"]
             if all(isinstance(d.get(k), str) and d[k] for k in ("salt", "hash")):
                 self.stored = {"salt": d["salt"], "hash": d["hash"], "rounds": int(d.get("rounds") or self.ROUNDS)}
         except FileNotFoundError:
@@ -423,10 +429,46 @@ class UIPassword:
             salt = os.urandom(16)
             st = {"salt": salt.hex(), "rounds": self.ROUNDS,
                   "hash": hashlib.pbkdf2_hmac("sha256", pw.encode(), salt, self.ROUNDS).hex()}
-            os.makedirs(C.data_dir, exist_ok=True)
-            write_json(self.file, st, private=True)
+            self._save(st)
             self.stored = st
         log("Web UI password set")
+
+    def _save(self, st):
+        os.makedirs(C.data_dir, exist_ok=True)
+        write_json(self.file, dict(st or {}, key=self.key), private=True)
+
+    @property
+    def key(self):
+        if not self._key:
+            self._key = os.urandom(32).hex()
+            try:
+                self._save(self.stored)
+            except OSError as e:  # logins then last until the next restart
+                log("auth.json not written:", e)
+        return self._key
+
+    def _sign(self, exp):
+        # the password is part of it: a new password (or UI_PASSWORD) ends every login
+        pw = C.ui_password or (self.stored or {}).get("hash", "")
+        return hmac.new(bytes.fromhex(self.key), f"{exp}|{pw}".encode(), hashlib.sha256).hexdigest()
+
+    def cookie(self, secure=False):
+        """Set-Cookie value for a new login."""
+        exp = int(time.time()) + self.SESSION_DAYS * 86400
+        return (f"{self.COOKIE}={exp}.{self._sign(exp)}; Max-Age={self.SESSION_DAYS * 86400}; Path=/; "
+                f"HttpOnly; SameSite=Strict{'; Secure' if secure else ''}")
+
+    def cookie_ok(self, header):
+        if self.needed:
+            return False
+        for part in (header or "").split(";"):
+            name, _, val = part.strip().partition("=")
+            if name != self.COOKIE:
+                continue
+            exp, _, sig = val.partition(".")
+            if exp.isdigit() and int(exp) > time.time() and hmac.compare_digest(sig, self._sign(int(exp))):
+                return True
+        return False
 
 
 class Refused(Exception):
@@ -3684,7 +3726,7 @@ class Handler(BaseHTTPRequestHandler):
         setup = UIP.needed
         if setup and path != "api/setup_password":
             return self.send_simple(403, "text/plain", b"set a password first\n")
-        if not setup and not self.ui_auth_ok():
+        if not setup and path != "api/login" and not self.ui_auth_ok():
             return self.ask_auth()
         if self.headers.get("Sec-Fetch-Site", "").lower() == "cross-site":
             return self.send_simple(403, "text/plain", b"cross-site request\n")
@@ -3706,11 +3748,18 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return self.send_simple(400, "text/plain", b"bad json\n")
         try:
-            if path == "api/setup_password":
-                if not isinstance(body, dict) or not isinstance(body.get("password"), str):
+            if path in ("api/setup_password", "api/login"):
+                pw = body.get("password") if isinstance(body, dict) else None
+                if not isinstance(pw, str) or not pw:
                     raise Refused("Password missing.")
-                UIP.set(body["password"])
-                result = {"ok": True}
+                if path == "api/setup_password":
+                    UIP.set(pw)
+                elif not UIP.check(pw):
+                    time.sleep(1)  # slows down guessing
+                    raise Refused("Wrong password.")
+                secure = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower() == "https"
+                return self.send_simple(200, "application/json", b'{"ok": true}', extra=dict(
+                    SECURITY_HEADERS, **{"Set-Cookie": UIP.cookie(secure)}))
             else:
                 result = api_post(path[4:], body)
         except KeyError:
@@ -3727,6 +3776,9 @@ class Handler(BaseHTTPRequestHandler):
                          SECURITY_HEADERS)
 
     def ui_auth_ok(self):
+        """Login cookie from the login page, or basic auth (scripts, older bookmarks)."""
+        if UIP.cookie_ok(self.headers.get("Cookie")):
+            return True
         h = self.headers.get("Authorization") or ""
         return h.startswith("Basic ") and UIP.check_header(h)
 
@@ -3761,9 +3813,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_simple(200, cached[0], cached[1], head,
                          {"Cache-Control": "private, max-age=604800", "X-Content-Type-Options": "nosniff"})
 
-    def ask_auth(self):
-        self.send_simple(401, "text/plain", b"login required\n",
-                         extra={"WWW-Authenticate": f'Basic realm="{APP_NAME}"'})
+    def ask_auth(self, head=False):
+        # no WWW-Authenticate: the browser's own login box would pop up instead of the login page
+        self.send_simple(401, "text/plain", b"login required\n", head)
 
     def route(self, head):
         path = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path).strip("/")
@@ -3777,9 +3829,13 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_simple(200, "image/svg+xml", LOGO_SVG, head)
                 if path.startswith("api/"):
                     return self.send_simple(403, "text/plain", b"set a password first\n", head)
-                return self.send_simple(200, "text/html; charset=utf-8", SETUP_HTML, head, SECURITY_HEADERS)
+                return self.send_simple(200, "text/html; charset=utf-8", LOGIN_HTML["setup"], head, SECURITY_HEADERS)
             if not self.ui_auth_ok():
-                return self.ask_auth()
+                if path in ("favicon.ico", "ui/logo.svg"):
+                    return self.send_simple(200, "image/svg+xml", LOGO_SVG, head)
+                if path in ("ui", "ui/index.html"):
+                    return self.send_simple(200, "text/html; charset=utf-8", LOGIN_HTML["login"], head, SECURITY_HEADERS)
+                return self.ask_auth(head)
             remember_address(self.headers)
             if path.startswith("api/poster/"):
                 return self.send_poster(path[len("api/poster/"):], head)
@@ -4199,7 +4255,8 @@ def _load_asset(name, fallback):
 
 UI_HTML = _load_asset("ui.html", b"<h1>UI missing</h1>")
 LOGO_SVG = _load_asset("logo.svg", b"")
-SETUP_HTML = _load_asset("setup.html", b"<h1>setup page missing</h1>")
+_LOGIN = _load_asset("login.html", b"<h1>login page missing</h1>")
+LOGIN_HTML = {m: _LOGIN.replace(b'<body data-mode="setup">', f'<body data-mode="{m}">'.encode()) for m in ("setup", "login")}
 
 
 def _mark_changed(catalog=False):

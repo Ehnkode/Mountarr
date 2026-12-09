@@ -754,10 +754,10 @@ class TestUIPassword(AppCase):
     env = {"UI_PASSWORD": "pw"}
 
     def test_basic_auth(self):
-        for path in ("ui", "api/status"):
-            with self.assertRaises(urllib.error.HTTPError) as cm:
-                get(self.url(path))
-            self.assertEqual(cm.exception.code, 401)
+        self.assertIn(b'data-mode="login"', get(self.url("ui"))[2])
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            get(self.url("api/status"))
+        self.assertEqual(cm.exception.code, 401)
         import base64
         auth = {"Authorization": "Basic " + base64.b64encode(b"admin:pw").decode()}
         self.assertEqual(get(self.url("api/status"), auth)[0], 200)
@@ -767,6 +767,15 @@ class TestUIPassword(AppCase):
 
 class TestFirstPassword(AppCase):
     env = {"UI_PASSWORD": ""}
+
+    def login(self, pw):
+        req = urllib.request.Request(self.url("api/login"), data=json.dumps({"password": pw}).encode(),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=20) as r:
+            c = r.headers["Set-Cookie"]
+        self.assertIn("HttpOnly", c)
+        self.assertIn("SameSite=Strict", c)
+        return {"Authorization": "", "Cookie": c.split(";")[0]}
 
     def test_set_on_first_visit(self):
         code, h, body = get(self.url("ui"), NOAUTH)
@@ -792,9 +801,23 @@ class TestFirstPassword(AppCase):
         self.assertEqual(get(self.url("api/status"), auth)[0], 200)
         with open(os.path.join(self.data, "auth.json")) as f:
             self.assertNotIn("test-pw-2", f.read())
-        self.stop_app()  # survives a restart
+        self.assertIn(b'data-mode="login"', get(self.url("ui"), NOAUTH)[2])  # login page, no browser popup
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            get(self.url("api/status"), NOAUTH)
+        self.assertNotIn("WWW-Authenticate", cm.exception.headers)
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            post(self.url("api/login"), {"password": "wrong"}, NOAUTH)
+        self.assertEqual(cm.exception.code, 400)
+        cookie = self.login("test-pw-2")
+        self.assertIn(b"<aside", get(self.url("ui"), cookie)[2])  # the web UI itself
+        self.assertEqual(get(self.url("api/status"), cookie)[0], 200)
+        self.assertEqual(post(self.url("api/settings"), {"debug": False}, cookie)["changed"], [])
+        with self.assertRaises(urllib.error.HTTPError):  # a forged cookie
+            get(self.url("api/status"), {"Authorization": "", "Cookie": "mountarr_session=9999999999.abc"})
+        self.stop_app()  # survives a restart, logins too
         self.start_app()
         self.assertEqual(get(self.url("api/status"), auth)[0], 200)
+        self.assertEqual(get(self.url("api/status"), cookie)[0], 200)
         self.assertEqual(get(self.url("Movies/"), NOAUTH)[0], 200)  # file tree stays open for rclone
 
 
