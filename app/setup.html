@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mountarr</title>
+<link rel="icon" href="/ui/logo.svg" type="image/svg+xml">
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body { font: 14px/1.5 Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #0d0f13; color: #eceef2;
+    display: flex; align-items: center; justify-content: center; -webkit-font-smoothing: antialiased; }
+  form { width: 340px; background: #171a21; border: 1px solid #262b35; border-radius: 14px; padding: 28px; }
+  .brand { display: flex; align-items: center; gap: 11px; margin-bottom: 22px; }
+  .brand img { width: 36px; height: 36px; border-radius: 9px; }
+  .brand b { font-size: 17px; }
+  h1 { font-size: 15px; margin: 0 0 14px; font-weight: 600; }
+  label { display: block; color: #8d95a3; font-size: 12px; margin: 0 0 4px; }
+  input { width: 100%; font: inherit; color: inherit; background: #12151b; border: 1px solid #323846; border-radius: 9px; padding: 9px 11px; margin-bottom: 14px; }
+  input:focus { outline: none; border-color: #f97316; }
+  button { width: 100%; font: inherit; font-weight: 600; color: #fff; background: #f97316; border: 0; border-radius: 9px; padding: 10px; cursor: pointer; }
+  button:hover { background: #ea580c; }
+  #msg { min-height: 20px; margin-top: 10px; color: #f87171; font-size: 13px; }
+</style>
+</head>
+<body>
+<form id="f">
+  <div class="brand"><img src="/ui/logo.svg" alt=""><b>Mountarr</b></div>
+  <h1>Set a password for the web UI</h1>
+  <label for="p1">Password</label>
+  <input id="p1" type="password" autocomplete="new-password" minlength="8" required autofocus>
+  <label for="p2">Repeat</label>
+  <input id="p2" type="password" autocomplete="new-password" minlength="8" required>
+  <button type="submit">Save</button>
+  <div id="msg"></div>
+</form>
+<script>
+document.getElementById('f').addEventListener('submit', async e => {
+  e.preventDefault();
+  const p1 = document.getElementById('p1').value, p2 = document.getElementById('p2').value, msg = document.getElementById('msg');
+  if (p1 !== p2) { msg.textContent = 'The passwords differ.'; return; }
+  const r = await fetch('/api/setup_password', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({password: p1})});
+  if (!r.ok) { msg.textContent = (await r.text()).trim() || 'Error ' + r.status; return; }
+  location.replace('/ui');  // the browser now asks for the login (any user name)
+});
+</script>
+</body>
+</html>

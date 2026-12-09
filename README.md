@@ -47,7 +47,7 @@ services:
       XTREAM_URL: http://192.168.1.10:9191
       XTREAM_USER: changeme
       XTREAM_PASS: changeme
-      UI_PASSWORD: changeme
+      # UI_PASSWORD: ""  # web UI login; empty = set on the first visit
       CONNECTION_LIMIT: "2"
       # PUID: "1000"                    # owner of the mounted files (default 99:100)
       # PGID: "1000"
@@ -108,7 +108,7 @@ Most settings can also be changed in the web UI. Saved UI settings (`/data/setti
 |---|---|---|
 | `XTREAM_URL` | `http://127.0.0.1:9191` | Xtream / Dispatcharr base URL |
 | `XTREAM_USER`, `XTREAM_PASS` | | Xtream credentials |
-| `UI_PASSWORD` | | Basic auth for `/ui` and `/api` (any user name). **Set it.** |
+| `UI_PASSWORD` | | Basic auth for `/ui` and `/api` (any user name). Without it the web UI asks for a password on the first visit (stored hashed in `/data/auth.json`; delete that file and restart to set a new one). |
 | `AUTH_TOKEN` | | If set, the file tree is served only under `/<token>/` |
 | `PORT` | `8899` | HTTP port |
 | `MOVIES_DIR_NAME` / `SERIES_DIR_NAME` | `Movies` / `TV Shows` | Top-level folder names |
@@ -169,7 +169,7 @@ Plex / Jellyfin ──read──▶ rclone mount (in Mountarr) ──HTTP──�
 - **Request volume:** each file's size is looked up once, paced over hours. If your source limits requests, keep the defaults.
 - **Tested with Dispatcharr.** Other Xtream Codes servers should work too, if not please open an issue with the log.
 - **Patchy source data:** a broken entry in the source's lists is skipped instead of stopping the catalog, and missing episode numbers, odd ratings or dates are read as well as they can be.
-- **Set `UI_PASSWORD`** if the port is reachable by anyone but you.
+- **Web UI password:** set on the first visit or with `UI_PASSWORD`. Open the port to the internet only behind a reverse proxy with HTTPS; set `AUTH_TOKEN` too, the file tree has no password.
 
 ## Development
 

@@ -334,6 +334,84 @@ def load_settings():
 def save_settings():
     os.makedirs(C.data_dir, exist_ok=True)
     write_json(C.settings_file, C.editable(hide_secrets=False), private=True, backup=True, indent=2)
+class UIPassword:
+    """The web UI password: UI_PASSWORD, else the one set on the first visit (stored as a salted
+    PBKDF2 hash in DATA_DIR/auth.json; delete that file and restart to set a new one)."""
+    ROUNDS = 200_000
+
+    def __init__(self):
+        self.stored = None  # {"salt", "hash", "rounds"}
+        self.ok = set()  # sha256 of Authorization headers that passed, saves PBKDF2 on every request
+        self.lock = threading.Lock()
+
+    @property
+    def file(self):
+        return os.path.join(C.data_dir, "auth.json")
+
+    def load(self):
+        try:
+            d = read_json(self.file)
+            if all(isinstance(d.get(k), str) and d[k] for k in ("salt", "hash")):
+                self.stored = {"salt": d["salt"], "hash": d["hash"], "rounds": int(d.get("rounds") or self.ROUNDS)}
+        except FileNotFoundError:
+            pass
+        except Exception as e:
+            log("auth.json unreadable:", type(e).__name__)
+
+    @property
+    def needed(self):
+        """True while no password exists at all: the UI only offers to set one."""
+        return not C.ui_password and not self.stored
+
+    def is_set(self):
+        return not self.needed
+
+    def check(self, pw):
+        if C.ui_password:
+            return hmac.compare_digest(pw.encode(), C.ui_password.encode())
+        st = self.stored
+        if not st:
+            return False
+        h = hashlib.pbkdf2_hmac("sha256", pw.encode(), bytes.fromhex(st["salt"]), st["rounds"]).hex()
+        return hmac.compare_digest(h, st["hash"])
+
+    def check_header(self, header):
+        tag = hashlib.sha256(header.encode()).hexdigest()
+        if tag in self.ok and not C.ui_password:
+            return True
+        try:
+            _, _, pw = base64.b64decode(header[6:]).decode("utf-8", "replace").partition(":")
+        except Exception:
+            return False
+        if not self.check(pw):
+            return False
+        if not C.ui_password:
+            with self.lock:
+                if len(self.ok) > 50:
+                    self.ok.clear()
+                self.ok.add(tag)
+        return True
+
+    def set(self, pw):
+        with self.lock:
+            if not self.needed:
+                raise Refused("A password is already set.")
+            if len(pw) < 8:
+                raise Refused("At least 8 characters.")
+            salt = os.urandom(16)
+            st = {"salt": salt.hex(), "rounds": self.ROUNDS,
+                  "hash": hashlib.pbkdf2_hmac("sha256", pw.encode(), salt, self.ROUNDS).hex()}
+            os.makedirs(C.data_dir, exist_ok=True)
+            write_json(self.file, st, private=True)
+            self.stored = st
+        log("Web UI password set")
+
+
+class Refused(Exception):
+    """A request the API turns down, with the reason shown to the user (HTTP 400)."""
+
+
+UIP = UIPassword()
 USER_AGENT = f"{APP_NAME.lower()}/{VERSION}"
 _poster_index = {}  # kind -> (catalog list, {id: poster url})
 _poster_cache = {}  # url -> (content type, bytes); small FIFO, browsers cache the rest
@@ -3575,7 +3653,10 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlsplit(self.path).path.strip("/")
         if not path.startswith("api/"):
             return self.send_simple(405)
-        if not self.ui_auth_ok():
+        setup = UIP.needed
+        if setup and path != "api/setup_password":
+            return self.send_simple(403, "text/plain", b"set a password first\n")
+        if not setup and not self.ui_auth_ok():
             return self.ask_auth()
         if self.headers.get("Sec-Fetch-Site", "").lower() == "cross-site":
             return self.send_simple(403, "text/plain", b"cross-site request\n")
@@ -3597,7 +3678,13 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return self.send_simple(400, "text/plain", b"bad json\n")
         try:
-            result = api_post(path[4:], body)
+            if path == "api/setup_password":
+                if not isinstance(body, dict) or not isinstance(body.get("password"), str):
+                    raise Refused("Password missing.")
+                UIP.set(body["password"])
+                result = {"ok": True}
+            else:
+                result = api_post(path[4:], body)
         except KeyError:
             return self.send_simple(404, "text/plain", b"unknown endpoint\n")
         except Refused as e:
@@ -3612,17 +3699,8 @@ class Handler(BaseHTTPRequestHandler):
                          SECURITY_HEADERS)
 
     def ui_auth_ok(self):
-        if not C.ui_password:
-            return True
         h = self.headers.get("Authorization") or ""
-        if not h.startswith("Basic "):
-            return False
-        try:
-            import base64
-            _, _, pw = base64.b64decode(h[6:]).decode("utf-8", "replace").partition(":")
-        except Exception:
-            return False
-        return hmac.compare_digest(pw.encode(), C.ui_password.encode())
+        return h.startswith("Basic ") and UIP.check_header(h)
 
     def send_poster(self, ref, head):
         """Proxy a poster image from the catalog (only URLs that came from the source itself)."""
@@ -3666,6 +3744,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_simple(503, "text/plain", f"mount: {M.error or 'not mounted'}\n".encode(), head)
             return self.send_simple(200, "text/plain", b"ok\n", head)
         if path in ("ui", "favicon.ico") or path.startswith("ui/") or path.startswith("api/"):
+            if UIP.needed:  # first visit without UI_PASSWORD: only the page that sets one
+                if path in ("favicon.ico", "ui/logo.svg"):
+                    return self.send_simple(200, "image/svg+xml", LOGO_SVG, head)
+                if path.startswith("api/"):
+                    return self.send_simple(403, "text/plain", b"set a password first\n", head)
+                return self.send_simple(200, "text/html; charset=utf-8", SETUP_HTML, head, SECURITY_HEADERS)
             if not self.ui_auth_ok():
                 return self.ask_auth()
             remember_address(self.headers)
@@ -4087,6 +4171,7 @@ def _load_asset(name, fallback):
 
 UI_HTML = _load_asset("ui.html", b"<h1>UI missing</h1>")
 LOGO_SVG = _load_asset("logo.svg", b"")
+SETUP_HTML = _load_asset("setup.html", b"<h1>setup page missing</h1>")
 
 
 def _mark_changed(catalog=False):
@@ -4311,7 +4396,7 @@ def api_get(name, q):
         except Exception as e:
             dlog("Account info not read:", type(e).__name__)
         d["_readonly"] = {"account": {k: v for k, v in S.account.items() if k != "t"},
-                          "strm_url": strm_base(), "auth_token_set": bool(C.auth_token), "ui_password_set": bool(C.ui_password),
+                          "strm_url": strm_base(), "auth_token_set": bool(C.auth_token), "ui_password_set": UIP.is_set(),
                           "data_dir": C.data_dir, "version": VERSION, "mount": M.info(),
                           "header_cache": HC.info(), "watchlist": WL.info(), "collections": COL.info()}
         return d
@@ -4417,10 +4502,6 @@ def api_get(name, q):
             rows.sort(key=lambda g: g["label"].lower())
         return {"total": len(rows), "items": rows[offset:offset + limit], "mode": C.mode}
     raise KeyError(name)
-
-
-class Refused(Exception):
-    """A request the API turns down, with the reason shown to the user (HTTP 400)."""
 
 
 # a saved secret only goes to the address it was entered for: whoever changes the address
@@ -4622,7 +4703,7 @@ def status():
             if S.last_catalog else None,
             "last_error": "" if S.last_error.startswith(("Upstream unreachable", "10 size lookups", BUSY_MSG))
             and time.time() > S.down_until + 5 else S.last_error,
-            "mode": C.mode, "ui_password_set": bool(C.ui_password), "probed_total": S.probed_total,
+            "mode": C.mode, "ui_password_set": UIP.is_set(), "probed_total": S.probed_total,
             "strm_enabled": C.strm_enabled,
             "strm_waiting": C.strm_enabled and _strm_state.get("waiting", False),
             "catalog_hold": {k: {"before": o, "now": n} for k, (o, n) in S.hold["lost"].items()} if S.hold else None,
@@ -4638,8 +4719,9 @@ def main():
     load_settings()
     if not C.user or not C.password:
         log("WARNING: no Xtream credentials set (env or web UI)")
-    if not C.ui_password:
-        log("WARNING: UI_PASSWORD is not set, the web UI is open to anyone who can reach the port")
+    UIP.load()
+    if UIP.needed:
+        log("No web UI password yet: open the web UI to set one (or set UI_PASSWORD)")
     S.slots.limit = C.connection_limit
     S.load()
     S.last_catalog = 0.0  # always reload on start (e.g. after changed category filters)

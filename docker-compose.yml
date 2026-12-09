@@ -13,7 +13,7 @@ services:
       XTREAM_URL: http://192.168.1.10:9191   # Dispatcharr or any Xtream Codes server
       XTREAM_USER: changeme
       XTREAM_PASS: changeme
-      UI_PASSWORD: changeme                  # protects the web UI (user name is ignored)
+      # UI_PASSWORD: ""                     # web UI login; empty = set on the first visit
       CONNECTION_LIMIT: "2"                  # your provider's max streams
       # MOVIES_DIR_NAME: Movies
       # SERIES_DIR_NAME: TV Shows

@@ -1068,7 +1068,6 @@ async function refresh() {
   if (s.strm_waiting) msgs.push(['bad', 'The .strm export needs the address your media server reaches Mountarr at.', '<button class="btn sm" type="button" data-goset="strm">Set it</button>']);
   if (s.mount && s.mount.mode === 'script') msgs.push(['info', MOUNT_TIP, '<button class="btn sm" type="button" onclick="document.getElementById(\'mount-guide\').showModal()">How to switch</button>']);
   if (s.mount && s.mount.ok === false) msgs.push(['bad', `Mount not working: ${s.mount.error || 'starting'}`]);
-  if (!s.ui_password_set) msgs.push(['', 'No UI_PASSWORD set – anyone on your network can open this page and change settings.']);
   if (s.update_available) msgs.push(['info', `Mountarr ${s.latest_version} is available (you run ${s.version}). Update the container to get it.`]);
   $('#alerts').innerHTML = msgs.filter(m => !dismissed.has(m[0] + m[1])).map(m => `<div class="alert ${m[0]}"><svg class="i"><use href="#i-alert"/></svg>`
     + `<span class="m">${esc(m[1])}</span>${m[2] || ''}${m[3] ? '' : `<button class="x" type="button" title="Hide" data-dismiss="${esc(m[0] + m[1])}">×</button>`}</div>`).join('');

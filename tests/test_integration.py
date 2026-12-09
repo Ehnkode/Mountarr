@@ -28,8 +28,12 @@ def free_port():
     return p
 
 
+AUTH = {"Authorization": "Basic " + __import__("base64").b64encode(b"admin:test-pw").decode()}
+NOAUTH = {"Authorization": ""}
+
+
 def get(url, headers=None, timeout=20):
-    req = urllib.request.Request(url, headers=headers or {})
+    req = urllib.request.Request(url, headers={**AUTH, **(headers or {})})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.status, dict(r.headers), r.read()
 
@@ -55,7 +59,8 @@ class AppCase(unittest.TestCase):
                    XTREAM_USER="user", XTREAM_PASS="p@ss", PORT=str(self.port),
                    DATA_DIR=self.data, PROBE_DELAY_SECONDS="0", SERIES_INFO_DELAY_SECONDS="0",
                    CONNECTION_LIMIT="3", PROBE_WORKERS="2", CHUNK_MB="1",
-                   NAME_STRIP_REGEX=r"^(?:DE|EN)\s*-\s*", UPDATE_CHECK="false", BUILTIN_MOUNT="false")
+                   NAME_STRIP_REGEX=r"^(?:DE|EN)\s*-\s*", UPDATE_CHECK="false", BUILTIN_MOUNT="false",
+                   UI_PASSWORD="test-pw")
         env.update(self.env)
         env.update(extra)
         self.proc = subprocess.Popen([sys.executable, "-I", APP], env=env,
@@ -341,7 +346,7 @@ class TestResilience(AppCase):
 
 
 def post(url, body, headers=None):
-    h = {"Content-Type": "application/json"}
+    h = {"Content-Type": "application/json", **AUTH}
     h.update(headers or {})
     req = urllib.request.Request(url, data=json.dumps(body).encode(), headers=h, method="POST")
     with urllib.request.urlopen(req, timeout=20) as r:
@@ -667,7 +672,7 @@ class TestWebUI(AppCase):
 
     def test_post_requires_json(self):
         req = urllib.request.Request(self.url("api/action"), data=b"action=retry_failed", method="POST",
-                                     headers={"Content-Type": "application/x-www-form-urlencoded"})
+                                     headers={"Content-Type": "application/x-www-form-urlencoded", **AUTH})
         with self.assertRaises(urllib.error.HTTPError) as cm:
             urllib.request.urlopen(req, timeout=10)
         self.assertIn(cm.exception.code, (400, 415))
@@ -758,6 +763,39 @@ class TestUIPassword(AppCase):
         self.assertEqual(get(self.url("api/status"), auth)[0], 200)
         self.assertEqual(get(self.url("healthz"))[0], 200)
         self.assertEqual(get(self.url("Movies/"))[0], 200)  # file tree is not behind the UI password
+
+
+class TestFirstPassword(AppCase):
+    env = {"UI_PASSWORD": ""}
+
+    def test_set_on_first_visit(self):
+        code, h, body = get(self.url("ui"), NOAUTH)
+        self.assertIn(b"Set a password", body)  # only the setup page, no UI
+        for path in ("api/status", "api/settings"):
+            with self.assertRaises(urllib.error.HTTPError) as cm:
+                get(self.url(path), NOAUTH)
+            self.assertEqual(cm.exception.code, 403)
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            post(self.url("api/settings"), {"debug": True}, NOAUTH)
+        self.assertEqual(cm.exception.code, 403)
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            post(self.url("api/setup_password"), {"password": "short"})
+        self.assertEqual(cm.exception.code, 400)
+        self.assertEqual(post(self.url("api/setup_password"), {"password": "test-pw-2"}), {"ok": True})
+        with self.assertRaises(urllib.error.HTTPError) as cm:  # only once
+            post(self.url("api/setup_password"), {"password": "another-pw"})
+        self.assertEqual(cm.exception.code, 401)
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            get(self.url("api/status"), NOAUTH)
+        self.assertEqual(cm.exception.code, 401)
+        auth = {"Authorization": "Basic " + __import__("base64").b64encode(b"x:test-pw-2").decode()}
+        self.assertEqual(get(self.url("api/status"), auth)[0], 200)
+        with open(os.path.join(self.data, "auth.json")) as f:
+            self.assertNotIn("test-pw-2", f.read())
+        self.stop_app()  # survives a restart
+        self.start_app()
+        self.assertEqual(get(self.url("api/status"), auth)[0], 200)
+        self.assertEqual(get(self.url("Movies/"), NOAUTH)[0], 200)  # file tree stays open for rclone
 
 
 class TestStrm(AppCase):
