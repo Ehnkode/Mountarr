@@ -1584,7 +1584,7 @@ async function loadActivity() {
   const bar = (f, col) => `<i class="mb"><i style="width:${Math.max(f > 0 ? 2 : 0, Math.min(100, f * 100))}%;background:${col}"></i></i>`;
   const meta = [];
   if (c.enabled) meta.push(`<span title="${esc(`${fmt(c.files)} files${c.hit_rate != null ? ` · ${Math.round(c.hit_rate * 100)}% of reads from cache` : ''}`)}">`
-    + `Header cache${bar(c.limit ? c.bytes / c.limit : 0, 'rgba(251,146,60,.75)')}<em>${size(c.bytes)} of ${size(c.limit)}</em></span>`);
+    + `Header cache${bar(c.limit ? c.bytes / c.limit : 0, 'rgba(251,146,60,.75)')}<em>${c.loaded === false ? 'loading…' : `${size(c.bytes)} of ${size(c.limit)}`}</em></span>`);
   if (c.enabled && w.state && w.state !== 'off' && w.total) meta.push(`<span title="${esc({running: 'Running', waiting: 'Waits while something reads', full: 'Cache full', done: 'Complete'}[w.state] || '')}">`
     + `Warm-up${bar(w.done / w.total, 'rgba(124,180,251,.8)')}<em>${fmt(w.done)} of ${fmt(w.total)} files${w.state === 'full' ? ', cache full' : ''}</em></span>`);
   $('#act-meta').innerHTML = meta.join('') || '<span>Header cache off</span>';

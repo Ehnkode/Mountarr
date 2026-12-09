@@ -1086,7 +1086,7 @@ class HeaderCache:
     def info(self):
         with self.lock:
             n = self.hits + self.misses
-            out = {"enabled": bool(self.limit), "files": len(self.index), "bytes": self.total,
+            out = {"enabled": bool(self.limit), "loaded": self.loaded, "files": len(self.index), "bytes": self.total,
                    "limit": self.limit, "hit_rate": round(self.hits / n, 3) if n else None}
         # what the whole library would take: every start, and the end for about half the files
         out["full_size"] = len(S.visible) * (self.head + CACHE_TAIL)  # what the warm-up loads
