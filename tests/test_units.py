@@ -211,6 +211,32 @@ class TestMountRefresh(unittest.TestCase):
         self.s.rebuild()
         self.assertEqual(self.refreshed(), [])
 
+class TestSlotWait(unittest.TestCase):
+    """A read waits for a busy connection instead of failing after a few seconds (a failed read
+    made Plex's scanner skip the whole show), but stops waiting once the reader has gone."""
+
+    def setUp(self):
+        self.saved, M.S.slots = M.S.slots, M.Slots(1)
+        self.assertTrue(M.S.slots.acquire_stream(0))  # the only connection is busy
+
+    def tearDown(self):
+        M.S.slots = self.saved
+
+    def reader(self, gone):
+        h = M.Handler.__new__(M.Handler)
+        h.client_gone = lambda wait: gone
+        return h
+
+    def test_waits_for_a_free_connection(self):
+        import threading
+        threading.Timer(1.5, M.S.slots.release_stream).start()
+        self.assertTrue(self.reader(False).wait_slot(5))
+
+    def test_gives_up_when_the_reader_left(self):
+        t = time.time()
+        self.assertFalse(self.reader(True).wait_slot(30))
+        self.assertLess(time.time() - t, 3)
+
 
 if __name__ == "__main__":
     unittest.main()

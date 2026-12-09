@@ -487,7 +487,7 @@ SECURITY_HEADERS = {
 }
 FIRST_PIECE = 512 * 1024  # first upstream piece of every read, doubled until CHUNK_MB
 MOUNT_HANG = float(os.environ.get("MOUNT_HANG_SECONDS", "60"))  # mount check unanswered this long = hung
-STREAM_WAIT = 10  # seconds a read may wait for a free upstream connection
+STREAM_WAIT = 45  # seconds a read may wait for a free upstream connection (below rclone's --timeout 1m)
 SHARE_WAIT = 2  # a second reader of a file waits this long for its own slot before replacing the first
 FILE_READERS = 2  # parallel upstream connections per file
 STALL_RETRIES = 3  # reconnects of one read when the source stops sending (after 1, 2, 3 s)
@@ -3924,11 +3924,11 @@ class Handler(BaseHTTPRequestHandler):
             S.streams.append(rec)
         got_slot = False
         try:
-            # short wait: a reader blocked here can't be killed (Plex stop, docker stop),
-            # so answer 503 soon and let the player retry
+            # a 503 here is a read error for the media server: Plex's scanner then skips the whole
+            # show, so wait as long as rclone does, but give up once the reader has gone
             deadline = time.time() + STREAM_WAIT
             if len(same) < FILE_READERS:
-                got_slot = S.slots.acquire_stream(SHARE_WAIT if same else STREAM_WAIT)
+                got_slot = self.wait_slot(SHARE_WAIT if same else STREAM_WAIT)
                 drop = same  # no slot for a parallel reader: replace the others
             else:
                 drop = same[:len(same) - FILE_READERS + 1]  # keep the newest, replace the oldest
@@ -3937,7 +3937,7 @@ class Handler(BaseHTTPRequestHandler):
                     for x in drop:
                         x["cancel"] = True
                         abort_stream(x)
-                got_slot = S.slots.acquire_stream(max(1, deadline - time.time()))
+                got_slot = self.wait_slot(max(1, deadline - time.time()))
             yield rec if got_slot and not rec["cancel"] else None
         finally:
             if got_slot:
@@ -3945,6 +3945,16 @@ class Handler(BaseHTTPRequestHandler):
             with S.lock:
                 if rec in S.streams:
                     S.streams.remove(rec)
+
+    def wait_slot(self, timeout):
+        """A free upstream connection within `timeout` seconds; False early when the reader left."""
+        end = time.time() + timeout
+        while True:
+            left = end - time.time()
+            if S.slots.acquire_stream(min(1.0, max(0.0, left))):
+                return True
+            if left <= 0 or self.client_gone(0):
+                return False
 
     def stream_file(self, f, path=None):
         self.aid = ACT.start("play", f)
