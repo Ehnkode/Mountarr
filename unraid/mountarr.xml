@@ -21,6 +21,22 @@ Mounts the tree itself: map /mnt/addons/mountarr into Plex as /mountarr (Read On
   <Icon>https://raw.githubusercontent.com/Ehnkode/Mountarr/main/docs/logo.png</Icon>
   <Requires>Nothing extra: rclone is built in. In Plex/Jellyfin/Emby add the path /mnt/addons/mountarr as /mountarr with access mode Read Only - Slave.</Requires>
   <Changes>
+### 1.7.0
+- Web UI login: without UI_PASSWORD the web UI asks for a password on the first visit and stores it hashed in /data/auth.json (delete it and restart to set a new one). Own login page, a login lasts 30 days and ends when the password changes, Log out in the sidebar. Scripts can still use basic auth
+- Stricter checks of API requests and source data. Changing a server address in Settings needs its password or token again
+- .strm files point at Mountarr by default (the web UI's address or STRM_BASE_URL), never at the source with your login. STRM_BASE_URL=direct keeps the old links
+- A .nfo with title, year, TMDB ID and poster next to each .strm (STRM_NFO). .nfo files saved by the media server are left alone
+- Catalog: a refresh that loses more than 20 % of the titles keeps the previous catalog until you confirm it on the dashboard (CATALOG_SHRINK_PERCENT)
+- A stream that stalls for 10 s is reopened at the same spot, up to 3 times (STALL_TIMEOUT_SECONDS)
+- Reads wait up to 45 s for a free connection instead of failing after 10 s. Plex's scanner dropped a whole show on such a read error, so each scan found only some more shows
+- Missing episodes: filter in Series, gaps in the episode list, season buttons marked for gaps and unreachable episodes, reason and check count for unreachable files
+- Source account status, expiry and connections in Settings and on the dashboard
+- Dashboard notices for new and removed source categories and the account expiry. A closed notice stays hidden
+- Settings stay saveable when the disk takes no new files (Unraid below a share's minimum free space)
+- Warm-up counter no longer falls back once the cache is full and says cache full
+- Header cache shows loading… while its index is read after a start
+- Issue forms and a security policy on GitHub
+
 ### 1.6.0
 - Collections page: your own collections (by name, or pick posters with Select titles), collections from source categories (same-named ones such as "DE - Action" and "EN - Action" become one) and from the source's data (New arrivals, Top rated, New episodes). Every collection can be renamed and switched on or off; kept in sync every hour
 - Collections in Jellyfin and Emby like in Plex: created, filled, renamed and removed again (tested on Jellyfin 12.4 and Emby 4.10)

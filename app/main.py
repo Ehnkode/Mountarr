@@ -56,7 +56,7 @@ from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "Mountarr"
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 REPO = "Ehnkode/Mountarr"
 
 
