@@ -1968,6 +1968,7 @@ class State:
         self.hold = None        # a catalog refresh that lost too many titles, waiting for a confirmation
         self.trust_next = False  # source or login changed: the next catalog is taken as it is
         self.cat_changes = {}   # kind -> {"new": {id: name}, "gone": {id: name}} until seen
+        self.gone = {}          # title key -> {kind,title,year,cat,img,at}: titles the source dropped this week
         self.account = {}       # source account: status, expiry, connections
 
     # ----- persistence -----
@@ -1984,6 +1985,7 @@ class State:
                              if isinstance(v, list) and len(v) == 2}
             self.categories = d.get("categories", self.categories)
             self.cat_changes = d.get("cat_changes") or {}
+            self.gone = d.get("gone") or {}
             self.fail_reason = {k: v for k, v in (d.get("fail_reason") or {}).items() if k in self.failures}
             log(f"State loaded: {len(self.movies)} movies, {len(self.series)} series, "
                 f"{sum(1 for k in self.sizes if not k.startswith('p:'))} known sizes")
@@ -2004,6 +2006,7 @@ class State:
                  "failures": dict(self.failures), "last_catalog": self.last_catalog,
                  "categories": {k: dict(v) for k, v in self.categories.items()},
                  "cat_changes": json.loads(json.dumps(self.cat_changes)),
+                 "gone": dict(self.gone),
                  "fail_reason": {k: v for k, v in self.fail_reason.items() if k in self.failures}}
             self.dirty_state = False
         os.makedirs(C.data_dir, exist_ok=True)
@@ -2280,7 +2283,7 @@ def refresh_catalog():
             + ", ".join(f"{n} instead of {o} {'movies' if k == 'movie' else 'series'}" for k, (o, n) in lost.items())
             + ". Confirm on the dashboard to use it.")
         return
-    apply_catalog(movies, series, cats)
+    apply_catalog(movies, series, cats, record=not trust)
 
 
 def shrank(old, new):
@@ -2290,8 +2293,29 @@ def shrank(old, new):
     return new == 0 or old >= 20 and new < old * (1 - C.shrink_percent / 100)
 
 
-def apply_catalog(movies, series, cats):
+WEEK = 7 * 86400
+
+
+def note_gone(kind, old, new):
+    """Remember titles that left the source in the last week (by title, so new ids don't count)."""
+    now, names = time.time(), S.categories.get(kind, {})
+    keep = {S.title_key(kind, it) for it in new}
+    for k in [k for k, g in S.gone.items() if g["kind"] == kind and k in keep]:
+        del S.gone[k]  # back again
+    for it in old:
+        k = S.title_key(kind, it)
+        if k not in keep and k not in S.gone:
+            title, year = title_year(it["name"], it.get("year"), S.strip_re)
+            S.gone[k] = {"kind": kind, "title": title, "year": year, "img": it.get("img") or "",
+                         "cat": names.get(str(it.get("cat")), ""), "cid": str(it.get("cat")), "rating": it.get("rating"), "at": now}
+
+
+def apply_catalog(movies, series, cats, record=True):
     with S.lock:
+        S.gone = {k: g for k, g in S.gone.items() if g.get("at", 0) > time.time() - WEEK}
+        for kind, new, old in (("movie", movies, S.movies), ("series", series, S.series)):
+            if record and new is not None and old:
+                note_gone(kind, old, new)
         for kind in cats:
             old, new = S.categories.get(kind) or {}, cats[kind]
             if old and new:  # new and vanished categories, kept until seen on the dashboard
@@ -2313,6 +2337,7 @@ def apply_catalog(movies, series, cats):
             keep = {s["id"] for s in series}
             S.series_info = {k: v for k, v in S.series_info.items() if k in keep}
         S.hold = None
+        _week[1] = None
         S.last_catalog = time.time()
         S.last_error = ""
         S.dirty_tree = S.dirty_state = S.structure_changed = True
@@ -3791,11 +3816,14 @@ class Handler(BaseHTTPRequestHandler):
         """Proxy a poster image from the catalog (only URLs that came from the source itself)."""
         kind, _, pid = ref.partition("/")
         with S.lock:
+            if kind == "gone":
+                g = S.gone.get(urllib.parse.unquote(pid))
+                url = g.get("img", "") if g else ""
             items = S.movies if kind == "movie" else S.series if kind == "series" else []
             idx = _poster_index.get(kind)
             if idx is None or idx[0] is not items:  # rebuild after every catalog refresh
                 idx = _poster_index[kind] = (items, {it["id"]: it.get("img") for it in items})
-            url = idx[1].get(pid) or ""
+            url = (idx[1].get(pid) or "") if kind != "gone" else url
         if not url:
             return self.send_simple(404)
         cached = _poster_cache.get(url)
@@ -4545,8 +4573,19 @@ def api_get(name, q):
         kind = "series" if q.get("kind") == "series" else "movie"
         needle = q.get("q", "").strip().lower()
         cat = q.get("cat", "")
-        only = q.get("filter", "")  # "", "visible", "hidden", "picked", "failed", "gaps"
+        only = q.get("filter", "")  # "", "visible", "hidden", "picked", "failed", "gaps", "new", "gone"
         offset, limit = int(q.get("offset", 0)), min(200, int(q.get("limit", 60)))
+        if only == "gone":
+            with S.lock:
+                rows = [{"key": k, "title": g["title"], "year": g["year"], "label": base_name(g["title"], g["year"]),
+                         "category": g.get("cat", ""), "rating": g.get("rating"), "gone": g["at"], "added": g["at"],
+                         "poster": f"api/poster/gone/{urllib.parse.quote(k)}" if g.get("img") else ""}
+                        for k, g in S.gone.items() if g["kind"] == kind and g["at"] > time.time() - WEEK
+                        and (not cat or g.get("cid") == cat)
+                        and (not needle or needle in base_name(g["title"], g["year"]).lower())]
+            rows.sort(key=lambda g: (-g["gone"], g["label"].lower()) if q.get("sort") != "title" else g["label"].lower())
+            return {"total": len(rows), "items": rows[offset:offset + limit], "mode": C.mode}
+        week_ago = time.time() - WEEK
         with S.lock:
             S._prepare_selection()
             items = S.movies if kind == "movie" else S.series
@@ -4577,6 +4616,7 @@ def api_get(name, q):
                     g["failed"] += 1 if k in S.failures and k not in S.sizes else 0
                 else:
                     eps = (S.series_info.get(str(it["id"])) or {}).get("eps", [])
+                    g["added"] = max([g["added"]] + [e.get("added") or 0 for e in eps])
                     g["files"] += len(eps)
                     g["missing"] += sum(len(v) for v in gaps(eps).values())
                     for e in eps:
@@ -4591,7 +4631,7 @@ def api_get(name, q):
                 g["picked"] = "include" if g["key"] in inc else "exclude" if g["key"] in exc else ""
                 if only == "visible" and not g["visible"] or only == "hidden" and g["visible"] \
                         or only == "picked" and not g["picked"] or only == "failed" and not g["failed"] \
-                        or only == "gaps" and not g["missing"]:
+                        or only == "gaps" and not g["missing"] or only == "new" and g["added"] <= week_ago:
                     continue
                 rows.append(g)
         if q.get("sort") == "added":
@@ -4765,6 +4805,23 @@ def abort_stream(rec):
         pass
 
 
+_week = [0.0, None]
+
+
+def week_counts():
+    """Titles new at the source in the last 7 days, and titles it dropped (cached for a minute)."""
+    if _week[1] is not None and time.time() - _week[0] < 60:
+        return _week[1]
+    now, out = time.time(), {}
+    newest = {sid: max((e.get("added") or 0 for e in v.get("eps") or []), default=0) for sid, v in S.series_info.items()}
+    for kind, items in (("movie", S.movies), ("series", S.series)):
+        new = {S.title_key(kind, it) for it in items
+               if max(it.get("added") or 0, newest.get(str(it["id"]), 0) if kind == "series" else 0) > now - WEEK}
+        out[kind] = {"new": len(new), "gone": sum(1 for g in S.gone.values() if g["kind"] == kind and g["at"] > now - WEEK)}
+    _week[:] = [now, out]
+    return out
+
+
 def status():
     with S.lock:
         known = failed = total_bytes = new_week = 0
@@ -4783,6 +4840,7 @@ def status():
                 due = t + min(6 * 3600 * n, 7 * 86400)
                 next_retry = due if next_retry is None else min(next_retry, due)
         latest = S.latest_version if C.update_check else ""
+        week = week_counts()
         return {
             "app": APP_NAME, "version": VERSION,
             "movies": len(S.movies), "series": len(S.series),
@@ -4791,6 +4849,7 @@ def status():
             "files_failed": failed, "files_visible": len(S.visible),
             "files_waiting": max(0, len(S.files) - known - failed),
             "bytes_visible": total_bytes, "files_new_week": new_week,
+            "week": week,
             "next_retry_in": max(0, int(next_retry - time.time())) if next_retry else None,
             "active_streams": S.slots.streams, "active_probes": S.slots.probes,
             "connection_limit": C.connection_limit, "probe_workers": C.probe_workers,

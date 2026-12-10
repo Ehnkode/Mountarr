@@ -74,6 +74,10 @@
   .bn-text h1 { margin: 0 0 6px; font-size: 26px; font-weight: 700; letter-spacing: -.3px; }
   .bn-sub { color: #b3b9c4; font-size: 14px; }
   .bn-sub i { font-style: normal; color: var(--dim); margin: 0 7px; }
+  .bn-sub .wk { background: none; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; text-decoration: underline dotted rgba(255,255,255,.35); text-underline-offset: 3px; }
+  .bn-sub .wk:hover { color: var(--accent); }
+  .pc.gone .art > img, .pc.gone .ph { filter: grayscale(1) brightness(.7); }
+  .pc.gone { cursor: default; }
   .nums { margin-left: auto; display: flex; gap: 12px; align-items: stretch; flex-wrap: wrap; }
   .num { position: relative; min-width: 128px; padding: 14px 18px 17px; border-radius: 16px; background: rgba(255,255,255,.05); box-shadow: inset 0 0 0 1px rgba(255,255,255,.06); }
   .num b { display: block; font-size: 26px; font-weight: 700; letter-spacing: -.4px; line-height: 1.15; white-space: nowrap; }
@@ -494,6 +498,7 @@
         <option value="hidden">Hidden by your rules</option><option value="picked">Picked by you</option>
         <option value="failed">Unreachable at the source</option>
         <option value="gaps" data-only="series">Episodes missing</option>
+        <option value="new">New this week</option><option value="gone">Removed this week</option>
       </select>
       <select id="f-sort"><option value="added">Newest first</option><option value="title">A–Z</option><option value="rating">Top rated</option></select>
       <button type="button" class="btn" id="sel-toggle">Select titles</button>
@@ -726,6 +731,12 @@ document.addEventListener('click', e => { const g = e.target.closest('[data-gose
 // ---------- poster card ----------
 const ITEMS = new Map();
 function card(t, kind) {
+  if (t.gone) {
+    const art = t.poster ? `<img loading="lazy" src="/${esc(t.poster)}" alt="">` : '';
+    return `<div class="pc gone" title="${esc(t.category)}"><div class="art"><div class="ph" style="--h:${hue(t.title)}"><span>${esc(t.title)}</span></div>${art}
+      <span class="badge bad">Removed ${new Date(t.gone * 1000).toLocaleDateString(undefined, {day: 'numeric', month: 'short'})}</span></div>
+      <div class="meta"><div class="t" title="${esc(t.label)}">${esc(t.title)}</div><div class="y">${esc(t.year || '')}</div></div></div>`;
+  }
   ITEMS.set(kind + '|' + t.key, t);
   const ready = t.visible && t.files && t.sized >= t.files;
   const dead = t.failed && t.sized + t.failed >= t.files;
@@ -774,7 +785,7 @@ document.addEventListener('click', async e => {
 let ppCur = null;
 document.addEventListener('click', e => {
   const pc = e.target.closest('.pc');
-  if (!pc || e.target.closest('button') || selecting && pc.closest('#grid')) return;
+  if (!pc || pc.classList.contains('gone') || e.target.closest('button') || selecting && pc.closest('#grid')) return;
   openDetail(pc.dataset.kind, pc.dataset.key);
 });
 function closeDetail() { const b = $('#pp'); if (b) b.remove(); ppCur = null; }
@@ -991,6 +1002,20 @@ document.addEventListener('keydown', async e => {
   drawMenu(m, m.dataset.kind, m.dataset.key);
 });
 $('#show-failed').addEventListener('click', () => { $('#f-filter').value = 'failed'; show('movie'); });
+// "x new this week" / "x removed" in the banner open the titles behind them
+function weekLinks(w) {
+  if (!w) return [];
+  const n = k => w.movie[k] + w.series[k];
+  return [n('new') && `<button class="wk" type="button" data-week="new">${fmt(n('new'))} new this week</button>`,
+          n('gone') && `<button class="wk" type="button" data-week="gone">${fmt(n('gone'))} removed</button>`].filter(Boolean);
+}
+let lastWeek = null;
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-week]'); if (!b) return;
+  const k = b.dataset.week;
+  $('#f-filter').value = k;
+  show(lastWeek && !lastWeek.movie[k] && lastWeek.series[k] ? 'series' : 'movie');
+});
 
 // ---------- dashboard ----------
 let lastP = null, lastT = null, rate = null, building = false;
@@ -1028,7 +1053,8 @@ async function refresh() {
   $('#hero-sub').innerHTML = (!total ? ['First start takes about a minute']
     : left ? [`${fmt(ready)} ready`, `${fmt(left)} waiting for size`, rate === null ? '' : `${Math.round(rate)} lookups per minute`,
               rate > .5 ? eta(left / rate) + ' left' : '']
-    : [`${fmt(ready)} files`, size(s.bytes_visible), `${fmt(s.files_new_week)} new this week`]).filter(Boolean).map(esc).join('<i>·</i>');
+    : [`${fmt(ready)} files`, size(s.bytes_visible)]).filter(Boolean).map(esc).concat(total && !left ? weekLinks(s.week) : []).join('<i>·</i>');
+  lastWeek = s.week;
   $('#s-movies').textContent = fmt(s.movies);
   $('#s-series').textContent = fmt(s.series);
   $('#t-series').title = `${fmt(s.series_info_loaded)} with episode lists`;
@@ -1117,11 +1143,13 @@ async function loadPage(append) {
   const p = new URLSearchParams({kind: bKind, q: $('#q').value, cat: $('#f-cat').value, filter: $('#f-filter').value,
                                  sort: $('#f-sort').value, offset: bOff, limit: PAGE});
   const d = await api('titles?' + p);
+  $('#sel-toggle').style.display = $('#f-filter').value === 'gone' ? 'none' : '';
   bTotal = d.total;
   const html = d.items.map(t => card(t, bKind)).join('');
   $('#grid').innerHTML = (append ? $('#grid').innerHTML : '') + html;
   if (!bTotal) $('#grid').innerHTML = '<div class="empty" style="grid-column:1/-1">No titles match.</div>';
-  $('#b-sub').textContent = `${fmt(bTotal)} titles · hover a poster to include or exclude it`;
+  $('#b-sub').textContent = $('#f-filter').value === 'gone' ? `${fmt(bTotal)} titles the source dropped in the last 7 days`
+    : `${fmt(bTotal)} titles · hover a poster to include or exclude it`;
   $('#more').style.display = bOff + PAGE < bTotal ? '' : 'none';
 }
 function refreshBrowse() { bOff = 0; loadPage(false); }

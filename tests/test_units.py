@@ -472,3 +472,20 @@ class TestSafetyNets(unittest.TestCase):
         finally:
             M.C.strm_enabled, M.C.strm_base_url, M.C.strm_detected_url, M.C.data_dir = saved
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+class GoneThisWeek(unittest.TestCase):
+    def setUp(self):
+        self.S = M.State()
+
+    def test_dropped_titles_are_noted_by_title_not_id(self):
+        old = [{"id": "1", "name": "Blue Harbor (2015)", "cat": "5"}, {"id": "2", "name": "Night Train (2017)", "cat": "5"}]
+        new = [{"id": "9", "name": "Blue Harbor (2015)", "cat": "5"}]  # new id, same title
+        M.S, keep = self.S, M.S
+        try:
+            M.note_gone("movie", old, new)
+            self.assertEqual(list(self.S.gone), ["m:night train (2017)"])
+            M.note_gone("movie", new, old)  # back at the source
+            self.assertEqual(self.S.gone, {})
+        finally:
+            M.S = keep
