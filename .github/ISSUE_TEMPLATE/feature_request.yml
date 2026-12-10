@@ -1,0 +1,11 @@
+name: Feature request
+description: An idea for Mountarr
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like
+      description: What it should do and what you would use it for
+    validations:
+      required: true

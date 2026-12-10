@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Question
+    url: https://github.com/Ehnkode/Mountarr/discussions
+    about: Setup help and questions

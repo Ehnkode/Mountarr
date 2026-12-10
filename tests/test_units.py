@@ -102,6 +102,45 @@ class TestMakeRoom(unittest.TestCase):
         self.assertLess(M.Warmup.stamp(1, new), M.WARM_BASE)
 
 
+class TestFullDisk(unittest.TestCase):
+    """A disk that takes no new files (Unraid below a share's minimum free space) must not
+    leave settings unsaveable or .tmp leftovers behind."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.path = os.path.join(self.dir, "settings.json")
+        self.open = M.os.open
+
+    def tearDown(self):
+        M.os.open = self.open
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def refuse_new(self, path, flags, *a):
+        if flags & os.O_CREAT:
+            raise OSError(M.errno.ENOSPC, "No space left on device")
+        return self.open(path, flags, *a)
+
+    def test_rewrites_the_existing_file_in_place(self):
+        M.write_json(self.path, {"a": "long old value"}, backup=True)
+        M.os.open = self.refuse_new
+        M.write_json(self.path, {"a": 1}, backup=True)
+        self.assertEqual(M.read_json(self.path), {"a": 1})
+        self.assertEqual(os.listdir(self.dir), ["settings.json"])
+
+    def test_clear_message_when_there_is_no_file_yet(self):
+        M.os.open = self.refuse_new
+        with self.assertRaises(OSError):
+            M.write_json(self.path, {"a": 1})
+        self.assertEqual(os.listdir(self.dir), [])
+        data_dir = M.C.data_dir
+        try:
+            M.C.data_dir = self.dir
+            with self.assertRaises(M.Refused):
+                M.save_settings()
+        finally:
+            M.C.data_dir = data_dir
+
+
 class TestMountRefresh(unittest.TestCase):
     """A changed tree must reach the mount at once: rclone's cached folder listing would
     otherwise hide re-included or new titles for --dir-cache-time (10 min). rclone reads
@@ -171,6 +210,32 @@ class TestMountRefresh(unittest.TestCase):
         M.C.excluded_titles = ["m:beta (2021)"]
         self.s.rebuild()
         self.assertEqual(self.refreshed(), [])
+
+class TestSlotWait(unittest.TestCase):
+    """A read waits for a busy connection instead of failing after a few seconds (a failed read
+    made Plex's scanner skip the whole show), but stops waiting once the reader has gone."""
+
+    def setUp(self):
+        self.saved, M.S.slots = M.S.slots, M.Slots(1)
+        self.assertTrue(M.S.slots.acquire_stream(0))  # the only connection is busy
+
+    def tearDown(self):
+        M.S.slots = self.saved
+
+    def reader(self, gone):
+        h = M.Handler.__new__(M.Handler)
+        h.client_gone = lambda wait: gone
+        return h
+
+    def test_waits_for_a_free_connection(self):
+        import threading
+        threading.Timer(1.5, M.S.slots.release_stream).start()
+        self.assertTrue(self.reader(False).wait_slot(5))
+
+    def test_gives_up_when_the_reader_left(self):
+        t = time.time()
+        self.assertFalse(self.reader(True).wait_slot(30))
+        self.assertLess(time.time() - t, 3)
 
 
 if __name__ == "__main__":
@@ -351,3 +416,59 @@ class TestPatchySourceData(unittest.TestCase):
         title.encode().decode()  # not cut inside a character
         self.assertEqual(M.title_year(None), ("Unknown", None))
         self.assertEqual(M.title_year("..."), ("Unknown", None))
+
+
+class TestSafetyNets(unittest.TestCase):
+    def test_shrink_guard(self):
+        old = M.C.shrink_percent
+        try:
+            M.C.shrink_percent = 20
+            self.assertFalse(M.shrank(0, 0))      # first catalog
+            self.assertFalse(M.shrank(100, 81))
+            self.assertTrue(M.shrank(100, 79))
+            self.assertTrue(M.shrank(5, 0))       # everything gone, however small
+            self.assertFalse(M.shrank(10, 3))     # small catalogs move a lot
+            self.assertFalse(M.shrank(100, 150))
+            M.C.shrink_percent = 0
+            self.assertFalse(M.shrank(100, 0))
+        finally:
+            M.C.shrink_percent = old
+
+    def test_gaps(self):
+        eps = [{"s": 1, "e": n} for n in (1, 2, 4, 7)] + [{"s": 2, "e": 1}, {"s": 0, "e": 5}]
+        self.assertEqual(M.gaps(eps), {1: [3, 5, 6]})
+
+    def test_reason_text(self):
+        self.assertEqual([M.reason_text(r) for r in ("HTTP 404", "HTTP 403", "HTTP 503", "timeout", "small", "", None)],
+                         ["not found (404)", "refused (403)", "server error (503)", "no answer", "empty file", "", ""])
+
+    def test_nfo(self):
+        t = M.nfo_text("movie", {"name": "Tom & Jerry <Uncut> (1999)", "tmdb": "42", "img": "http://x/p.jpg?a=1&b=2"}, "movie")
+        self.assertIn("<title>Tom &amp; Jerry Uncut</title>", t)
+        self.assertIn("<year>1999</year>", t)
+        self.assertIn('<uniqueid type="tmdb" default="true">42</uniqueid>', t)
+        self.assertIn('<thumb aspect="poster">http://x/p.jpg?a=1&amp;b=2</thumb>', t)
+        self.assertIn(M.NFO_MARK, t)
+        t = M.nfo_text("tvshow", {"name": "Show", "tmdb": "0", "img": "/rel.jpg"}, "series")
+        self.assertNotIn("uniqueid", t)
+        self.assertNotIn("thumb", t)
+
+    def test_address_from_the_web_ui(self):
+        saved = (M.C.strm_enabled, M.C.strm_base_url, M.C.strm_detected_url, M.C.data_dir)
+        tmp = tempfile.mkdtemp()
+        try:
+            M.C.strm_enabled, M.C.strm_base_url, M.C.strm_detected_url, M.C.data_dir = True, "", "", tmp
+            for host in ("localhost:8899", "127.0.0.1:8899", "[::1]:8899", "", "evil host/x"):
+                M.remember_address({"Host": host})
+                self.assertEqual(M.C.strm_detected_url, "", host)
+            M.remember_address({"Host": "nas.lan", "X-Forwarded-Proto": "https"})
+            self.assertEqual(M.C.strm_detected_url, "https://nas.lan")
+            M.remember_address({"Host": "other:1"})  # the first address stays
+            self.assertEqual(M.strm_base(), "https://nas.lan")
+            M.C.strm_base_url = "DIRECT"
+            self.assertEqual(M.strm_url("Movies/A.mkv", {"url": "http://src/movie/u/p/1.mkv"}), "http://src/movie/u/p/1.mkv")
+            M.C.strm_base_url = "http://10.0.0.2:8899"
+            self.assertEqual(M.strm_url("Movies/A B.mkv", {"url": ""}), "http://10.0.0.2:8899/Movies/A%20B.mkv")
+        finally:
+            M.C.strm_enabled, M.C.strm_base_url, M.C.strm_detected_url, M.C.data_dir = saved
+            shutil.rmtree(tmp, ignore_errors=True)

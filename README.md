@@ -27,6 +27,7 @@ Media servers want files, an Xtream VOD catalog is a list of stream URLs. `.strm
 - **Versions:** the same movie in several languages or in 4K becomes one movie with versions (optional).
 - **Web UI:** dashboard with live activity (what plays on which media server), poster browser with a detail window (series by season, every episode playable) and a pop-out player (plays what your browser can play, no transcoding), category rules grouped the way your source names them, settings with one page per topic, logs and update notice.
 - **Automatic scans** for Plex, Jellyfin and Emby, and a **.strm export** for Jellyfin, Emby and Kodi.
+- **Catalog checks:** a filter for series with missing episodes, gaps and unreachable episodes marked per season, and the reason when a file is unreachable.
 
 ## Docker Compose (any Linux)
 
@@ -46,7 +47,7 @@ services:
       XTREAM_URL: http://192.168.1.10:9191
       XTREAM_USER: changeme
       XTREAM_PASS: changeme
-      UI_PASSWORD: changeme
+      # UI_PASSWORD: ""  # web UI login; empty = set on the first visit
       CONNECTION_LIMIT: "2"
       # PUID: "1000"                    # owner of the mounted files (default 99:100)
       # PGID: "1000"
@@ -91,8 +92,9 @@ You can use the mount exactly as with Plex. For automatic scans of new titles se
 
 Or turn on the **.strm export** (`STRM_ENABLED=true`, folder mapped to `/strm`). It writes one small `.strm` file per selected movie or episode and removes stale ones.
 
-- By default each file points straight at the source URL, so Mountarr isn't involved in playback.
-- Set `STRM_BASE_URL=http://<host>:8899` to send playback through Mountarr instead, so its connection limit and chunking apply.
+- Each file points at Mountarr, never at the source: no login in any file, and playback goes through Mountarr's connection limit and chunking. The address is the one you open the web UI with; set it under Settings › .strm export (or `STRM_BASE_URL=http://<host>:8899`) if your media server reaches Mountarr elsewhere. Until an address is known nothing is written.
+- `STRM_BASE_URL=direct` writes the source URL instead (with your login in every file; some clients then connect to the source themselves).
+- A small `.nfo` next to each movie and a `tvshow.nfo` per series carry title, year, TMDB ID and poster link, so titles are matched right away (`STRM_NFO=false` turns them off). An `.nfo` your media server saved itself is never touched.
 
 .strm files are found instantly and don't need sizes, but the server can't read media info until playback starts. The mount gives full media info at scan time. Many people use the mount for Plex and .strm for Jellyfin.
 
@@ -106,7 +108,7 @@ Most settings can also be changed in the web UI. Saved UI settings (`/data/setti
 |---|---|---|
 | `XTREAM_URL` | `http://127.0.0.1:9191` | Xtream / Dispatcharr base URL |
 | `XTREAM_USER`, `XTREAM_PASS` | | Xtream credentials |
-| `UI_PASSWORD` | | Basic auth for `/ui` and `/api` (any user name). **Set it.** |
+| `UI_PASSWORD` | | Password of the web UI. Without it the web UI asks for one on the first visit (stored hashed in `/data/auth.json`; delete that file and restart to set a new one). Scripts can use basic auth with any user name. |
 | `AUTH_TOKEN` | | If set, the file tree is served only under `/<token>/` |
 | `PORT` | `8899` | HTTP port |
 | `MOVIES_DIR_NAME` / `SERIES_DIR_NAME` | `Movies` / `TV Shows` | Top-level folder names |
@@ -130,7 +132,11 @@ Most settings can also be changed in the web UI. Saved UI settings (`/data/setti
 | `JELLYFIN_URL`, `JELLYFIN_API_KEY`, `JELLYFIN_LIBRARY_PATH` | | Automatic scans and collections for Jellyfin or Emby |
 | `AUTO_SCAN` | `true` | `false` = only scan when you press the button in the UI (Plex and Jellyfin/Emby) |
 | `PLEX_SCAN_INTERVAL_MINUTES` / `PLEX_SCAN_DELAY_MINUTES` | `30` / `15` | Scan pacing |
-| `STRM_ENABLED`, `STRM_DIR`, `STRM_BASE_URL` | `false`, `/strm`, | .strm export |
+| `STRM_ENABLED`, `STRM_DIR`, `STRM_BASE_URL` | `false`, `/strm`, | .strm export; empty address = the web UI's address, `direct` = source URLs |
+| `STRM_NFO` | `true` | `.nfo` files with TMDB ID and poster link next to the `.strm` files |
+| `CATALOG_SHRINK_PERCENT` | `20` | A catalog refresh that loses more than this share of movies or series (or all of them) is held back until you confirm it on the dashboard; `0` turns it off |
+| `STALL_TIMEOUT_SECONDS` | `10` | A running stream that gets nothing from the source this long is reopened at the same spot, on the same connection (up to 3 times) |
+| `UPSTREAM_TIMEOUT_SECONDS` | `30` | Time the source may take to answer a request |
 | `BUILTIN_MOUNT` | `true` | Mount the tree inside the container when `/mountarr` is mapped and `/dev/fuse` is available |
 | `PUID`, `PGID` | `99`, `100` | Owner of the files in the built-in mount (Unraid: nobody:users) |
 | `MOUNT_DIR` | `/mountarr` | Container folder for the built-in mount (the tree goes to `<MOUNT_DIR>/vod`) |
@@ -154,7 +160,8 @@ Plex / Jellyfin ──read──▶ rclone mount (in Mountarr) ──HTTP──�
 4. **Header cache:** media analysis reads the start of a file (1 to 8 MB, learned from what scanners read) and its index at the end. Both are kept in `/data/cache`, so a scan needs about one request per file and a rescan none. When the cache is full, warmed parts nobody read go first, then the least recently used.
 5. **Warm-up:** after 30 s without reads, one connection fills the cache: new titles, the next episodes of what you watched lately (with `PLEX_URL`/`PLEX_TOKEN` or Jellyfin/Emby set, only what they really played, not their analysis), watchlist and picked titles, movies and first episodes, then the rest. The end is only fetched from where media analysis starts reading there (MKV cues, tags and attachments, MP4 index). It uses at most 80 % of the cache, never pushes out what was really read and warms each file once.
 6. **Playback:** a client range is fetched as a series of closed upstream ranges (`CHUNK_MB`), each read to the end. A seek cancels the older request. One connection always stays free for playback, and readers above `CONNECTION_LIMIT` wait for a slot.
-7. **.strm (optional):** one small file per title, pointing at the source or at Mountarr.
+7. **.strm (optional):** one small file per title, pointing at Mountarr.
+8. **Safety nets:** a refresh that suddenly loses many titles keeps the previous catalog until you confirm it, new and removed source categories show on the dashboard, and so do your account's expiry and connection limit.
 
 ## Good to know
 
@@ -162,7 +169,7 @@ Plex / Jellyfin ──read──▶ rclone mount (in Mountarr) ──HTTP──�
 - **Request volume:** each file's size is looked up once, paced over hours. If your source limits requests, keep the defaults.
 - **Tested with Dispatcharr.** Other Xtream Codes servers should work too, if not please open an issue with the log.
 - **Patchy source data:** a broken entry in the source's lists is skipped instead of stopping the catalog, and missing episode numbers, odd ratings or dates are read as well as they can be.
-- **Set `UI_PASSWORD`** if the port is reachable by anyone but you.
+- **Web UI password:** set on the first visit or with `UI_PASSWORD`. Open the port to the internet only behind a reverse proxy with HTTPS; set `AUTH_TOKEN` too, the file tree has no password.
 
 ## Development
 

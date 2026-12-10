@@ -312,6 +312,13 @@
   .ep:hover { background: rgba(255,255,255,.035); }
   .ep .n { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; font-size: 12px; font-weight: 600; background: var(--panel2); color: var(--muted); font-variant-numeric: tabular-nums; }
   .ep .t { min-width: 0; }
+  .ep.gap { opacity: .55; } .ep.gap .n { background: transparent; border: 1px dashed var(--line2); }
+  .pp-eps-h .miss { color: var(--warn); font-weight: 500; } .pp-eps-h .bad { color: var(--bad); font-weight: 500; }
+  .seasons button.bad { border-color: rgba(248,113,113,.7); color: #fecaca; }
+  .seasons button.bad.on { background: var(--bad-soft); border-color: var(--bad); }
+  .seasons .dotm { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--warn); margin-left: 7px; vertical-align: 2px; }
+  .acct { display: flex; gap: 8px; align-items: center; } .acct .pill { padding: 2px 9px; border-radius: 99px; font-size: 11.5px; background: var(--ok-soft); color: var(--ok); }
+  .acct .pill.bad { background: var(--bad-soft); color: var(--bad); }
   .ep .t b { display: block; font-weight: 500; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .ep .t b.no { color: var(--muted); font-weight: 400; }
   .ep .t small { display: block; color: var(--dim); font-size: 12px; }
@@ -358,7 +365,7 @@
   .sr .pair input { flex: 1; min-width: 0; width: 0; }
   .sr .pair em, .sr .v { font-style: normal; color: var(--muted); font-size: 13px; }
   .sr .v { text-align: right; color: var(--text); overflow-wrap: anywhere; }
-  .sr .v.dim { color: var(--muted); }
+  .sr .v.dim, .sr .v .dim { color: var(--muted); } .sr .v.bad { color: var(--bad); }
   .sr.ro { min-height: 48px; }
   input.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }
   .unit { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
@@ -434,6 +441,7 @@
   <div class="side-bottom"><nav class="nav-bottom">
     <button data-tab="logs"><svg class="i"><use href="#i-log"/></svg><span>Logs</span></button>
     <button data-tab="set"><svg class="i"><use href="#i-gear"/></svg><span>Settings</span></button>
+    <button id="logout"><svg class="i" viewBox="0 0 24 24"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l-5-5 5-5M5 12h11"/></svg><span>Log out</span></button>
   </nav><a class="update" id="upd" href="https://github.com/Ehnkode/Mountarr/releases" target="_blank" rel="noopener" hidden></a>
   <div class="side-foot" style="margin-top:0"><span class="dot" id="hdot"></span><span id="htext">Connecting…</span></div></div>
 </aside>
@@ -485,6 +493,7 @@
         <option value="">All titles</option><option value="visible">Shown in the folder</option>
         <option value="hidden">Hidden by your rules</option><option value="picked">Picked by you</option>
         <option value="failed">Unreachable at the source</option>
+        <option value="gaps" data-only="series">Episodes missing</option>
       </select>
       <select id="f-sort"><option value="added">Newest first</option><option value="title">A–Z</option><option value="rating">Top rated</option></select>
       <button type="button" class="btn" id="sel-toggle">Select titles</button>
@@ -557,6 +566,7 @@
             <label class="sr"><span class="l"><b>Username</b></span><input type="text" name="user"></label>
             <label class="sr"><span class="l"><b>Password</b></span><input type="password" name="password" autocomplete="new-password"></label>
           </div>
+          <div class="sc" id="acct" hidden></div>
           <div class="sc">
             <label class="sr"><span class="l"><b>Movies</b></span><span class="switch"><input type="checkbox" name="enable_movies"><i></i></span></label>
             <label class="sr"><span class="l"><b>Series</b></span><span class="switch"><input type="checkbox" name="enable_series"><i></i></span></label>
@@ -639,7 +649,8 @@
           <div class="sp-h"><h3>.strm export</h3><p>Text files with a link instead of the video, for Jellyfin, Emby or Kodi.</p></div>
           <div class="sc">
             <label class="sr"><span class="l"><b>Write .strm files</b><small>Into the /strm folder of the container</small></span><span class="switch"><input type="checkbox" name="strm_enabled"><i></i></span></label>
-            <label class="sr"><span class="l"><b>Stream through Mountarr</b><small>So playback uses Mountarr's connection handling. Empty: links go straight to the source</small></span><input type="text" name="strm_base_url" placeholder="http://192.168.1.10:8899"></label>
+            <label class="sr"><span class="l"><b>Mountarr address</b><small>As your media server reaches it. Empty: the address of this page</small></span><input type="text" name="strm_base_url" id="strm-url"></label>
+            <label class="sr"><span class="l"><b>.nfo files</b><small>TMDB ID and poster, so titles are matched right away</small></span><span class="switch"><input type="checkbox" name="strm_nfo"><i></i></span></label>
           </div>
         </div>
 
@@ -679,6 +690,7 @@ const fmt = n => (n ?? 0).toLocaleString();
 const api = async (p, body) => {
   const r = await fetch('/api/' + p, body === undefined ? {} :
     {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  if (r.status === 401) { location.reload(); throw new Error('login required'); }  // login ran out: login page
   if (!r.ok) throw new Error((await r.text()) || r.status);
   return r.json();
 };
@@ -703,12 +715,13 @@ function show(t) {
   history.replaceState(null, '', '#' + t);
   window.scrollTo(0, 0);
 }
-$$('nav button').forEach(b => b.addEventListener('click', () => show(b.dataset.tab)));
+$$('nav button[data-tab]').forEach(b => b.addEventListener('click', () => show(b.dataset.tab)));
 window.addEventListener('hashchange', () => {
   const h = location.hash.slice(1);
   if (h !== tab && $$('nav button').some(b => b.dataset.tab === h)) show(h);
 });
 document.addEventListener('click', e => { const g = e.target.closest('[data-goto]'); if (g) show(g.dataset.goto); });
+document.addEventListener('click', e => { const g = e.target.closest('[data-goset]'); if (g) { localStorage.setItem('set-page', g.dataset.goset); show('set'); setPage(g.dataset.goset); } });
 
 // ---------- poster card ----------
 const ITEMS = new Map();
@@ -720,7 +733,7 @@ function card(t, kind) {
     : dead ? ['bad', kind === 'series' ? `${t.failed} eps unreachable` : 'Unreachable']
     : ['wait', kind === 'series' ? `${t.sized}/${t.files} eps ready` : 'Waiting for size'];
   const art = t.poster ? `<img loading="lazy" src="/${esc(t.poster)}" alt="">` : '';
-  const sub = [t.year, kind === 'series' && t.files ? `${t.files} episodes` : ''].filter(Boolean).join(' · ');
+  const sub = [t.year, kind === 'series' && t.files ? `${t.files} episodes` : '', t.missing ? `${t.missing} missing` : ''].filter(Boolean).join(' · ');
   // only the pick that does something in the current mode: Include with "Only what I pick", else Exclude
   const picking = curMode === 'selected';
   const pick = t.picked === (picking ? 'include' : 'exclude') ? t.picked : '';
@@ -777,8 +790,9 @@ async function openDetail(kind, key) {
 }
 function ppHtml(d) {
   const i = d.info || {};
-  const tags = [d.year, i.runtime, d.rating ? `<span class="r">★ ${esc(d.rating)}</span>` : '', ...(i.genre ? i.genre.split(/,\s*/).slice(0, 3) : [])]
-    .filter(Boolean).map(x => String(x).startsWith('<span') ? x : `<span>${esc(x)}</span>`);
+  const tag = x => x ? [`<span>${esc(x)}</span>`] : [];
+  const tags = [...tag(d.year), ...tag(i.runtime), ...(d.rating ? [`<span class="r">★ ${esc(d.rating)}</span>`] : []),
+    ...(i.genre ? i.genre.split(/,\s*/).slice(0, 3) : []).flatMap(tag)];
   if (!d.loading) tags.push(d.visible ? '<span class="ok">● In your library</span>' : '<span class="no">Not in your library</span>');
   const kv = [['Director', i.director], ['Cast', i.cast], ['Country', i.country], ['Category', (d.categories || []).join(', ')],
     ['Added', d.added ? new Date(d.added * 1000).toLocaleDateString() + ' at the source' : '']].filter(x => x[1]);
@@ -794,7 +808,7 @@ function ppHtml(d) {
       : `<button class="btn" data-pp="${pick ? 'reset' : 'exclude'}">${pick ? '✕ Excluded' : 'Exclude from library'}</button>`,
     d.failed ? '<button class="btn" data-pp="retry">↻ Retry now</button>' : ''].join('');
   const fileHtml = files.map(f => `<div class="pp-file"><span>${esc(f.path.split('/').pop())}<small>${esc(f.path.split('/').slice(0, -1).join('/'))}</small></span>
-      <span style="text-align:right;white-space:nowrap">${f.size ? size(f.size) : '–'}<small>${f.state === 'ready' ? (f.cached ? 'start + end cached' : 'ready') : f.state === 'waiting' ? 'waiting for size' : 'unreachable'}${f.visible ? '' : ' · hidden'}</small></span></div>`).join('') || '<div class="muted">No files.</div>';
+      <span style="text-align:right;white-space:nowrap">${f.size ? size(f.size) : '–'}<small>${f.state === 'ready' ? (f.cached ? 'start + end cached' : 'ready') : f.state === 'waiting' ? 'waiting for size' : 'unreachable' + (f.why ? ' · ' + f.why : '') + (f.checks > 1 ? ` · ${f.checks}× checked` : '')}${f.visible ? '' : ' · hidden'}</small></span></div>`).join('') || '<div class="muted">No files.</div>';
   return `<div class="pp"><button class="pp-x" data-pp="close" title="Close">✕</button><div class="pp-top">
     <div class="pp-art" style="${d.poster ? `background-image:url('/${esc(d.poster)}')` : `background:linear-gradient(160deg,hsl(${hue(d.title || '')},50%,36%),hsl(${(hue(d.title || '') + 40) % 360},45%,15%))`}"></div><div>
     <h2>${esc(d.title)}</h2><div class="pp-tags">${tags.join('')}</div>
@@ -812,21 +826,28 @@ const runtime = n => n >= 3600 ? `${Math.floor(n / 3600)} h ${String(Math.floor(
 function epsHtml(d) {
   const eps = d.eps || [];
   if (!eps.length) return `<div class="pp-eps"><div class="pp-eps-h"><h4>Episodes</h4></div><div class="muted">No episodes from the source yet.</div></div>`;
+  const miss = d.missing || {};
   const seasons = [...new Set(eps.map(x => x.s))].sort((a, b) => (a || 1e9) - (b || 1e9));  // specials last
   if (!seasons.includes(d.season)) d.season = seasons[0];
   const ready = eps.filter(x => x.state === 'ready').length;
   const PLAY = '<svg viewBox="0 0 24 24"><path d="M6 4v16l14-8z"/></svg>';
   const row = x => {
     const can = x.visible && x.state === 'ready';
-    const sub = x.state === 'ready' ? size(x.size) : x.state === 'waiting' ? 'waiting for size' : 'unreachable';
+    const sub = x.state === 'ready' ? size(x.size) : x.state === 'waiting' ? 'waiting for size' : 'unreachable' + (x.why ? ' · ' + x.why : '') + (x.checks > 1 ? ` · ${x.checks}× checked` : '');
     return `<div class="ep"${x.plot ? ` title="${esc(x.plot)}"` : ''}><span class="n">${x.e}</span>`
       + `<span class="t">${x.title ? `<b>${esc(x.title)}</b>` : `<b class="no">Episode ${x.e}</b>`}<small${x.state === 'unreachable' ? ' class="bad"' : ''}>${sub}</small></span>`
       + `<span class="d">${runtime(x.secs)}</span><span class="d dt">${x.date ? new Date(x.date + 'T12:00').toLocaleDateString() : ''}</span>`
       + (can ? `<button class="go" data-pp="play" data-path="${esc(x.path)}" data-t="${esc(epName(d, x))}" title="Play ${sxe(x)}">${PLAY}</button>` : '<span></span>') + '</div>';
   };
-  return `<div class="pp-eps"><div class="pp-eps-h"><h4>Episodes</h4><span>${fmt(eps.length)}${ready < eps.length ? ` · ${fmt(ready)} ready` : ''}</span></div>`
-    + (seasons.length > 1 ? `<div class="seasons">${seasons.map(n => `<button data-pp="season" data-s="${n}"${n === d.season ? ' class="on"' : ''}>${n ? 'Season ' + n : 'Specials'}</button>`).join('')}</div>` : '')
-    + eps.filter(x => x.s === d.season).map(row).join('') + '</div>';
+  const gap = n => `<div class="ep gap"><span class="n">${n}</span><span class="t"><b class="no">Episode ${n}</b><small>missing at the source</small></span><span></span><span></span><span></span></div>`;
+  const badS = new Set(eps.filter(x => x.state === 'unreachable').map(x => x.s));
+  const nBad = eps.filter(x => x.state === 'unreachable').length;
+  const nMiss = Object.values(miss).reduce((a, v) => a + v.length, 0);
+  const list = eps.filter(x => x.s === d.season).map(x => [x.e, row(x)]).concat((miss[d.season] || []).map(n => [n, gap(n)]))
+    .sort((a, b) => a[0] - b[0]).map(x => x[1]);
+  return `<div class="pp-eps"><div class="pp-eps-h"><h4>Episodes</h4><span>${fmt(eps.length)}${ready < eps.length ? ` · ${fmt(ready)} ready` : ''}${nBad ? ` · <b class="bad">${fmt(nBad)} unreachable</b>` : ''}${nMiss ? ` · <b class="miss">${fmt(nMiss)} missing</b>` : ''}</span></div>`
+    + (seasons.length > 1 ? `<div class="seasons">${seasons.map(n => `<button data-pp="season" data-s="${n}" class="${n === d.season ? 'on' : ''}${badS.has(n) ? ' bad' : ''}"${badS.has(n) ? ` title="${eps.filter(x => x.s === n && x.state === 'unreachable').length} unreachable"` : ''}>${n ? 'Season ' + n : 'Specials'}${(miss[n] || []).length ? '<i class="dotm"></i>' : ''}</button>`).join('')}</div>` : '')
+    + list.join('') + '</div>';
 }
 document.addEventListener('click', async e => {
   const back = $('#pp'); if (!back) return;
@@ -974,10 +995,11 @@ $('#show-failed').addEventListener('click', () => { $('#f-filter').value = 'fail
 // ---------- dashboard ----------
 let lastP = null, lastT = null, rate = null, building = false;
 const MOUNT_TIP = 'Mountarr can now mount the file tree itself, no rclone plugin or user scripts needed.';
-const dismissed = new Set(JSON.parse(sessionStorage.getItem('mountarr-dismissed') || '[]'));
+// hidden for good in this browser; a notice with other content (a new date, another number) shows again
+const dismissed = new Set(JSON.parse(localStorage.getItem('mountarr-dismissed') || '[]'));
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-dismiss]'); if (!b) return;
-  dismissed.add(b.dataset.dismiss); sessionStorage.setItem('mountarr-dismissed', JSON.stringify([...dismissed]));
+  dismissed.add(b.dataset.dismiss); localStorage.setItem('mountarr-dismissed', JSON.stringify([...dismissed].slice(-50)));
   b.closest('.alert').remove();
 });
 const size = b => { const u = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']; let i = 0; b = b || 0; while (b >= 1000 && i < 5) { b /= 1000; i++; } return (i > 2 ? b.toFixed(1) : Math.round(b)) + ' ' + u[i]; };
@@ -986,6 +1008,7 @@ async function refresh() {
   try { s = await api('status'); }
   catch (e) { $('#hdot').className = 'dot bad'; $('#htext').textContent = 'Not reachable'; return; }
   $('#ver').textContent = 'v' + s.version;
+  const ac = s.account || {};
   const total = s.files_total || 0, ready = s.files_visible || 0, left = s.files_waiting ?? Math.max(0, total - s.files_with_size - s.files_failed);
   const failed = s.files_failed || 0;
   const p = total ? ready / total : 0;
@@ -1012,6 +1035,8 @@ async function refresh() {
   $('#s-conn').textContent = `${s.active_streams + s.active_probes} / ${s.connection_limit}`;
   $('#cb-s').style.width = (100 * s.active_streams / s.connection_limit) + '%';
   $('#cb-p').style.width = (100 * s.active_probes / s.connection_limit) + '%';
+  $('#s-conn').parentElement.title = 'Green: playback · orange: size lookups'
+    + (ac.max ? `\nSource account: ${ac.active ?? '?'} of ${ac.max} in use` : '');
   $('#s-failed').textContent = fmt(failed);
   $('#un-tile').hidden = !failed;
   $('#un-tile').title = s.next_retry_in != null ? `Next automatic retry in ${eta(s.next_retry_in / 60)}` : 'Retried automatically later';
@@ -1026,12 +1051,28 @@ async function refresh() {
       : ` · ${s.scan_targets.join(' + ')} connected`);
   const msgs = [];
   if (s.last_error) msgs.push([paused ? 'info' : 'bad', s.last_error]);
+  const KN = {movie: 'movies', series: 'series'};
+  if (s.catalog_hold) msgs.push(['bad', 'The source now sends ' + Object.entries(s.catalog_hold).map(([k, v]) => `${fmt(v.now)} instead of ${fmt(v.before)} ${KN[k]}`).join(' and ')
+    + '. Your library keeps the previous catalog.', '<button class="btn sm" type="button" data-act="accept_catalog">Use the new catalog</button>', true]);
+  if (s.category_changes) {
+    const names = w => Object.entries(s.category_changes).filter(([, v]) => v[w].length)
+      .map(([k, v]) => (Object.keys(s.category_changes).length > 1 ? (k === 'movie' ? 'Movies: ' : 'Series: ') : '') + v[w].slice(0, 4).join(', ') + (v[w].length > 4 ? ` +${v[w].length - 4}` : '')).join(' · ');
+    const nw = names('new'), gone = names('gone');
+    msgs.push(['info', [nw && `New categories at the source: ${nw}.`, gone && `Removed: ${gone}.`].filter(Boolean).join(' '),
+      '<button class="btn sm" type="button" data-goto="cats">Library rules</button><button class="btn sm" type="button" data-act="ack_categories">OK</button>', true]);
+  }
+  if (ac.status && !/^active$/i.test(ac.status)) msgs.push(['bad', `Source account: ${ac.status}`]);
+  else if (ac.exp && ac.exp * 1000 - Date.now() < 7 * 864e5) {
+    const days = Math.max(0, Math.ceil((ac.exp * 1000 - Date.now()) / 864e5));
+    msgs.push([days <= 2 ? 'bad' : 'info', `Your source account expires on ${new Date(ac.exp * 1000).toLocaleDateString()}.`]);
+  }
+  if (ac.max && s.connection_limit > ac.max) msgs.push(['info', `Connection limit ${s.connection_limit} is above the ${ac.max} your source account allows.`, '<button class="btn sm" type="button" data-goset="conn">Change</button>']);
+  if (s.strm_waiting) msgs.push(['bad', 'The .strm export needs the address your media server reaches Mountarr at.', '<button class="btn sm" type="button" data-goset="strm">Set it</button>']);
   if (s.mount && s.mount.mode === 'script') msgs.push(['info', MOUNT_TIP, '<button class="btn sm" type="button" onclick="document.getElementById(\'mount-guide\').showModal()">How to switch</button>']);
   if (s.mount && s.mount.ok === false) msgs.push(['bad', `Mount not working: ${s.mount.error || 'starting'}`]);
-  if (!s.ui_password_set) msgs.push(['', 'No UI_PASSWORD set – anyone on your network can open this page and change settings.']);
   if (s.update_available) msgs.push(['info', `Mountarr ${s.latest_version} is available (you run ${s.version}). Update the container to get it.`]);
-  $('#alerts').innerHTML = msgs.filter(m => !dismissed.has(m[1])).map(m => `<div class="alert ${m[0]}"><svg class="i"><use href="#i-alert"/></svg>`
-    + `<span class="m">${esc(m[1])}</span>${m[2] || ''}<button class="x" type="button" title="Hide until the next visit" data-dismiss="${esc(m[1])}">×</button></div>`).join('');
+  $('#alerts').innerHTML = msgs.filter(m => !dismissed.has(m[0] + m[1])).map(m => `<div class="alert ${m[0]}"><svg class="i"><use href="#i-alert"/></svg>`
+    + `<span class="m">${esc(m[1])}</span>${m[2] || ''}${m[3] ? '' : `<button class="x" type="button" title="Hide" data-dismiss="${esc(m[0] + m[1])}">×</button>`}</div>`).join('');
   const dot = $('#hdot'), txt = $('#htext');
   if (s.last_error && !paused) { dot.className = 'dot bad'; txt.textContent = 'Problem – see dashboard'; }
   else if (paused) { dot.className = 'dot warn'; txt.textContent = 'Paused for a moment'; }
@@ -1050,7 +1091,7 @@ async function loadRails() {
 document.addEventListener('click', async e => {
   const b = e.target.closest('button[data-act]'); if (!b) return;
   b.disabled = true;
-  try { const r = await api('action', {action: b.dataset.act}); toast(r.ok === false ? r.error : 'Done'); refresh(); }
+  try { const r = await api('action', {action: b.dataset.act}); toast(r.ok === false ? r.error : b.dataset.act === 'accept_catalog' ? 'New catalog in use' : 'Done'); refresh(); }
   catch (err) { toast('Error: ' + err.message); }
   b.disabled = false;
 });
@@ -1069,6 +1110,7 @@ async function openBrowse(kind) {
   $('#f-cat').innerHTML = '<option value="">All categories</option>' +
     (catsCache[kind] || []).map(c => `<option value="${esc(c.id)}">${esc(c.name)} (${fmt(c.count)})</option>`).join('');
   $('#f-cat').value = cur;
+  $$('#f-filter option[data-only]').forEach(o => { o.hidden = o.dataset.only !== kind; if (o.hidden && o.selected) $('#f-filter').value = ''; });
   refreshBrowse();
 }
 async function loadPage(append) {
@@ -1451,6 +1493,14 @@ async function loadSettings() {
   const r = d._readonly;
 
   wlState(d);
+  const ac = r.account || {};
+  $('#acct').hidden = !ac.status && !ac.max;
+  const days = ac.exp ? Math.ceil((ac.exp * 1000 - Date.now()) / 864e5) : null;
+  $('#acct').innerHTML = '<div class="sc-h"><b>Account</b></div>'
+    + `<div class="sr ro"><span class="l"><b>Status</b></span><span class="v acct"><span class="pill${/^active$/i.test(ac.status || '') ? '' : ' bad'}">${esc(ac.status || '–')}</span>${ac.trial ? '<span class="pill">trial</span>' : ''}</span></div>`
+    + `<div class="sr ro"><span class="l"><b>Expires</b></span><span class="v${days !== null && days < 8 ? ' bad' : ''}">${ac.exp ? esc(new Date(ac.exp * 1000).toLocaleDateString()) + ` <span class="dim">in ${days} ${days === 1 ? 'day' : 'days'}</span>` : 'never'}</span></div>`
+    + (ac.max ? `<div class="sr ro"><span class="l"><b>Connections</b></span><span class="v">${ac.active ?? '?'} in use of ${ac.max}</span></div>` : '');
+  $('#strm-url').placeholder = r.strm_url && r.strm_url !== 'direct' && !d.strm_base_url ? r.strm_url : 'http://192.168.1.10:8899';
   const kv = rows => rows.filter(Boolean).map(([k, v, dim]) => `<div class="sr ro"><span class="l"><b>${esc(k)}</b></span><span class="v${dim ? ' dim' : ''}">${esc(v)}</span></div>`).join('');
   const hc = r.header_cache || {}, gb = (n, up) => (up ? Math.ceil : Math.floor)(n / 1e9).toLocaleString('en-US') + ' GB';
   $('#hc-now').innerHTML = '<div class="sc-h"><b>Now</b></div>' + kv([
@@ -1476,6 +1526,11 @@ $('#sform').addEventListener('submit', async ev => {
     toast(r.warnings.length ? r.warnings.join(' ') : r.changed.length ? 'Settings saved' : 'Nothing changed');
     await loadSettings();
   } catch (e) { toast('Error: ' + e.message); }
+});
+
+$('#logout').addEventListener('click', async () => {
+  await fetch('/api/logout', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
+  location.replace('/ui');
 });
 
 // ---------- start ----------
@@ -1535,9 +1590,9 @@ async function loadActivity() {
   const bar = (f, col) => `<i class="mb"><i style="width:${Math.max(f > 0 ? 2 : 0, Math.min(100, f * 100))}%;background:${col}"></i></i>`;
   const meta = [];
   if (c.enabled) meta.push(`<span title="${esc(`${fmt(c.files)} files${c.hit_rate != null ? ` · ${Math.round(c.hit_rate * 100)}% of reads from cache` : ''}`)}">`
-    + `Header cache${bar(c.limit ? c.bytes / c.limit : 0, 'rgba(251,146,60,.75)')}<em>${size(c.bytes)} of ${size(c.limit)}</em></span>`);
+    + `Header cache${bar(c.limit ? c.bytes / c.limit : 0, 'rgba(251,146,60,.75)')}<em>${c.loaded === false ? 'loading…' : `${size(c.bytes)} of ${size(c.limit)}`}</em></span>`);
   if (c.enabled && w.state && w.state !== 'off' && w.total) meta.push(`<span title="${esc({running: 'Running', waiting: 'Waits while something reads', full: 'Cache full', done: 'Complete'}[w.state] || '')}">`
-    + `Warm-up${bar(w.done / w.total, 'rgba(124,180,251,.8)')}<em>${fmt(w.done)} of ${fmt(w.total)} files</em></span>`);
+    + `Warm-up${bar(w.done / w.total, 'rgba(124,180,251,.8)')}<em>${fmt(w.done)} of ${fmt(w.total)} files${w.state === 'full' ? ', cache full' : ''}</em></span>`);
   $('#act-meta').innerHTML = meta.join('') || '<span>Header cache off</span>';
 }
 refresh(); setInterval(refresh, 5000);
