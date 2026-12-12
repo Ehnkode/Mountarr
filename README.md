@@ -80,7 +80,7 @@ Media server in a container: map `/mnt/mountarr` with **rslave** propagation (`/
 ## Plex
 
 - Turn off *Scan my library automatically* and *Run a partial scan when changes are detected* for the Mountarr libraries, because FUSE mounts send no change events. Use Mountarr's partial scans instead: set `PLEX_URL`, `PLEX_TOKEN` and `PLEX_LIBRARY_PATH` (the mount path as Plex sees it, e.g. `/mountarr/vod`). Library IDs are detected automatically.
-- Turn off *Empty trash automatically after every scan* (Settings → Library). If the mount is ever unavailable during a scan, Plex would otherwise drop those titles from the library instead of just greying them out. Empty the trash by hand now and then, when Mountarr shows "All done".
+- Turn off *Empty trash automatically after every scan* (Settings → Library). If the mount is ever unavailable during a scan, Plex would otherwise drop those titles from the library instead of just greying them out. Mountarr empties the trash of its libraries itself, 30 minutes after a scan it sent, but only if the built-in mount was up the whole time and at most 5 % of the items (or 20) are in the trash (`PLEX_EMPTY_TRASH=false` turns this off).
 - Turn off *Generate video preview thumbnails*, *intro/credits detection*, *chapter thumbnails*, *loudness analysis* and *voice activity detection* for these libraries, and *Perform extensive media analysis during maintenance* (Settings → Scheduled Tasks). Each of those reads whole files over your source. The activity view shows such reads as *Analysis*.
 
 ## Jellyfin / Emby / Kodi
@@ -130,6 +130,7 @@ Most settings can also be changed in the web UI. Saved UI settings (`/data/setti
 | `PLEX_URL`, `PLEX_TOKEN`, `PLEX_LIBRARY_PATH` | | Enable automatic partial scans |
 | `PLEX_SECTION_MOVIES`, `PLEX_SECTION_SERIES` | auto | Library IDs, if auto-detection picks the wrong ones |
 | `JELLYFIN_URL`, `JELLYFIN_API_KEY`, `JELLYFIN_LIBRARY_PATH` | | Automatic scans and collections for Jellyfin or Emby |
+| `PLEX_EMPTY_TRASH` | `true` | Empty the trash of the Plex libraries after a scan, only while the built-in mount works and few titles are in it |
 | `AUTO_SCAN` | `true` | `false` = only scan when you press the button in the UI (Plex and Jellyfin/Emby) |
 | `PLEX_SCAN_INTERVAL_MINUTES` / `PLEX_SCAN_DELAY_MINUTES` | `30` / `15` | Scan pacing |
 | `STRM_ENABLED`, `STRM_DIR`, `STRM_BASE_URL` | `false`, `/strm`, | .strm export; empty address = the web UI's address, `direct` = source URLs |
