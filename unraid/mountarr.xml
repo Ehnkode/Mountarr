@@ -21,6 +21,12 @@ Mounts the tree itself: map /mnt/addons/mountarr into Plex as /mountarr (Read On
   <Icon>https://raw.githubusercontent.com/Ehnkode/Mountarr/main/docs/logo.png</Icon>
   <Requires>Nothing extra: rclone is built in. In Plex/Jellyfin/Emby add the path /mnt/addons/mountarr as /mountarr with access mode Read Only - Slave.</Requires>
   <Changes>
+### 1.8.0
+- Dashboard: titles new at the source this week and titles it removed, each clickable in the header
+- Plex: the trash of Mountarr's libraries is emptied 30 minutes after a scan Mountarr sent, only if the built-in mount was up the whole time and at most 5 % (or 20) items are in it. Switch in Settings › Media servers or PLEX_EMPTY_TRASH=false
+- Sizes and failed lookups the catalog no longer uses are removed after 30 days, so the saved state stops growing
+- Lighter status: counted at most every 10 s without blocking playback, and a hidden browser tab asks nothing
+
 ### 1.7.0
 - Web UI login: without UI_PASSWORD the web UI asks for a password on the first visit and stores it hashed in /data/auth.json (delete it and restart to set a new one). Own login page, a login lasts 30 days and ends when the password changes, Log out in the sidebar. Scripts can still use basic auth
 - Stricter checks of API requests and source data. Changing a server address in Settings needs its password or token again
