@@ -489,3 +489,70 @@ class GoneThisWeek(unittest.TestCase):
             self.assertEqual(self.S.gone, {})
         finally:
             M.S = keep
+
+
+class PruneUnused(unittest.TestCase):
+    def test_sizes_the_catalog_no_longer_uses_go_after_30_days(self):
+        S = M.State()
+        S.movies = [{"id": "1", "name": "A (2020)"}]
+        S.series_info = {"7": {"eps": [{"id": "70", "s": 1, "e": 1}]}}
+        S.files = {"Movies/A (2020)/A (2020).mkv": {"key": "m1"}}
+        S.sizes = {"m1": 5, "p:Movies/A (2020)/A (2020).mkv": 5, "e70": 6,
+                   "m2": 7, "p:Movies/Old (2001)/Old (2001).mkv": 7}
+        S.failures, S.fail_reason = {"m3": [0, 1]}, {"m3": "HTTP 404"}
+        now = time.time()
+        self.assertEqual(S.prune_unused(now), 0)  # only marked as unused
+        self.assertEqual(set(S.unused), {"m2", "p:Movies/Old (2001)/Old (2001).mkv", "m3"})
+        S.movies.append({"id": "2", "name": "Old (2001)"})  # back at the source
+        self.assertEqual(S.prune_unused(now + 31 * 86400), 2)
+        self.assertEqual(set(S.sizes), {"m1", "p:Movies/A (2020)/A (2020).mkv", "e70", "m2"})
+        self.assertEqual((S.failures, S.fail_reason, S.unused), ({}, {}, {}))
+
+    def test_nothing_goes_without_a_catalog(self):
+        S = M.State()
+        S.sizes = {"m1": 5}
+        self.assertEqual(S.prune_unused(time.time() + 99 * 86400), 0)
+        self.assertEqual(S.sizes, {"m1": 5})
+
+
+class PlexTrash(unittest.TestCase):
+    def run_tick(self, trashed, total=1000, mounted_since=None, refreshing=False, sent_ago=2000):
+        calls = []
+
+        def plex_json(method, path, **q):
+            calls.append((method, path))
+            if path == "/library/sections":
+                return {"Directory": [{"key": "1", "refreshing": refreshing}]}
+            if path.endswith("/all"):
+                return {"totalSize": trashed if q.get("trash") else total}
+            return {}
+        saved = (M.plex_json, M.M.state, M.M.since, M.S, dict(M._trash))
+        now = time.time()
+        M.plex_json, M.S = plex_json, M.State()
+        M.S.plex_sections = {M.C.movies_dir: "1"}
+        M.M.state, M.M.since = "mounted", mounted_since if mounted_since is not None else now - 9000
+        M._trash["scan"] = now - sent_ago
+        try:
+            M.plex_trash_tick()
+            return [c for c in calls if c[0] == "PUT"], M._trash["scan"]
+        finally:
+            M.plex_json, M.M.state, M.M.since, M.S = saved[:4]
+            M._trash.update(saved[4])
+
+    def test_a_few_items_are_emptied_after_the_scan(self):
+        puts, due = self.run_tick(3)
+        self.assertEqual(puts, [("PUT", "/library/sections/1/emptyTrash")])
+        self.assertEqual(due, 0.0)  # once per scan
+
+    def test_too_many_items_or_none_stay(self):
+        self.assertEqual(self.run_tick(400)[0], [])  # mount trouble during the scan, most likely
+        self.assertEqual(self.run_tick(0)[0], [])
+
+    def test_waits_for_the_scan_and_a_steady_mount(self):
+        puts, due = self.run_tick(3, sent_ago=60)  # Plex still scanning
+        self.assertEqual(puts, [])
+        self.assertGreater(due, 0)
+        self.assertEqual(self.run_tick(3, mounted_since=time.time() - 100)[0], [])  # remounted meanwhile
+        puts, due = self.run_tick(3, refreshing=True)
+        self.assertEqual(puts, [])
+        self.assertGreater(due, 0)  # looks again later

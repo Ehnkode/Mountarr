@@ -619,6 +619,7 @@
             <label class="sr"><span class="l"><b>Token</b></span><input type="password" name="plex_token" autocomplete="new-password"></label>
             <label class="sr"><span class="l"><b>Mount path inside Plex</b><small>The folder with the movies and series folders, as Plex sees it</small></span><input type="text" name="plex_library_path" placeholder="/mountarr/vod"></label>
             <div class="sr"><span class="l"><b>Library IDs</b><small>Empty: found by the mount path</small></span><span class="pair"><em>Movies</em><input type="text" name="plex_section_movies" placeholder="auto"><em>Series</em><input type="text" name="plex_section_series" placeholder="auto"></span></div>
+            <label class="sr"><span class="l"><b>Empty the trash after scans</b><small>Only with the built-in mount, while it works and few titles are missing</small></span><span class="switch"><input type="checkbox" name="plex_empty_trash"><i></i></span></label>
           </div>
           <div class="sc">
             <div class="sc-h"><b>Jellyfin / Emby</b><span class="state" id="st-jf"></span></div>
@@ -1623,7 +1624,8 @@ async function loadActivity() {
     + `Warm-up${bar(w.done / w.total, 'rgba(124,180,251,.8)')}<em>${fmt(w.done)} of ${fmt(w.total)} files${w.state === 'full' ? ', cache full' : ''}</em></span>`);
   $('#act-meta').innerHTML = meta.join('') || '<span>Header cache off</span>';
 }
-refresh(); setInterval(refresh, 5000);
+refresh(); setInterval(() => { if (!document.hidden) refresh(); }, 5000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
 loadActivity(); setInterval(() => { if (tab === 'dash' && !document.hidden) loadActivity(); }, 2000);
 show(['dash', 'movie', 'series', 'cats', 'colls', 'logs', 'set'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'dash');
 addEventListener('load', () => scrollTo(0, 0));  // the address ends in a section's id, so the browser jumps to it

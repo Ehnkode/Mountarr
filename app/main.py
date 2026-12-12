@@ -146,6 +146,7 @@ class Config:
         self.plex_section_movies = _env("PLEX_SECTION_MOVIES", "")
         self.plex_section_series = _env("PLEX_SECTION_SERIES", "")
         self.plex_auto_scan = _env_bool(["AUTO_SCAN", "PLEX_AUTO_SCAN"], True)  # Plex and Jellyfin/Emby
+        self.plex_empty_trash = _env_bool("PLEX_EMPTY_TRASH", True)  # after scans, see plex_trash_tick()
         self.plex_scan_interval = float(_env("PLEX_SCAN_INTERVAL_MINUTES", "30")) * 60
         self.plex_scan_delay = float(_env("PLEX_SCAN_DELAY_MINUTES", "15")) * 60  # > rclone --dir-cache-time
 
@@ -202,6 +203,7 @@ class Config:
         "plex_section_movies": ("plex_section_movies", str, None),
         "plex_section_series": ("plex_section_series", str, None),
         "plex_auto_scan": ("plex_auto_scan", bool, None),
+        "plex_empty_trash": ("plex_empty_trash", bool, None),
         "jellyfin_url": ("jellyfin_url", str, None), "jellyfin_api_key": ("jellyfin_api_key", str, None),
         "jellyfin_library_path": ("jellyfin_library_path", str, None),
         "update_check": ("update_check", bool, None),
@@ -1970,6 +1972,7 @@ class State:
         self.cat_changes = {}   # kind -> {"new": {id: name}, "gone": {id: name}} until seen
         self.gone = {}          # title key -> {kind,title,year,cat,img,at}: titles the source dropped this week
         self.account = {}       # source account: status, expiry, connections
+        self.unused = {}        # size / failure key the catalog no longer uses -> since when
 
     # ----- persistence -----
     def load(self):
@@ -1987,6 +1990,7 @@ class State:
             self.cat_changes = d.get("cat_changes") or {}
             self.gone = d.get("gone") or {}
             self.fail_reason = {k: v for k, v in (d.get("fail_reason") or {}).items() if k in self.failures}
+            self.unused = d.get("unused") or {}
             log(f"State loaded: {len(self.movies)} movies, {len(self.series)} series, "
                 f"{sum(1 for k in self.sizes if not k.startswith('p:'))} known sizes")
         except FileNotFoundError:
@@ -2007,11 +2011,38 @@ class State:
                  "categories": {k: dict(v) for k, v in self.categories.items()},
                  "cat_changes": json.loads(json.dumps(self.cat_changes)),
                  "gone": dict(self.gone),
-                 "fail_reason": {k: v for k, v in self.fail_reason.items() if k in self.failures}}
+                 "fail_reason": {k: v for k, v in self.fail_reason.items() if k in self.failures},
+                 "unused": dict(self.unused)}
             self.dirty_state = False
         os.makedirs(C.data_dir, exist_ok=True)
         write_json(C.state_file, d, backup=True, separators=(",", ":"))
         dlog("State saved")
+
+    def prune_unused(self, now=None):
+        """Sizes and failed lookups the catalog no longer uses (streams the source dropped or
+        renumbered, old paths) go after KEEP_UNUSED. Until then a title that comes back keeps its size."""
+        now = now or time.time()
+        with self.lock:
+            if not self.movies and not self.series:
+                return 0
+            live = {f"m{m['id']}" for m in self.movies}
+            for info in self.series_info.values():
+                live.update(f"e{e['id']}" for e in info.get("eps") or [])
+            for path, f in self.files.items():
+                live.update((f["key"], "p:" + path))
+            unused = {k: self.unused.get(k, now) for k in (*self.sizes, *self.failures) if k not in live}
+            drop = [k for k, t in unused.items() if now - t > KEEP_UNUSED]
+            for k in drop:
+                self.sizes.pop(k, None)
+                self.failures.pop(k, None)
+                self.fail_reason.pop(k, None)
+                del unused[k]
+            if unused.keys() != self.unused.keys():
+                self.dirty_state = True
+            self.unused = unused
+        if drop:
+            log(f"State: removed {len(drop)} sizes and lookups unused for {KEEP_UNUSED // 86400} days")
+        return len(drop)
 
     # ----- tree -----
     def title_key(self, kind, item):
@@ -2135,6 +2166,7 @@ class State:
             self.order = order
             self.order_idx = {p: i for i, p in enumerate(order)}
             self.dirty_tree = self.structure_changed = False
+        _counts[1] = None  # the status counts the new tree right away
         if stale:
             M.refresh(stale)
         if C.strm_enabled:
@@ -2294,6 +2326,7 @@ def shrank(old, new):
 
 
 WEEK = 7 * 86400
+KEEP_UNUSED = 30 * 86400  # sizes the catalog no longer uses are kept this long
 
 
 def note_gone(kind, old, new):
@@ -3404,6 +3437,53 @@ def plex_scan(paths):
     return True
 
 
+TRASH_WAIT = 1800  # after the last scan request: time for Plex to finish scanning
+_trash = {"scan": 0.0}  # when Mountarr last sent new folders to Plex
+
+
+def plex_trash_count(sid, kind):
+    """(items in the trash, all items) of a library: movies, or episodes and shows."""
+    page = {"X-Plex-Container-Start": 0, "X-Plex-Container-Size": 0}
+    trashed = total = 0
+    for typ in ((1,) if kind == "movie" else (4, 2)):
+        t = plex_json("GET", f"/library/sections/{sid}/all", type=typ, trash=1, **page).get("totalSize")
+        n = plex_json("GET", f"/library/sections/{sid}/all", type=typ, **page).get("totalSize")
+        if t is None or n is None:
+            return None, None
+        trashed, total = max(trashed, int(t)), max(total, int(n))
+    return trashed, total
+
+
+def plex_trash_tick():
+    """Empties the trash of Mountarr's Plex libraries once a scan Mountarr sent has had time to
+    finish, like Plex's "Empty trash automatically after every scan", but only when the built-in
+    mount worked the whole time and only a few titles are in the trash. A mount problem during a
+    scan puts titles in the trash, and emptying it then would lose them with their watch state."""
+    sent = _trash["scan"]
+    if not sent or time.time() - sent < TRASH_WAIT or S.plex_new or S.hold:
+        return
+    _trash["scan"] = 0.0
+    if M.state != "mounted" or not M.since or M.since > sent:
+        log("Plex: trash not emptied, the mount was not up during the whole scan")
+        return
+    busy = [d for d in plex_json("GET", "/library/sections").get("Directory") or []
+            if str(d.get("key")) in {str(v) for v in S.plex_sections.values()} and d.get("refreshing")]
+    if busy:
+        _trash["scan"] = time.time() - TRASH_WAIT + 600  # still scanning: look again in 10 minutes
+        return
+    for top, sid in S.plex_sections.items():
+        kind = "movie" if top == C.movies_dir else "series"
+        trashed, total = plex_trash_count(sid, kind)
+        if not trashed:
+            continue
+        if trashed > max(20, total * 0.05):
+            log(f"Plex: trash of '{top}' not emptied, {trashed} of {total} items are in it. "
+                "Check the mount, then empty it in Plex")
+            continue
+        plex_json("PUT", f"/library/sections/{sid}/emptyTrash")
+        log(f"Plex: emptied the trash of '{top}' ({trashed} items)")
+
+
 def jellyfin_json(method, path, body=None, timeout=60, **params):
     """Jellyfin and Emby share this API. Both headers: Emby reads X-Emby-Token, newer Jellyfin only
     the Authorization one."""
@@ -3468,7 +3548,10 @@ def scan_tick():
         if not enabled:
             continue
         try:
-            done = fn(ready) and done
+            ok = fn(ready)
+            done = ok and done
+            if ok and fn is plex_scan:
+                _trash["scan"] = time.time()
         except Exception as e:
             done = False
             log(f"{name}: scan request failed:", type(e).__name__, e)
@@ -3542,13 +3625,19 @@ def maintenance_loop():
             if S.dirty_tree and (since > 30 or not S.pending or (S.structure_changed and since > 10)):
                 S.rebuild()
                 last_rebuild = time.time()
-            if time.time() - last_prune > 6 * 3600 and HC.loaded and not catalog_fails and not S.dirty_tree:
+            if time.time() - last_prune > 6 * 3600 and not catalog_fails and not S.dirty_tree and not S.hold:
                 last_prune = time.time()
+                S.prune_unused()
                 keep = {HC.key(f) for f in list(S.files.values())}
-                if keep:  # never on an empty tree (catalog not loaded)
+                if keep and HC.loaded:  # never on an empty tree (catalog not loaded)
                     HC.prune(keep)
             if C.scan_enabled and (C.plex_auto_scan or S.plex_force):
                 scan_tick()
+            if C.plex_enabled and C.plex_empty_trash:
+                try:
+                    plex_trash_tick()
+                except Exception as e:
+                    log("Plex: emptying the trash failed:", type(e).__name__, e)
             if S.dirty_state and time.time() - last_save > C.save_interval:
                 S.save()
                 last_save = time.time()
@@ -4822,33 +4911,51 @@ def week_counts():
     return out
 
 
-def status():
-    with S.lock:
-        known = failed = total_bytes = new_week = 0
-        next_retry = None
-        week_ago = time.time() - 7 * 86400
-        for path, f in S.files.items():
-            k = f["key"]
-            if k in S.sizes:
-                known += 1
-                if path in S.visible:
-                    total_bytes += S.sizes[k]
-                    new_week += 1 if (f.get("mtime") or 0) > week_ago else 0
-            elif k in S.failures:
+_counts = [0.0, None]
+
+
+def file_counts():
+    """One pass over all files, at most every 10 seconds, without the state lock: the tree and the
+    listed paths are only ever replaced as a whole, and a size or failure that changes meanwhile
+    shows in the next pass."""
+    if _counts[1] is not None and time.time() - _counts[0] < 10:
+        return _counts[1]
+    files, visible, sizes, failures = S.files, S.visible, S.sizes, S.failures
+    known = failed = total_bytes = 0
+    next_retry = None
+    for path, f in files.items():
+        k = f["key"]
+        size = sizes.get(k)
+        if size is not None:
+            known += 1
+            if path in visible:
+                total_bytes += size
+        else:
+            fail = failures.get(k)
+            if fail:
                 failed += 1
-                t, n = S.failures[k]
-                due = t + min(6 * 3600 * n, 7 * 86400)
+                due = fail[0] + min(6 * 3600 * fail[1], 7 * 86400)
                 next_retry = due if next_retry is None else min(next_retry, due)
+    out = {"total": len(files), "visible": len(visible), "known": known, "failed": failed,
+           "bytes": total_bytes, "next_retry": next_retry}
+    _counts[:] = [time.time(), out]
+    return out
+
+
+def status():
+    n = file_counts()
+    known, failed, next_retry = n["known"], n["failed"], n["next_retry"]
+    with S.lock:
         latest = S.latest_version if C.update_check else ""
         week = week_counts()
         return {
             "app": APP_NAME, "version": VERSION,
             "movies": len(S.movies), "series": len(S.series),
             "series_info_loaded": len(S.series_info),
-            "files_total": len(S.files), "files_with_size": known,
-            "files_failed": failed, "files_visible": len(S.visible),
-            "files_waiting": max(0, len(S.files) - known - failed),
-            "bytes_visible": total_bytes, "files_new_week": new_week,
+            "files_total": n["total"], "files_with_size": known,
+            "files_failed": failed, "files_visible": n["visible"],
+            "files_waiting": max(0, n["total"] - known - failed),
+            "bytes_visible": n["bytes"],
             "week": week,
             "next_retry_in": max(0, int(next_retry - time.time())) if next_retry else None,
             "active_streams": S.slots.streams, "active_probes": S.slots.probes,
