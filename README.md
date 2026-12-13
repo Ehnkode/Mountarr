@@ -4,34 +4,19 @@
 
 <p align="center"><b>Your IPTV VOD library as real files for Plex, Jellyfin and Emby.</b></p>
 
-<p align="center">Mount the movies and series of an Xtream Codes source, such as <a href="https://github.com/Dispatcharr/Dispatcharr">Dispatcharr</a>, as a real folder tree with real file sizes. Plex, Jellyfin and Emby scan it like files on disk, and nothing is downloaded.</p>
+<p align="center">Mountarr turns the movies and series of an Xtream Codes source, such as <a href="https://github.com/Dispatcharr/Dispatcharr">Dispatcharr</a>, into a folder of real files. Your media server scans it like files on disk. Nothing is downloaded.</p>
 
-<p align="center"><img src="docs/screenshot-dashboard.jpg" width="49%" alt="Dashboard"> <img src="docs/screenshot-movies.jpg" width="49%" alt="Movie browser"></p>
+<p align="center"><img src="docs/screenshot-dashboard.jpg" width="900" alt="Mountarr dashboard"></p>
 
-<p align="center"><img src="docs/screenshot-series.jpg" width="49%" alt="Series window with episodes"> <img src="docs/screenshot-collections.jpg" width="49%" alt="Collections"></p>
+- **Real files, real sizes:** Plex, Jellyfin and Emby read full media info, posters and episodes like any other library.
+- **No downloads, no full disk:** playback is streamed from your source on demand, within its connection limit.
+- **One container:** built-in mount, web UI with player, collections, watchlist mode and .strm export.
 
-<p align="center"><sub>Posters: Blender open movies (CC BY, © Blender Foundation) and public domain films, via Wikimedia Commons. <a href="docs/screenshot-credits.md">Credits</a></sub></p>
+## Install
 
----
+**Unraid:** search for *Mountarr* in the *Apps* tab. The file tree appears in `/mnt/addons/mountarr/vod`.
 
-## Why
-
-Media servers want files, an Xtream VOD catalog is a list of stream URLs. `.strm` files don't play in Plex, download tools fill your disk, and plain HTTP mounts fail because Xtream servers neither list folders nor report sizes. Mountarr sits in between: it builds a folder tree with Plex-friendly names, finds the real size of every file and mounts the tree with its built-in rclone.
-
-## Features
-
-- **Real file tree** with Plex-friendly names (`Movies/Title (Year) {tmdb-123}/Title (Year).mkv`) and real sizes. Titles only appear once their size is known, so the media server never sees a broken file.
-- **Built-in mount:** rclone runs inside the container, unmounts cleanly and repairs itself.
-- **Kind to your source:** one connection limit for playback and lookups, one connection always free for playback, no hung sessions after seeks.
-- **Fast library scans:** the start and end of every file are kept in a header cache, so a scan needs about one request per file and a rescan none.
-- **Collections for Plex, Jellyfin and Emby** on their own page: from VOD categories (same names become one collection, each can be renamed), your own collections picked from the posters or with *Select titles*, plus *On my watchlist*, *New arrivals*, *Top rated* and *New episodes* from the source's own data. [Rotatarr](https://github.com/Ehnkode/rotatarr) can rotate them on the home screen.
-- **Watchlist mode:** titles on your Plex watchlist or a public Trakt list show up by themselves.
-- **Versions:** the same movie in several languages or in 4K becomes one movie with versions (optional).
-- **Web UI:** dashboard with live activity (what plays on which media server), poster browser with a detail window (series by season, every episode playable) and a pop-out player (plays what your browser can play, no transcoding), category rules grouped the way your source names them, settings with one page per topic, logs and update notice.
-- **Automatic scans** for Plex, Jellyfin and Emby, and a **.strm export** for Jellyfin, Emby and Kodi.
-- **Catalog checks:** a filter for series with missing episodes, gaps and unreachable episodes marked per season, and the reason when a file is unreachable.
-
-## Docker Compose (any Linux)
+**Docker Compose (any Linux):**
 
 ```yaml
 services:
@@ -58,34 +43,25 @@ services:
       - /mnt/mountarr:/mountarr:rshared  # the file tree appears in /mnt/mountarr/vod on the host
 ```
 
-The same image is also on Docker Hub as `ehnkode/mountarr`, for amd64, arm64 and armv7.
+Also on Docker Hub as `ehnkode/mountarr` (amd64, arm64, armv7).
 
-Open `http://<host>:8899/ui`. The first catalog load takes a minute, and then sizes start coming in. Large catalogs take a while to probe completely (100k+ files can take a day or more), but titles appear in the tree as soon as their own size is known.
+Open `http://<host>:8899/ui`. The first catalog load takes a minute, then titles appear as their sizes come in. Large catalogs take a while to probe completely (100k+ files can take a day or more).
 
-Media server in a container: map `/mnt/mountarr` with **rslave** propagation (`/mnt/mountarr:/mountarr:ro,rslave`) and add `/mountarr/vod/Movies` and `/mountarr/vod/TV Shows` as libraries. Installed directly on the host: use `/mnt/mountarr/vod/Movies` and `/mnt/mountarr/vod/TV Shows`. The media server can be started before or after Mountarr.
+## Connect your media server
 
-<details><summary>If the container doesn't start or the folder stays empty</summary>
+1. Give the media server container the path `/mnt/mountarr` (Unraid: `/mnt/addons/mountarr`) as `/mountarr`, access mode **Read Only – Slave** (`/mnt/mountarr:/mountarr:ro,rslave`).
+2. Add `/mountarr/vod/Movies` and `/mountarr/vod/TV Shows` as libraries.
+3. **Plex:** in Mountarr, *Settings › Media servers › Sign in with Plex*. Mountarr finds your server and the mount path by itself. **Jellyfin / Emby:** enter the server URL and an API key there.
 
-- **`... is not a shared mount`:** the host folder needs shared propagation. Most distributions with systemd (Debian, Ubuntu) have it, check with `findmnt -o PROPAGATION /`. Otherwise (Synology, hosts without systemd, some LXC containers) run this before starting Mountarr, and again after every reboot (e.g. from a boot script):
-  `sudo mount --bind /mnt/mountarr /mnt/mountarr && sudo mount --make-shared /mnt/mountarr`
-- **SELinux** (Fedora, RHEL): add `label=disable` to `security_opt`.
-- **Proxmox:** run Docker in a VM, or in an LXC container with `nesting=1,fuse=1`.
-
-</details>
-
-## Unraid
-
-1. Install **Mountarr** from Community Applications (Apps → search "Mountarr") and fill in the Xtream URL, user, password, a web UI password and the connection limit of your source. The template already sets up the mount: the file tree appears in `/mnt/addons/mountarr/vod`.
-2. In your Plex (or Jellyfin/Emby) container, add a path: container `/mountarr`, host `/mnt/addons/mountarr`, access mode **Read Only – Slave**.
-3. Create libraries for `/mountarr/vod/Movies` and `/mountarr/vod/TV Shows`, or add these folders to existing libraries.
-
-## Plex
+<details><summary>Plex settings for these libraries</summary>
 
 - Turn off *Scan my library automatically* and *Run a partial scan when changes are detected* for the Mountarr libraries, because FUSE mounts send no change events. Use Mountarr's partial scans instead: set `PLEX_URL`, `PLEX_TOKEN` and `PLEX_LIBRARY_PATH` (the mount path as Plex sees it, e.g. `/mountarr/vod`). Library IDs are detected automatically.
 - Turn off *Empty trash automatically after every scan* (Settings → Library). If the mount is ever unavailable during a scan, Plex would otherwise drop those titles from the library instead of just greying them out. Mountarr empties the trash of its libraries itself, 30 minutes after a scan it sent, but only if the built-in mount was up the whole time and at most 5 % of the items (or 20) are in the trash (`PLEX_EMPTY_TRASH=false` turns this off).
 - Turn off *Generate video preview thumbnails*, *intro/credits detection*, *chapter thumbnails*, *loudness analysis* and *voice activity detection* for these libraries, and *Perform extensive media analysis during maintenance* (Settings → Scheduled Tasks). Each of those reads whole files over your source. The activity view shows such reads as *Analysis*.
 
-## Jellyfin / Emby / Kodi
+</details>
+
+<details><summary>Jellyfin, Emby, Kodi and .strm export</summary>
 
 You can use the mount exactly as with Plex. For automatic scans of new titles set `JELLYFIN_URL` and `JELLYFIN_API_KEY` (Dashboard → API Keys), plus `JELLYFIN_LIBRARY_PATH` (the mount path as Jellyfin/Emby sees it) so only the new folders are reported. Emby uses the same settings. With these set, the collections from the Collections page show up in Jellyfin and Emby too, and the dashboard shows what they play.
 
@@ -100,9 +76,35 @@ Or turn on the **.strm export** (`STRM_ENABLED=true`, folder mapped to `/strm`).
 
 .strm files are found instantly and don't need sizes, but the server can't read media info until playback starts. The mount gives full media info at scan time. Many people use the mount for Plex and .strm for Jellyfin.
 
+</details>
+
+<details><summary>If the container doesn't start or the folder stays empty</summary>
+
+- **`... is not a shared mount`:** the host folder needs shared propagation. Most distributions with systemd (Debian, Ubuntu) have it, check with `findmnt -o PROPAGATION /`. Otherwise (Synology, hosts without systemd, some LXC containers) run this before starting Mountarr, and again after every reboot (e.g. from a boot script):
+  `sudo mount --bind /mnt/mountarr /mnt/mountarr && sudo mount --make-shared /mnt/mountarr`
+- **SELinux** (Fedora, RHEL): add `label=disable` to `security_opt`.
+- **Proxmox:** run Docker in a VM, or in an LXC container with `nesting=1,fuse=1`.
+
+</details>
+
+## Features
+
+<p align="center"><img src="docs/screenshot-movies.jpg" width="32%" alt="Movie browser"> <img src="docs/screenshot-series.jpg" width="32%" alt="Series window with episodes"> <img src="docs/screenshot-collections.jpg" width="32%" alt="Collections"></p>
+
+<p align="center"><sub>Posters: Blender open movies (CC BY, © Blender Foundation) and public domain films, via Wikimedia Commons. <a href="docs/screenshot-credits.md">Credits</a></sub></p>
+
+- **Real file tree** with Plex-friendly names and real sizes. Titles appear only once their size is known.
+- **Kind to your source:** one connection limit for everything, one connection always free for playback.
+- **Fast scans:** a header cache keeps the start and end of every file, so a rescan needs no requests.
+- **Collections** for Plex, Jellyfin and Emby: from VOD categories, your own picks, watchlist, new arrivals, top rated. [Rotatarr](https://github.com/Ehnkode/rotatarr) can rotate them on the home screen.
+- **Watchlist mode:** titles on your Plex watchlist or a Trakt list show up by themselves.
+- **Versions:** the same movie in several languages or 4K becomes one movie with versions.
+- **Web UI:** live activity, poster browser, pop-out player, category rules, logs.
+- **Catalog checks:** missing episodes, unreachable files and the reason why.
+
 ## Configuration
 
-Most settings can also be changed in the web UI. Saved UI settings (`/data/settings.json`) take precedence over environment variables.
+Most settings live in the web UI. Saved UI settings take precedence over environment variables.
 
 <details><summary>Environment variables</summary>
 
@@ -149,7 +151,7 @@ Most settings can also be changed in the web UI. Saved UI settings (`/data/setti
 
 </details>
 
-## How it works
+<details><summary>How it works</summary>
 
 ```
 Plex / Jellyfin ──read──▶ rclone mount (in Mountarr) ──HTTP──▶ Mountarr ──ranges──▶ Xtream source
@@ -166,13 +168,17 @@ Plex / Jellyfin ──read──▶ rclone mount (in Mountarr) ──HTTP──�
 7. **.strm (optional):** one small file per title, pointing at Mountarr.
 8. **Safety nets:** a refresh that suddenly loses many titles keeps the previous catalog until you confirm it, new and removed source categories show on the dashboard, and so do your account's expiry and connection limit.
 
-## Good to know
+</details>
+
+<details><summary>Good to know</summary>
 
 - **Connection limit:** set `CONNECTION_LIMIT` to the streams your source really has free for Mountarr. The cache warm-up uses one connection, and only while nothing else is read.
 - **Request volume:** each file's size is looked up once, paced over hours. If your source limits requests, keep the defaults.
 - **Tested with Dispatcharr.** Other Xtream Codes servers should work too, if not please open an issue with the log.
 - **Patchy source data:** a broken entry in the source's lists is skipped instead of stopping the catalog, and missing episode numbers, odd ratings or dates are read as well as they can be.
 - **Web UI password:** set on the first visit or with `UI_PASSWORD`. Open the port to the internet only behind a reverse proxy with HTTPS; set `AUTH_TOKEN` too, the file tree has no password.
+
+</details>
 
 ## Development
 
@@ -183,7 +189,7 @@ python app/main.py                        # with XTREAM_* env vars and DATA_DIR=
 
 ## Support
 
-Bugs, questions and feature requests: [GitHub issues](https://github.com/Ehnkode/Mountarr/issues)
+Bugs, questions and feature requests: [GitHub issues](https://github.com/Ehnkode/Mountarr/issues). If Mountarr is useful to you, a ⭐ helps others find it.
 
 ## Disclaimer
 

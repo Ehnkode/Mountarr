@@ -493,6 +493,39 @@ class TestWebUI(AppCase):
         self.wait_for(lambda: self.api("settings")["_readonly"]["watchlist"]["count"].get("plex") == "token not accepted")
         self.assertIn("Other%20Film", self.movies_listing())
 
+    def test_plex_signin(self):
+        """Sign in with Plex: PIN, own servers only, a working address, the mount path from the libraries."""
+        H = mock_xtream.MockHandler
+        self.addCleanup(setattr, H, "pin_ok", False)
+        self.stop_app()
+        self.start_app(PLEX_TV_API=f"http://127.0.0.1:{self.mock.server_port}")
+        pin = self.api("plex_signin", {})
+        self.assertIn("app.plex.tv/auth#?", pin["url"])
+        self.assertIn("code=abcd", pin["url"])
+        self.assertEqual(self.api("plex_signin_check", {"id": pin["id"]}), {"done": False})
+        H.pin_ok = True
+        r = self.api("plex_signin_check", {"id": pin["id"]})
+        self.assertTrue(r["done"])
+        self.assertEqual([s["name"] for s in r["servers"]], ["Home"])  # not a friend's server, not a player
+        home = r["servers"][0]
+        local = f"http://127.0.0.1:{self.mock.server_port}"
+        self.assertEqual(home["uris"][0], {"uri": local, "local": True, "ok": True})
+        self.assertFalse(any(u["ok"] for u in home["uris"][1:]))
+        self.assertNotIn("relay", json.dumps(r))
+        self.assertNotIn("plextok", json.dumps(r))  # the token stays on the server
+        self.assertEqual((home["path"], home["libraries"]), ("/mountarr/vod", ["VOD Filme", "VOD Serien"]))
+        # the token only goes to an address plex.tv listed
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            self.api("plex_signin_use", {"id": pin["id"], "server": 0, "uri": "http://evil.example", "path": "/x"})
+        self.assertEqual(e.exception.code, 400)
+        self.api("plex_signin_use", {"id": pin["id"], "server": 0, "uri": local, "path": home["path"]})
+        d = self.api("settings")
+        self.assertEqual((d["plex_url"], d["plex_token"], d["plex_library_path"]), (local, "********", "/mountarr/vod"))
+        with open(os.path.join(self.data, "settings.json")) as f:
+            self.assertEqual(json.load(f)["plex_token"], "plextok")
+        with self.assertRaises(urllib.error.HTTPError):  # used up
+            self.api("plex_signin_check", {"id": pin["id"]})
+
     def test_plex_collections(self):
         self.wait_sizes(6)
         self.stop_app()

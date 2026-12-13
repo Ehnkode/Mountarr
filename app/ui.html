@@ -361,6 +361,7 @@
   .sr { display: flex; align-items: center; gap: 24px; min-height: 60px; padding: 10px 0; }
   .sr + .sr { border-top: 1px solid rgba(255,255,255,.05); }
   label.sr { cursor: pointer; }
+  #pi-pick > .sr:first-child, #pi-manual > .sr:first-child, #pi-manual + .sr { border-top: 1px solid rgba(255,255,255,.05); }
   .sr .l { flex: 1; min-width: 0; }
   .sr .l b { display: block; font-weight: 500; font-size: 13.5px; }
   .sr .l small { display: block; color: var(--dim); font-size: 12px; margin-top: 2px; line-height: 1.45; }
@@ -615,10 +616,19 @@
           <div class="sp-h"><h3>Media servers</h3><p>Mountarr tells them about new titles and keeps your collections there.</p></div>
           <div class="sc">
             <div class="sc-h"><b>Plex</b><span class="state" id="st-plex"></span></div>
+            <div class="sr"><span class="l"><b>Sign in with Plex</b><small id="pi-msg">Finds the server and the mount path</small></span><button type="button" class="btn sm" id="pi-go">Sign in with Plex</button></div>
+            <div id="pi-pick" hidden>
+              <label class="sr" id="pi-srv-row"><span class="l"><b>Server</b></span><select id="pi-srv"></select></label>
+              <label class="sr"><span class="l"><b>Address</b><small>How Mountarr reaches Plex</small></span><select id="pi-uri"></select></label>
+              <label class="sr"><span class="l"><b>Mount path inside Plex</b><small id="pi-libs"></small></span><input type="text" id="pi-path" placeholder="/mountarr/vod"></label>
+              <div class="sr"><span class="l"></span><button type="button" class="btn sm" id="pi-cancel">Cancel</button><button type="button" class="btn sm primary" id="pi-ok">Connect</button></div>
+            </div>
+            <div id="pi-manual">
             <label class="sr"><span class="l"><b>Server URL</b></span><input type="text" name="plex_url" placeholder="http://192.168.1.10:32400"></label>
             <label class="sr"><span class="l"><b>Token</b></span><input type="password" name="plex_token" autocomplete="new-password"></label>
             <label class="sr"><span class="l"><b>Mount path inside Plex</b><small>The folder with the movies and series folders, as Plex sees it</small></span><input type="text" name="plex_library_path" placeholder="/mountarr/vod"></label>
             <div class="sr"><span class="l"><b>Library IDs</b><small>Empty: found by the mount path</small></span><span class="pair"><em>Movies</em><input type="text" name="plex_section_movies" placeholder="auto"><em>Series</em><input type="text" name="plex_section_series" placeholder="auto"></span></div>
+            </div>
             <label class="sr"><span class="l"><b>Empty the trash after scans</b><small>Only with the built-in mount, while it works and few titles are missing</small></span><span class="switch"><input type="checkbox" name="plex_empty_trash"><i></i></span></label>
           </div>
           <div class="sc">
@@ -1554,6 +1564,60 @@ $('#sform').addEventListener('submit', async ev => {
     const r = await api('settings', body);
     toast(r.warnings.length ? r.warnings.join(' ') : r.changed.length ? 'Settings saved' : 'Nothing changed');
     await loadSettings();
+  } catch (e) { toast('Error: ' + e.message); }
+});
+
+// ---------- sign in with Plex ----------
+let piRun = 0, piServers = [], piId = null;
+const piMsg = t => { $('#pi-msg').textContent = t; };
+const piShow = on => { $('#pi-pick').hidden = !on; $('#pi-manual').hidden = on; };
+$('#pi-go').addEventListener('click', async () => {
+  const run = ++piRun;
+  piShow(false);
+  const w = window.open('', 'plexauth', 'width=600,height=700');  // right away: pop-ups opened after an await are blocked
+  let pin;
+  try { pin = await api('plex_signin', {}); } catch (e) { w && w.close(); piMsg('Error: ' + e.message); return; }
+  if (w) w.location = pin.url;
+  else { $('#pi-msg').innerHTML = `<a href="${esc(pin.url)}" target="_blank" rel="noopener">Open the Plex sign-in</a>`; }
+  if (w) piMsg('Waiting for Plex …');
+  for (let i = 0; i < 300 && run === piRun; i++) {
+    await new Promise(r => setTimeout(r, 2000));
+    if (run !== piRun) return;
+    let r;
+    try { r = await api('plex_signin_check', {id: pin.id}); } catch (e) { piMsg('Error: ' + e.message); return; }
+    if (!r.done) continue;
+    w && w.close();
+    piId = pin.id; piServers = r.servers;
+    if (!piServers.length) { piMsg('No own Plex server on this account'); return; }
+    piMsg('Signed in');
+    $('#pi-srv').innerHTML = piServers.map((s, i) => `<option value="${i}">${esc(s.name)}</option>`).join('');
+    const first = piServers.findIndex(s => s.uris.some(u => u.ok));
+    $('#pi-srv').value = String(Math.max(0, first));
+    $('#pi-srv-row').style.display = piServers.length < 2 ? 'none' : '';
+    piServer();
+    piShow(true);
+    return;
+  }
+  if (run === piRun) piMsg('Sign-in ran out, try again');
+});
+function piServer() {
+  const s = piServers[+$('#pi-srv').value];
+  $('#pi-uri').innerHTML = s.uris.map(u => `<option value="${esc(u.uri)}"${u.ok ? '' : ' disabled'}>${esc(u.uri)} · ${u.local ? 'local' : 'remote'}${u.ok ? '' : ' · no answer'}</option>`).join('');
+  const ok = s.uris.find(u => u.ok);
+  if (ok) $('#pi-uri').value = ok.uri;
+  $('#pi-ok').disabled = !ok;
+  $('#pi-path').value = s.path || '';
+  $('#pi-libs').textContent = !ok ? 'Plex does not answer at any address' : s.path ? 'Found in ' + s.libraries.join(', ')
+    : `No Plex library with a “${setLoaded.movies_dir}” or “${setLoaded.series_dir}” folder yet`;
+}
+$('#pi-srv').addEventListener('change', piServer);
+$('#pi-pick').addEventListener('input', e => e.stopPropagation());  // not part of the settings form
+$('#pi-cancel').addEventListener('click', () => { piRun++; piShow(false); piMsg('Finds the server and the mount path'); });
+$('#pi-ok').addEventListener('click', async () => {
+  try {
+    await api('plex_signin_use', {id: piId, server: +$('#pi-srv').value, uri: $('#pi-uri').value, path: $('#pi-path').value});
+    piShow(false); piMsg('Finds the server and the mount path');
+    toast('Plex connected'); await loadSettings();
   } catch (e) { toast('Error: ' + e.message); }
 });
 
