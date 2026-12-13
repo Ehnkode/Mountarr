@@ -21,6 +21,10 @@ Mounts the tree itself: map /mnt/addons/mountarr into Plex as /mountarr (Read On
   <Icon>https://raw.githubusercontent.com/Ehnkode/Mountarr/main/docs/logo.png</Icon>
   <Requires>Nothing extra: rclone is built in. In Plex/Jellyfin/Emby add the path /mnt/addons/mountarr as /mountarr with access mode Read Only - Slave.</Requires>
   <Changes>
+### 1.8.2
+- Sign in with Plex (Settings › Media servers): Mountarr finds your own servers, tries their addresses and suggests the mount path from your Plex libraries. Entering URL and token by hand still works
+- README: shorter, with install and media server setup first
+
 ### 1.8.1
 - Plex: scans of single new folders work again (they failed since 1.0, only more than 50 new folders started a scan of the whole library)
 - README: new screenshots with real, freely licensed posters
