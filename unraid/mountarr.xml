@@ -23,11 +23,8 @@ Mounts the tree itself: map /mnt/addons/mountarr into Plex as /mountarr (Read On
   <Changes>
 ### 1.8.2
 - Sign in with Plex (Settings › Media servers): Mountarr finds your own servers, tries their addresses and suggests the mount path from your Plex libraries. Entering URL and token by hand still works
-- README: shorter, with install and media server setup first
-
-### 1.8.1
-- Plex: scans of single new folders work again (they failed since 1.0, only more than 50 new folders started a scan of the whole library)
-- README: new screenshots with real, freely licensed posters
+- Plex: new titles show up right away, Mountarr now scans just the new folders instead of the whole library
+- README: shorter, with install and media server setup first, and new screenshots with freely licensed posters
 
 ### 1.8.0
 - Dashboard: titles new at the source this week and titles it removed, each clickable in the header
