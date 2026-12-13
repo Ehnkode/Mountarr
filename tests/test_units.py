@@ -556,3 +556,18 @@ class PlexTrash(unittest.TestCase):
         puts, due = self.run_tick(3, refreshing=True)
         self.assertEqual(puts, [])
         self.assertGreater(due, 0)  # looks again later
+
+
+class TestPlexScan(unittest.TestCase):
+    def test_partial_scan_sends_folder_path(self):
+        calls = []
+        orig, sections = M.plex_get, M.S.plex_sections
+        M.plex_get = lambda endpoint, **params: calls.append((endpoint, params)) or b""
+        M.S.plex_sections = {"Movies": "1"}
+        old = M.C.plex_library_path
+        M.C.plex_library_path = "/media"
+        try:
+            self.assertTrue(M.plex_scan(["Movies/A (2020)"]))
+        finally:
+            M.plex_get, M.S.plex_sections, M.C.plex_library_path = orig, sections, old
+        self.assertEqual(calls, [("/library/sections/1/refresh", {"path": "/media/Movies/A (2020)"})])

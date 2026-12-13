@@ -56,7 +56,7 @@ from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "Mountarr"
-VERSION = "1.8.0"
+VERSION = "1.8.1"
 REPO = "Ehnkode/Mountarr"
 
 
@@ -2865,9 +2865,9 @@ def strm_sync(files):
 # --------------------------------------------------------------------------- #
 # Plex integration (optional)
 # --------------------------------------------------------------------------- #
-def plex_get(path, **params):
+def plex_get(endpoint, **params):
     params["X-Plex-Token"] = C.plex_token
-    url = f"{C.plex_url}{path}?{urllib.parse.urlencode(params)}"
+    url = f"{C.plex_url}{endpoint}?{urllib.parse.urlencode(params)}"
     with urllib.request.urlopen(urllib.request.Request(url, headers={"Accept": "application/xml"}), timeout=30) as r:
         return r.read()
 

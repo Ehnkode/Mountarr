@@ -10,6 +10,8 @@
 
 <p align="center"><img src="docs/screenshot-series.jpg" width="49%" alt="Series window with episodes"> <img src="docs/screenshot-collections.jpg" width="49%" alt="Collections"></p>
 
+<p align="center"><sub>Posters: Blender open movies (CC BY, © Blender Foundation) and public domain films, via Wikimedia Commons. <a href="docs/screenshot-credits.md">Credits</a></sub></p>
+
 ---
 
 ## Why
