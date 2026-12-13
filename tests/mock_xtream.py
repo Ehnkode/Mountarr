@@ -128,6 +128,9 @@ class MockHandler(BaseHTTPRequestHandler):
             return self._json({"MediaContainer": {"size": len(meta), "Metadata": meta}}) or True
         keys = lambda: q["uri"].rsplit("/", 1)[-1].split(",")
         m = re.match(r"/library/sections/(\d+)/all$", p)
+        if method == "GET" and p == "/library/sections" and "json" in (self.headers.get("Accept") or ""):
+            return self._json({"MediaContainer": {"Directory": [
+                {"key": str(i + 1), "title": t, "Location": [{"path": f}]} for i, (t, f) in enumerate(H.plex_folders)]}}) or True
         if method == "GET" and p == "/":
             return self._json({"MediaContainer": {"machineIdentifier": "mach1"}}) or True
         if method == "GET" and m:
@@ -222,6 +225,32 @@ class MockHandler(BaseHTTPRequestHandler):
             del H.jf_colls[m.group(1)]
         return self._status(204)
 
+    pin_ok = False  # fake plex.tv: the user confirmed the PIN
+    plex_folders = [("Filme", "/media/Movies"), ("VOD Filme", "/mountarr/vod/Movies"),
+                    ("VOD Serien", "/mountarr/vod/TV Shows")]
+
+    def _plex_tv(self, method, u):
+        """Fake plex.tv: PIN sign-in and the account's servers. True when handled."""
+        H, p = MockHandler, u.path
+        if not p.startswith("/api/v2/") or not self.headers.get("X-Plex-Client-Identifier", "").startswith("mountarr-"):
+            return False
+        if method == "POST" and p == "/api/v2/pins":
+            return self._json({"id": 4711, "code": "abcd"}) or True
+        if method == "GET" and p == "/api/v2/pins/4711":
+            return self._json({"id": 4711, "authToken": "plextok" if H.pin_ok else None}) or True
+        if method == "GET" and p == "/api/v2/resources" and self.headers.get("X-Plex-Token") == "plextok":
+            port = self.server.server_port
+            return self._json([
+                {"name": "Friend's server", "provides": "server", "owned": False, "connections": [
+                    {"uri": f"http://127.0.0.1:{port}", "local": True}]},
+                {"name": "Player", "provides": "client,player", "owned": True, "connections": []},
+                {"name": "Home", "provides": "server", "owned": True, "accessToken": "plextok", "connections": [
+                    {"uri": "https://203-0-113-9.abc.plex.direct:1", "local": False, "address": "203.0.113.9", "port": 1},
+                    {"uri": f"https://127-0-0-1.abc.plex.direct:{port}", "local": True,
+                     "address": "127.0.0.1", "port": port},
+                    {"uri": "https://relay.example:1", "relay": True}]}]) or True
+        return False
+
     def do_PUT(self):
         self._plex("PUT", urllib.parse.urlsplit(self.path))
 
@@ -234,7 +263,7 @@ class MockHandler(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(n) if n else b""
         body = json.loads(raw) if raw else None
-        if self._plex("POST", u) or self._jf("POST", u, body):
+        if self._plex_tv("POST", u) or self._plex("POST", u) or self._jf("POST", u, body):
             return
         MockHandler.posts.append((self.path, self.headers.get("X-Emby-Token"), body))
         self._status(204)
@@ -255,6 +284,8 @@ class MockHandler(BaseHTTPRequestHandler):
             self.end_headers()
             if not head:
                 self.wfile.write(PNG)
+            return
+        if self.command == "GET" and self._plex_tv("GET", u):
             return
         if self.command == "GET" and u.path != "/library/sections/watchlist/all" and (self._plex("GET", u) or self._jf("GET", u)):
             return

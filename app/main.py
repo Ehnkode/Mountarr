@@ -2907,6 +2907,162 @@ def plex_json(method, path, **params):
     return (json.loads(raw).get("MediaContainer") or {}) if raw.strip() else {}
 
 
+# --------------------------------------------------------------------------- #
+# Sign in with Plex: a PIN on plex.tv that the user confirms in a Plex window. Mountarr then
+# lists the user's own servers, tries their addresses and suggests the mount path from the
+# library folders. Tokens never leave the server: the web UI only sees names and addresses.
+# --------------------------------------------------------------------------- #
+PLEX_TV = os.environ.get("PLEX_TV_API", "https://plex.tv")  # changed in tests only
+PLEX_PIN_TTL = 1800  # plex.tv lets a PIN wait about this long
+_plex_pins = {}  # pin id -> {"t": created, "token": account token, "servers": [...]}
+_plex_pins_lock = threading.Lock()
+
+
+def plex_client_id():
+    """This installation's own client ID for plex.tv (it lists sign-ins per client), kept in DATA_DIR."""
+    path = os.path.join(C.data_dir, "plex-client-id")
+    try:
+        with open(path, encoding="utf-8") as f:
+            cid = f.read().strip()
+        if cid:
+            return cid
+    except OSError:
+        pass
+    cid = f"{APP_NAME.lower()}-{os.urandom(12).hex()}"
+    os.makedirs(C.data_dir, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(cid)
+    return cid
+
+
+def plex_tv(method, path, token=None, **params):
+    hdr = {"Accept": "application/json", "User-Agent": USER_AGENT, "X-Plex-Product": APP_NAME,
+           "X-Plex-Version": VERSION, "X-Plex-Client-Identifier": plex_client_id()}
+    if token:
+        hdr["X-Plex-Token"] = token
+    url = f"{PLEX_TV}{path}" + (f"?{urllib.parse.urlencode(params)}" if params else "")
+    req = urllib.request.Request(url, data=b"" if method == "POST" else None, method=method, headers=hdr)
+    with urllib.request.urlopen(req, timeout=15) as r:
+        return json.loads(r.read() or b"null")
+
+
+def plex_library_folders(uri, token, timeout=5):
+    """[(library title, folder)] of a Plex server; raises when it doesn't answer or refuses the token."""
+    req = urllib.request.Request(f"{uri}/library/sections?{urllib.parse.urlencode({'X-Plex-Token': token})}",
+                                 headers={"Accept": "application/json", "X-Plex-Product": APP_NAME,
+                                          "X-Plex-Client-Identifier": plex_client_id()})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        mc = json.loads(r.read() or b"{}").get("MediaContainer") or {}
+    return [(d.get("title") or "", loc.get("path") or "")
+            for d in mc.get("Directory") or [] for loc in d.get("Location") or []]
+
+
+def plex_suggest_path(folders):
+    """The mount path as Plex sees it: the parent of library folders named like Mountarr's movies
+    and series folders. Most matches win, then a parent called vod (Mountarr's own name)."""
+    found = {}
+    for title, path in folders:
+        m = re.match(r"(.+)[/\\]([^/\\]+)[/\\]?$", path.strip())
+        if m and m.group(2) in (C.movies_dir, C.series_dir):
+            found.setdefault(m.group(1), {})[m.group(2)] = title
+    if not found:
+        return None, []
+    best = max(found, key=lambda p: (len(found[p]), re.search(r"[/\\]vod$", p) is not None, "mountarr" in p.lower()))
+    return best, sorted(set(found[best].values()))
+
+
+def plex_pin_start():
+    pin = plex_tv("POST", "/api/v2/pins", strong="true")
+    now = time.time()
+    with _plex_pins_lock:
+        for k in [k for k, v in _plex_pins.items() if now - v["t"] > PLEX_PIN_TTL]:
+            del _plex_pins[k]
+        if len(_plex_pins) >= 20:
+            raise Refused("Too many sign-ins at once, try again in a few minutes.")
+        _plex_pins[str(pin["id"])] = {"t": now, "token": None, "servers": None}
+    q = urllib.parse.urlencode({"clientID": plex_client_id(), "code": pin["code"],
+                                "context[device][product]": APP_NAME})
+    return {"id": pin["id"], "url": f"https://app.plex.tv/auth#?{q}"}
+
+
+def _plex_pin(pin_id):
+    with _plex_pins_lock:
+        p = _plex_pins.get(str(pin_id))
+    if not p or time.time() - p["t"] > PLEX_PIN_TTL:
+        raise Refused("The Plex sign-in ran out. Start it again.")
+    return p
+
+
+def plex_pin_check(pin_id):
+    """{"done": False} until the user confirmed the PIN, then the servers with their addresses."""
+    p = _plex_pin(pin_id)
+    if p["servers"] is None:
+        token = (plex_tv("GET", f"/api/v2/pins/{int(pin_id)}") or {}).get("authToken")
+        if not token:
+            return {"done": False}
+        servers = []
+        for res in plex_tv("GET", "/api/v2/resources", token=token, includeHttps=1, includeRelay=0) or []:
+            if "server" not in (res.get("provides") or "") or not res.get("owned"):
+                continue  # only own servers: Mountarr's scans and collections need the owner
+            uris = []
+            for c in sorted(res.get("connections") or [], key=lambda c: not c.get("local")):
+                if c.get("relay") or not c.get("uri"):
+                    continue
+                if c.get("local") and c.get("address") and c.get("port"):
+                    # plain address first: plex.direct names fail where the router blocks them (DNS rebinding)
+                    uris.append({"uri": f"http://{c['address']}:{c['port']}", "local": True})
+                uris.append({"uri": c["uri"].rstrip("/"), "local": bool(c.get("local"))})
+            seen = set()
+            uris = [u for u in uris if not (u["uri"] in seen or seen.add(u["uri"]))]
+            servers.append({"name": res.get("name") or "Plex", "uris": uris})
+
+        def probe(u):
+            try:
+                u["folders"], u["ok"] = plex_library_folders(u["uri"], token), True
+            except Exception as e:
+                u["ok"] = False
+                dlog("Plex sign-in:", u["uri"], "does not answer:", type(e).__name__)
+        threads = [threading.Thread(target=probe, args=(u,), daemon=True) for s in servers for u in s["uris"]]
+        for t in threads:  # all addresses at once: one that doesn't answer costs its timeout only once
+            t.start()
+        for t in threads:
+            t.join(10)
+        for srv in servers:
+            ok = [u for u in srv["uris"] if u.get("ok")]
+            srv["path"] = plex_suggest_path(ok[0].pop("folders")) if ok else None
+            for u in srv["uris"]:
+                u.pop("folders", None)
+        with _plex_pins_lock:
+            # the account token: Mountarr needs the owner for scans, collections and the watchlist
+            p["token"], p["servers"] = token, servers
+    out = []
+    for s in p["servers"]:
+        path, libs = s.get("path") or (None, [])
+        out.append({"name": s["name"], "uris": [{"uri": u["uri"], "local": u["local"], "ok": u.get("ok", False)}
+                                                for u in s["uris"]],
+                    "path": path, "libraries": libs})
+    return {"done": True, "servers": out}
+
+
+def plex_pin_use(pin_id, server, uri, path):
+    p = _plex_pin(pin_id)
+    if not p["servers"] or not isinstance(server, int) or not 0 <= server < len(p["servers"]):
+        raise Refused("Unknown server.")
+    # the token only goes to an address plex.tv listed for this server
+    if uri not in {u["uri"] for u in p["servers"][server]["uris"]}:
+        raise Refused("Unknown address.")
+    try:
+        plex_library_folders(uri, p["token"], timeout=10)
+    except Exception as e:
+        raise Refused(f"Plex does not answer at {uri} ({type(e).__name__}).") from e
+    result = api_post("settings", {"plex_url": uri, "plex_token": p["token"], "plex_library_path": str(path or ""),
+                                   "plex_section_movies": "", "plex_section_series": ""})
+    with _plex_pins_lock:
+        _plex_pins.pop(str(pin_id), None)
+    log(f"Plex: signed in, server {p['servers'][server]['name']} at {uri}")
+    return result
+
+
 class Collections:
     """Collections in Plex and in Jellyfin/Emby: from VOD categories, the watchlist, the source's data
     and your own picks. Mountarr only touches collections it created itself (remembered in
@@ -4753,6 +4909,12 @@ def check_secrets(body):
 
 
 def api_post(name, body):
+    if name == "plex_signin":
+        return plex_pin_start()
+    if name == "plex_signin_check":
+        return plex_pin_check(body.get("id"))
+    if name == "plex_signin_use":
+        return plex_pin_use(body.get("id"), body.get("server"), body.get("uri"), body.get("path"))
     if name == "settings":
         check_secrets(body)
         changed = C.apply(body)

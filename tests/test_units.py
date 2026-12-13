@@ -571,3 +571,16 @@ class TestPlexScan(unittest.TestCase):
         finally:
             M.plex_get, M.S.plex_sections, M.C.plex_library_path = orig, sections, old
         self.assertEqual(calls, [("/library/sections/1/refresh", {"path": "/media/Movies/A (2020)"})])
+
+
+class PlexSuggestPath(unittest.TestCase):
+    def test_parent_of_both_folders_wins(self):
+        f = [("Movies", "/media/Movies"), ("VOD", "/mountarr/vod/Movies"), ("VOD TV", "/mountarr/vod/TV Shows/")]
+        self.assertEqual(M.plex_suggest_path(f), ("/mountarr/vod", ["VOD", "VOD TV"]))
+
+    def test_vod_breaks_a_tie_and_windows_paths(self):
+        f = [("A", "/data/Movies"), ("B", "\\\\nas\\mountarr\\vod\\Movies")]
+        self.assertEqual(M.plex_suggest_path(f), ("\\\\nas\\mountarr\\vod", ["B"]))
+
+    def test_nothing_found(self):
+        self.assertEqual(M.plex_suggest_path([("Music", "/music")]), (None, []))
