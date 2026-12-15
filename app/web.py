@@ -32,8 +32,9 @@ import api
 
 
 class UIPassword:
-    """The web UI password: UI_PASSWORD, else the one set on the first visit (stored as a salted
-    PBKDF2 hash in DATA_DIR/auth.json; delete that file and restart to set a new one)."""
+    """The web UI password: UI_PASSWORD, else the one set on the first visit or changed in the
+    settings (stored as a salted PBKDF2 hash in DATA_DIR/auth.json; delete that file and restart
+    to set a new one without the old one)."""
     ROUNDS = 200_000
 
     COOKIE = "mountarr_session"
@@ -99,14 +100,29 @@ class UIPassword:
         with self.lock:
             if not self.needed:
                 raise Refused("A password is already set.")
-            if len(pw) < 8:
-                raise Refused("At least 8 characters.")
-            salt = os.urandom(16)
-            st = {"salt": salt.hex(), "rounds": self.ROUNDS,
-                  "hash": hashlib.pbkdf2_hmac("sha256", pw.encode(), salt, self.ROUNDS).hex()}
-            self._save(st)
-            self.stored = st
+            self._store(pw)
         log("Web UI password set")
+
+    def change(self, old, new):
+        """A new password in place of the stored one. Every other login ends with it."""
+        if C.ui_password:
+            raise Refused("Set by UI_PASSWORD: change it there.")
+        if not self.check(old):
+            time.sleep(1)  # slows down guessing
+            raise Refused("Current password is wrong.")
+        with self.lock:
+            self._store(new)
+            self.ok.clear()
+        log("Web UI password changed")
+
+    def _store(self, pw):
+        if len(pw) < 8:
+            raise Refused("At least 8 characters.")
+        salt = os.urandom(16)
+        st = {"salt": salt.hex(), "rounds": self.ROUNDS,
+              "hash": hashlib.pbkdf2_hmac("sha256", pw.encode(), salt, self.ROUNDS).hex()}
+        self._save(st)
+        self.stored = st
 
     def _save(self, st):
         os.makedirs(C.data_dir, exist_ok=True)
@@ -299,12 +315,15 @@ class Handler(BaseHTTPRequestHandler):
             if path == "api/logout":
                 return self.send_simple(200, "application/json", b'{"ok": true}', extra=dict(
                     SECURITY_HEADERS, **{"Set-Cookie": f"{UIP.COOKIE}=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict"}))
-            if path in ("api/setup_password", "api/login"):
+            if path in ("api/setup_password", "api/login", "api/change_password"):
                 pw = body.get("password") if isinstance(body, dict) else None
                 if not isinstance(pw, str) or not pw:
                     raise Refused("Password missing.")
                 if path == "api/setup_password":
                     UIP.set(pw)
+                elif path == "api/change_password":
+                    old = body.get("current")
+                    UIP.change(old if isinstance(old, str) else "", pw)
                 elif not UIP.check(pw):
                     time.sleep(1)  # slows down guessing
                     raise Refused("Wrong password.")

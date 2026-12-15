@@ -24,6 +24,7 @@ Mounts the tree itself: map /mnt/addons/mountarr into Plex as /mountarr (Read On
 ### 1.9.0
 - Saved state in SQLite (state.db): each save writes only what changed instead of the whole catalog. state.json is taken over on the first start and left in place, so going back to an older version still works
 - Code split into modules, no change in behaviour
+- Change the web UI password in Settings › General: current and new password, every other login ends. With UI_PASSWORD it stays read-only there
 
 ### 1.8.2
 - Sign in with Plex (Settings › Media servers): Mountarr finds your own servers, tries their addresses and suggests the mount path from your Plex libraries. Entering URL and token by hand still works

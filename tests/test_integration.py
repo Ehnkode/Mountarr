@@ -796,6 +796,10 @@ class TestUIPassword(AppCase):
         self.assertEqual(get(self.url("api/status"), auth)[0], 200)
         self.assertEqual(get(self.url("healthz"))[0], 200)
         self.assertEqual(get(self.url("Movies/"))[0], 200)  # file tree is not behind the UI password
+        with self.assertRaises(urllib.error.HTTPError) as cm:  # UI_PASSWORD can't be changed in the UI
+            post(self.url("api/change_password"), {"current": "pw", "password": "new-pw-123"}, auth)
+        self.assertIn(b"UI_PASSWORD", cm.exception.read())
+        self.assertEqual(json.loads(get(self.url("api/settings"), auth)[2])["_readonly"]["ui_password_env"], True)
 
 
 class TestFirstPassword(AppCase):
@@ -859,6 +863,27 @@ class TestFirstPassword(AppCase):
         self.assertEqual(get(self.url("api/status"), auth)[0], 200)
         self.assertEqual(get(self.url("api/status"), cookie)[0], 200)
         self.assertEqual(get(self.url("Movies/"), NOAUTH)[0], 200)  # file tree stays open for rclone
+
+    def test_change(self):
+        post(self.url("api/setup_password"), {"password": "first-pw-1"}, NOAUTH)
+        cookie, other = self.login("first-pw-1"), self.login("first-pw-1")
+        with self.assertRaises(urllib.error.HTTPError) as cm:  # needs a login
+            post(self.url("api/change_password"), {"current": "first-pw-1", "password": "second-pw"}, NOAUTH)
+        self.assertEqual(cm.exception.code, 401)
+        for cur, new in (("wrong-pw-1", "second-pw"), ("first-pw-1", "short")):
+            with self.assertRaises(urllib.error.HTTPError) as cm:
+                post(self.url("api/change_password"), {"current": cur, "password": new}, cookie)
+            self.assertEqual(cm.exception.code, 400)
+        req = urllib.request.Request(self.url("api/change_password"), method="POST",
+                                     data=json.dumps({"current": "first-pw-1", "password": "second-pw"}).encode(),
+                                     headers={"Content-Type": "application/json", **cookie})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            fresh = {"Authorization": "", "Cookie": r.headers["Set-Cookie"].split(";")[0]}
+        self.assertEqual(get(self.url("api/status"), fresh)[0], 200)  # this browser stays logged in
+        for h in (other, {"Authorization": "Basic " + __import__("base64").b64encode(b"x:first-pw-1").decode()}):
+            with self.assertRaises(urllib.error.HTTPError):  # other logins and the old password end
+                get(self.url("api/status"), h)
+        self.assertEqual(json.loads(get(self.url("api/settings"), fresh)[2])["_readonly"]["ui_password_env"], False)
 
 
 class TestStrm(AppCase):

@@ -240,7 +240,7 @@ def api_get(name, q):
             dlog("Account info not read:", type(e).__name__)
         d["_readonly"] = {"account": {k: v for k, v in state.S.account.items() if k != "t"},
                           "strm_url": strm.strm_base(), "auth_token_set": bool(C.auth_token), "ui_password_set": web.UIP.is_set(),
-                          "data_dir": C.data_dir, "version": VERSION, "mount": mount.M.info(),
+                          "ui_password_env": bool(C.ui_password), "data_dir": C.data_dir, "version": VERSION, "mount": mount.M.info(),
                           "header_cache": hcache.HC.info(), "watchlist": state.WL.info(), "collections": colls.COL.info()}
         return d
     if name == "categories":
