@@ -63,7 +63,7 @@ class AppCase(unittest.TestCase):
                    UI_PASSWORD="test-pw")
         env.update(self.env)
         env.update(extra)
-        self.proc = subprocess.Popen([sys.executable, "-I", APP], env=env,
+        self.proc = subprocess.Popen([sys.executable, "-s", "-E", APP], env=env,
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.base = f"http://127.0.0.1:{self.port}"
         for _ in range(100):

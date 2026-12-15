@@ -2,7 +2,7 @@ name: Docker image
 
 on:
   push:
-    branches: [main, dev]  # dev builds only the :dev test image, never :latest
+    branches: [main, dev, refactor]  # dev builds only the :dev test image, never :latest; refactor: temporary, until merged
     tags: ["v*"]
     paths-ignore: ["**.md", "docs/**", "unraid/**", "ca_profile.xml"]
   pull_request:
@@ -47,6 +47,7 @@ jobs:
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=raw,value=dev,enable=${{ github.ref == 'refs/heads/dev' }}
+            type=raw,value=refactor,enable=${{ github.ref == 'refs/heads/refactor' }}
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=sha,format=short

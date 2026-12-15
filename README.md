@@ -187,6 +187,25 @@ python -m unittest discover -s tests -v   # spins up a fake Xtream server, no ne
 python app/main.py                        # with XTREAM_* env vars and DATA_DIR=./data
 ```
 
+| File | Contents |
+| --- | --- |
+| `main.py` | Start: settings, background threads, server |
+| `config.py` | Environment variables, settings.json, JSON files, log |
+| `names.py` | Titles, years, TMDB tags, version labels |
+| `upstream.py` | Requests to the Xtream source, size probes |
+| `state.py` | Catalog in memory, file tree, sizes, connection budget, watchlist |
+| `catalog.py` | Loading the catalog from the source |
+| `mount.py` | Built-in rclone mount |
+| `hcache.py` | Header cache on disk |
+| `activity.py` | Who is playing or scanning what |
+| `warmup.py` | Cache warm-up |
+| `strm.py` | .strm / .nfo export |
+| `mediaserver.py` | Plex and Jellyfin / Emby: sign-in, scans, trash, update check |
+| `colls.py` | Collections in Plex and Jellyfin / Emby |
+| `workers.py` | Background loops |
+| `api.py` | JSON API of the web UI |
+| `web.py` | HTTP server: file tree, streaming, sign-in |
+
 ## Support
 
 Bugs, questions and feature requests: [GitHub issues](https://github.com/Ehnkode/Mountarr/issues). If Mountarr is useful to you, a ⭐ helps others find it.
