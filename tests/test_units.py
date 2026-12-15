@@ -17,6 +17,7 @@ import mediaserver  # noqa: E402
 import mount  # noqa: E402
 import names  # noqa: E402
 import state  # noqa: E402
+import store  # noqa: E402
 import strm  # noqa: E402
 import upstream  # noqa: E402
 import warmup  # noqa: E402
@@ -314,6 +315,64 @@ class TestMediaStem(unittest.TestCase):
             self.assertEqual(hcache.media_stem(theirs), mine, theirs)
         self.assertNotEqual(hcache.media_stem("/x/Movies/B (2021)/B (2021).mkv"), mine)
         self.assertEqual(hcache.media_stem(None), "")
+
+
+class TestStore(unittest.TestCase):
+    STATE = {"version": 2, "movies": [{"stream_id": 1, "name": "A"}], "series": [], "last_catalog": 5.0,
+             "sizes": {"1": 1000, "p:Movies/A/A.mkv": 1000}, "series_info": {}, "failures": {"9": [1, 2]},
+             "fail_reason": {}, "gone": {}, "unused": {}, "categories": {}, "cat_changes": {}}
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.saved_dir, config.C.data_dir = config.C.data_dir, self.dir
+        self.st = store.Store()
+
+    def tearDown(self):
+        config.C.data_dir = self.saved_dir
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def test_round_trip_writes_only_changes(self):
+        self.st.save(self.STATE)
+        d = dict(self.STATE, sizes={"1": 1000, "2": 2000}, failures={})
+        self.st.save(d)
+        self.assertEqual(self.st.written, 3)  # size 2 new, size p:... and failure 9 gone
+        self.st.save(d)
+        self.assertEqual(self.st.written, 0)
+        self.assertEqual(store.Store().load(), d)
+
+    def test_state_json_is_taken_over_and_kept(self):
+        config.write_json(config.C.state_file, self.STATE)
+        self.assertEqual(self.st.load(), self.STATE)
+        self.assertTrue(os.path.isfile(config.C.state_file))
+        self.assertEqual(store.Store().load(), self.STATE)
+
+    def test_copied_state_json_is_not_taken_over_again(self):
+        config.write_json(config.C.state_file, self.STATE)
+        self.st.load()
+        self.st.save(dict(self.STATE, last_catalog=7.0))
+        t = time.time() + 10
+        os.utime(config.C.state_file, (t, t))  # e.g. appdata copied without keeping the times
+        self.assertEqual(store.Store().load()["last_catalog"], 7.0)
+
+    def test_state_json_of_a_downgrade_wins(self):
+        config.write_json(config.C.state_file, self.STATE)
+        self.st.load()
+        self.st.save(dict(self.STATE, sizes={"1": 1, "old": 2}))
+        newer = dict(self.STATE, last_catalog=9.0)
+        config.write_json(config.C.state_file, newer)
+        self.assertEqual(self.st.load(), newer)
+        self.assertEqual(store.Store().load(), newer)  # the old size entry is gone, not merged
+
+    def test_broken_db_falls_back_to_state_json(self):
+        config.write_json(config.C.state_file, self.STATE)
+        with open(self.st.path, "wb") as f:
+            f.write(b"not a database" * 100)
+        self.assertEqual(self.st.load(), self.STATE)
+        self.assertTrue(os.path.isfile(self.st.path + ".broken"))
+
+    def test_nothing_saved(self):
+        with self.assertRaises(FileNotFoundError):
+            self.st.load()
 
 
 class TestWriteJson(unittest.TestCase):

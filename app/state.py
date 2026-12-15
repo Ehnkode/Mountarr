@@ -9,10 +9,11 @@ import urllib.parse
 import urllib.request
 from collections import deque
 
-from config import APP_NAME, C, dlog, KEEP_UNUSED, log, read_json, USER_AGENT, write_json
+from config import APP_NAME, C, dlog, KEEP_UNUSED, log, USER_AGENT
 from names import base_name, id_sort, title_year, tmdb_tag, version_label
 import upstream
 import mount
+import store
 import strm
 
 
@@ -256,7 +257,7 @@ class State:
     # ----- persistence -----
     def load(self):
         try:
-            d = read_json(C.state_file)
+            d = store.ST.load()
             self.movies = d.get("movies", [])
             self.series = d.get("series", [])
             self.series_info = d.get("series_info", {})
@@ -293,9 +294,7 @@ class State:
                  "fail_reason": {k: v for k, v in self.fail_reason.items() if k in self.failures},
                  "unused": dict(self.unused)}
             self.dirty_state = False
-        os.makedirs(C.data_dir, exist_ok=True)
-        write_json(C.state_file, d, backup=True, separators=(",", ":"))
-        dlog("State saved")
+        store.ST.save(d)
 
     def prune_unused(self, now=None):
         """Sizes and failed lookups the catalog no longer uses (streams the source dropped or

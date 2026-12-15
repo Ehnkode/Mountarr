@@ -194,6 +194,7 @@ python app/main.py                        # with XTREAM_* env vars and DATA_DIR=
 | `names.py` | Titles, years, TMDB tags, version labels |
 | `upstream.py` | Requests to the Xtream source, size probes |
 | `state.py` | Catalog in memory, file tree, sizes, connection budget, watchlist |
+| `store.py` | Saved state in SQLite (`state.db`), takes over an old `state.json` |
 | `catalog.py` | Loading the catalog from the source |
 | `mount.py` | Built-in rclone mount |
 | `hcache.py` | Header cache on disk |
