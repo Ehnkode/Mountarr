@@ -12,7 +12,7 @@ from collections import deque
 APP_NAME = "Mountarr"
 
 
-VERSION = "1.8.2"
+VERSION = "1.9.0"
 
 
 REPO = "Ehnkode/Mountarr"

@@ -21,6 +21,10 @@ Mounts the tree itself: map /mnt/addons/mountarr into Plex as /mountarr (Read On
   <Icon>https://raw.githubusercontent.com/Ehnkode/Mountarr/main/docs/logo.png</Icon>
   <Requires>Nothing extra: rclone is built in. In Plex/Jellyfin/Emby add the path /mnt/addons/mountarr as /mountarr with access mode Read Only - Slave.</Requires>
   <Changes>
+### 1.9.0
+- Saved state in SQLite (state.db): each save writes only what changed instead of the whole catalog. state.json is taken over on the first start and left in place, so going back to an older version still works
+- Code split into modules, no change in behaviour
+
 ### 1.8.2
 - Sign in with Plex (Settings › Media servers): Mountarr finds your own servers, tries their addresses and suggests the mount path from your Plex libraries. Entering URL and token by hand still works
 - Plex: new titles show up right away, Mountarr now scans just the new folders instead of the whole library
