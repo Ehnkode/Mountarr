@@ -8,7 +8,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from config import _log_lock, APP_NAME, C, dlog, LOG_BUFFER, Refused, save_settings, VERSION, WEEK
+from config import _log_lock, APP_NAME, C, dlog, LOG_BUFFER, Refused, retry_after, save_settings, VERSION, WEEK
 from names import base_name, id_sort, title_year
 import upstream
 import state
@@ -183,7 +183,7 @@ def title_details(kind, key):
 
 def unreachable_list():
     """Titles in the library the source failed to deliver, with the reason and how often the
-    lookup failed (spread over days: 6 h, 12 h, 18 h ... apart). For scripts, not shown in the UI."""
+    lookup failed (6 h, 12 h, 18 h, then daily apart). For scripts, not shown in the UI."""
     with state.S.lock:
         bad = {k: v for k, v in state.S.failures.items() if k not in state.S.sizes}
         inlib = {f["key"] for f in state.S.files.values()}
@@ -560,7 +560,7 @@ def file_counts():
             fail = failures.get(k)
             if fail:
                 failed += 1
-                due = fail[0] + min(6 * 3600 * fail[1], 7 * 86400)
+                due = fail[0] + retry_after(fail[1])
                 next_retry = due if next_retry is None else min(next_retry, due)
     out = {"total": len(files), "visible": len(visible), "known": known, "failed": failed,
            "bytes": total_bytes, "next_retry": next_retry}

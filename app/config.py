@@ -384,3 +384,9 @@ WEEK = 7 * 86400
 
 
 KEEP_UNUSED = 30 * 86400  # sizes the catalog no longer uses are kept this long
+
+
+def retry_after(fails):
+    """Seconds until a failed size lookup is tried again: 6 h more per failure, at most a day,
+    so a title the source repaired comes back within about a day."""
+    return min(6 * 3600 * fails, 86400)

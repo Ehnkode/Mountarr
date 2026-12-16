@@ -585,6 +585,12 @@ class PruneUnused(unittest.TestCase):
         self.assertEqual(S.sizes, {"m1": 5})
 
 
+class RetryAfter(unittest.TestCase):
+    def test_six_hours_more_per_failure_at_most_a_day(self):
+        h = 3600
+        self.assertEqual([config.retry_after(n) // h for n in (1, 2, 3, 4, 5, 50)], [6, 12, 18, 24, 24, 24])
+
+
 class PlexTrash(unittest.TestCase):
     def run_tick(self, trashed, total=1000, mounted_since=None, refreshing=False, sent_ago=2000):
         calls = []

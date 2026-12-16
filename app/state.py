@@ -9,7 +9,7 @@ import urllib.parse
 import urllib.request
 from collections import deque
 
-from config import APP_NAME, C, dlog, KEEP_UNUSED, log, USER_AGENT
+from config import APP_NAME, C, dlog, KEEP_UNUSED, log, retry_after, USER_AGENT
 from names import base_name, id_sort, title_year, tmdb_tag, version_label
 import upstream
 import mount
@@ -414,7 +414,7 @@ class State:
                 if k in sizes or k in self.in_flight:
                     continue
                 fail = self.failures.get(k)
-                if fail and now - fail[0] < min(6 * 3600 * fail[1], 7 * 86400):
+                if fail and now - fail[0] < retry_after(fail[1]):
                     continue
                 (first if f["prio"] else rest).append(f)  # explicitly picked titles first
             pending = deque(first + rest)
