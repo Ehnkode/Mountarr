@@ -676,6 +676,15 @@
             <label class="sr"><span class="l"><b>Check for updates</b><small>Asks GitHub twice a day. Nothing about you is sent</small></span><span class="switch"><input type="checkbox" name="update_check"><i></i></span></label>
             <label class="sr"><span class="l"><b>Detailed log</b><small>Every read with its position and source</small></span><span class="switch"><input type="checkbox" name="debug"><i></i></span></label>
           </div>
+          <div class="sc" id="pw">
+            <div class="sc-h"><b>Web UI password</b></div>
+            <div class="sr ro" id="pw-env" style="display:none"><span class="l"><b>Password</b></span><span class="v dim">Set by UI_PASSWORD</span></div>
+            <div id="pw-form">
+              <label class="sr"><span class="l"><b>Current password</b></span><input type="password" id="pw-old" autocomplete="current-password"></label>
+              <label class="sr"><span class="l"><b>New password</b><small>At least 8 characters. Other logins end</small></span><input type="password" id="pw-new" autocomplete="new-password" minlength="8"></label>
+              <div class="sr"><span class="l"></span><button type="button" class="btn sm" id="pw-go">Change password</button></div>
+            </div>
+          </div>
           <div class="sc" id="ro2"></div>
         </div>
 
@@ -1547,8 +1556,8 @@ async function loadSettings() {
     hc.enabled && hc.hit_rate != null && ['Reads answered from the cache', Math.round(hc.hit_rate * 100) + '%'],
     hc.full_size && ['Whole library would need', 'about ' + gb(hc.full_size, true)],
     hc.disk_free != null && ['Free on this disk', gb(hc.disk_free) + ', at least 10 GB always stay free']]);
+  $('#pw-env').style.display = r.ui_password_env ? '' : 'none'; $('#pw-form').hidden = !!r.ui_password_env;
   $('#ro2').innerHTML = '<div class="sc-h"><b>About</b></div>' + kv([['Version', r.version], ['Data folder', r.data_dir],
-    ['UI password', r.ui_password_set ? 'set' : 'not set (UI_PASSWORD)', !r.ui_password_set],
     ['File tree token', r.auth_token_set ? 'set' : 'not set (AUTH_TOKEN)', !r.auth_token_set]]);
 }
 $('#sform').addEventListener('input', () => { $('#savebar').classList.add('show'); $('#savemsg').textContent = 'Unsaved changes'; });
@@ -1619,6 +1628,20 @@ $('#pi-ok').addEventListener('click', async () => {
     piShow(false); piMsg('Finds the server and the mount path');
     toast('Plex connected'); await loadSettings();
   } catch (e) { toast('Error: ' + e.message); }
+});
+
+// ---------- web UI password ----------
+$('#pw-form').addEventListener('input', e => e.stopPropagation());  // not part of the settings form
+$('#pw-form').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); $('#pw-go').click(); } });
+$('#pw-go').addEventListener('click', async () => {
+  const cur = $('#pw-old').value, pw = $('#pw-new').value;
+  if (!cur || !pw) { toast('Enter both passwords'); return; }
+  if (pw.length < 8) { toast('At least 8 characters'); return; }
+  const r = await fetch('/api/change_password', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                                 body: JSON.stringify({current: cur, password: pw})});
+  if (!r.ok) { toast('Error: ' + ((await r.text()).trim() || r.status)); return; }
+  $('#pw-old').value = $('#pw-new').value = '';
+  toast('Password changed');
 });
 
 $('#logout').addEventListener('click', async () => {

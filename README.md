@@ -112,7 +112,7 @@ Most settings live in the web UI. Saved UI settings take precedence over environ
 |---|---|---|
 | `XTREAM_URL` | `http://127.0.0.1:9191` | Xtream / Dispatcharr base URL |
 | `XTREAM_USER`, `XTREAM_PASS` | | Xtream credentials |
-| `UI_PASSWORD` | | Password of the web UI. Without it the web UI asks for one on the first visit (stored hashed in `/data/auth.json`; delete that file and restart to set a new one). Scripts can use basic auth with any user name. |
+| `UI_PASSWORD` | | Password of the web UI. Without it the web UI asks for one on the first visit (stored hashed in `/data/auth.json`). Change it in Settings › General; forgotten: delete that file and restart. Scripts can use basic auth with any user name. |
 | `AUTH_TOKEN` | | If set, the file tree is served only under `/<token>/` |
 | `PORT` | `8899` | HTTP port |
 | `MOVIES_DIR_NAME` / `SERIES_DIR_NAME` | `Movies` / `TV Shows` | Top-level folder names |
@@ -176,7 +176,7 @@ Plex / Jellyfin ──read──▶ rclone mount (in Mountarr) ──HTTP──�
 - **Request volume:** each file's size is looked up once, paced over hours. If your source limits requests, keep the defaults.
 - **Tested with Dispatcharr.** Other Xtream Codes servers should work too, if not please open an issue with the log.
 - **Patchy source data:** a broken entry in the source's lists is skipped instead of stopping the catalog, and missing episode numbers, odd ratings or dates are read as well as they can be.
-- **Web UI password:** set on the first visit or with `UI_PASSWORD`. Open the port to the internet only behind a reverse proxy with HTTPS; set `AUTH_TOKEN` too, the file tree has no password.
+- **Web UI password:** set on the first visit or with `UI_PASSWORD`, changed in Settings › General. Open the port to the internet only behind a reverse proxy with HTTPS; set `AUTH_TOKEN` too, the file tree has no password.
 
 </details>
 
@@ -186,6 +186,26 @@ Plex / Jellyfin ──read──▶ rclone mount (in Mountarr) ──HTTP──�
 python -m unittest discover -s tests -v   # spins up a fake Xtream server, no network needed
 python app/main.py                        # with XTREAM_* env vars and DATA_DIR=./data
 ```
+
+| File | Contents |
+| --- | --- |
+| `main.py` | Start: settings, background threads, server |
+| `config.py` | Environment variables, settings.json, JSON files, log |
+| `names.py` | Titles, years, TMDB tags, version labels |
+| `upstream.py` | Requests to the Xtream source, size probes |
+| `state.py` | Catalog in memory, file tree, sizes, connection budget, watchlist |
+| `store.py` | Saved state in SQLite (`state.db`), takes over an old `state.json` |
+| `catalog.py` | Loading the catalog from the source |
+| `mount.py` | Built-in rclone mount |
+| `hcache.py` | Header cache on disk |
+| `activity.py` | Who is playing or scanning what |
+| `warmup.py` | Cache warm-up |
+| `strm.py` | .strm / .nfo export |
+| `mediaserver.py` | Plex and Jellyfin / Emby: sign-in, scans, trash, update check |
+| `colls.py` | Collections in Plex and Jellyfin / Emby |
+| `workers.py` | Background loops |
+| `api.py` | JSON API of the web UI |
+| `web.py` | HTTP server: file tree, streaming, sign-in |
 
 ## Support
 

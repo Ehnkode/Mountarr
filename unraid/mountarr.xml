@@ -21,6 +21,13 @@ Mounts the tree itself: map /mnt/addons/mountarr into Plex as /mountarr (Read On
   <Icon>https://raw.githubusercontent.com/Ehnkode/Mountarr/main/docs/logo.png</Icon>
   <Requires>Nothing extra: rclone is built in. In Plex/Jellyfin/Emby add the path /mnt/addons/mountarr as /mountarr with access mode Read Only - Slave.</Requires>
   <Changes>
+### 1.9.0
+- Saved state in SQLite (state.db): each save writes only what changed instead of the whole catalog. state.json is taken over on the first start and left in place, so going back to an older version still works
+- Code split into modules, no change in behaviour
+- Change the web UI password in Settings › General: current and new password, every other login ends. With UI_PASSWORD it stays read-only there
+- Unreachable titles are tried again after 6, 12 and 18 hours and then daily instead of up to a week apart, so a title the source repaired comes back within about a day
+- Overload pause: titles the source clearly refuses or no longer has (404, 410, 401, 403, empty file) no longer trigger it. Retry now gives every title a second chance again
+
 ### 1.8.2
 - Sign in with Plex (Settings › Media servers): Mountarr finds your own servers, tries their addresses and suggests the mount path from your Plex libraries. Entering URL and token by hand still works
 - Plex: new titles show up right away, Mountarr now scans just the new folders instead of the whole library

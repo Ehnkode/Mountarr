@@ -1,15 +1,28 @@
 """Unit tests for pure helpers of the app. Run: python -m unittest -v"""
-import importlib.util
+import errno
 import os
 import shutil
+import sys
 import tempfile
 import time
 import unittest
 
-APP = os.path.join(os.path.dirname(__file__), "..", "app", "main.py")
-spec = importlib.util.spec_from_file_location("mountarr_main", APP)
-M = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(M)
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
+import activity  # noqa: E402
+import api  # noqa: E402
+import catalog  # noqa: E402
+import config  # noqa: E402
+import hcache  # noqa: E402
+import mediaserver  # noqa: E402
+import mount  # noqa: E402
+import names  # noqa: E402
+import state  # noqa: E402
+import store  # noqa: E402
+import strm  # noqa: E402
+import upstream  # noqa: E402
+import warmup  # noqa: E402
+import web  # noqa: E402
+import workers  # noqa: E402
 
 
 def el(eid, payload):
@@ -38,68 +51,68 @@ class TestIndexStart(unittest.TestCase):
     def test_mkv_cues_at_the_end(self):
         pos = self.SIZE - 300_000 - 100
         head, seg = mkv([(b"\x15\x49\xa9\x66", 200), (b"\x1c\x53\xbb\x6b", pos)], self.SIZE)
-        self.assertEqual(M.index_start(head, self.SIZE), seg + pos)
+        self.assertEqual(hcache.index_start(head, self.SIZE), seg + pos)
 
     def test_mkv_tags_behind_cues_count_from_the_first(self):
         cues, tags = self.SIZE - 500_000, self.SIZE - 20_000
         head, seg = mkv([(b"\x12\x54\xc3\x67", tags), (b"\x1c\x53\xbb\x6b", cues)], self.SIZE)
-        self.assertEqual(M.index_start(head, self.SIZE), seg + cues)
+        self.assertEqual(hcache.index_start(head, self.SIZE), seg + cues)
 
     def test_mkv_attachments_at_the_end_count_too(self):
         cues, cover = self.SIZE - 400_000, self.SIZE - 1_600_000  # e.g. a cover picture behind the cues
         head, seg = mkv([(b"\x1c\x53\xbb\x6b", cues), (b"\x19\x41\xa4\x69", cover)], self.SIZE)
-        self.assertEqual(M.index_start(head, self.SIZE), seg + cover)
+        self.assertEqual(hcache.index_start(head, self.SIZE), seg + cover)
 
     def test_mkv_cues_in_front_or_missing_is_unknown(self):
         head, _ = mkv([(b"\x1c\x53\xbb\x6b", 4000)], self.SIZE)
-        self.assertIsNone(M.index_start(head, self.SIZE))
+        self.assertIsNone(hcache.index_start(head, self.SIZE))
         head, _ = mkv([(b"\x15\x49\xa9\x66", 200)], self.SIZE)
-        self.assertIsNone(M.index_start(head, self.SIZE))
+        self.assertIsNone(hcache.index_start(head, self.SIZE))
 
     def test_mp4(self):
         front = atom(b"ftyp", 24) + b"\x00" * 16 + atom(b"moov", 5000) + b"\x00" * 4992
-        self.assertEqual(M.index_start(front, self.SIZE), self.SIZE)  # nothing needed at the end
+        self.assertEqual(hcache.index_start(front, self.SIZE), self.SIZE)  # nothing needed at the end
         mdat = self.SIZE - 24 - 1_000_000
         back = atom(b"ftyp", 24) + b"\x00" * 16 + atom(b"mdat", mdat) + b"\x00" * 100
-        self.assertEqual(M.index_start(back, self.SIZE), 24 + mdat)
+        self.assertEqual(hcache.index_start(back, self.SIZE), 24 + mdat)
 
     def test_unknown_and_broken(self):
-        self.assertIsNone(M.index_start(b"RIFF" + b"\x00" * 100, self.SIZE))
-        self.assertIsNone(M.index_start(b"\x1a\x45\xdf\xa3\x00", self.SIZE))
+        self.assertIsNone(hcache.index_start(b"RIFF" + b"\x00" * 100, self.SIZE))
+        self.assertIsNone(hcache.index_start(b"\x1a\x45\xdf\xa3\x00", self.SIZE))
         head, _ = mkv([(b"\x1c\x53\xbb\x6b", self.SIZE - 1000)], self.SIZE)
-        self.assertIsNone(M.index_start(head[:40], self.SIZE))  # cut off inside the SeekHead
+        self.assertIsNone(hcache.index_start(head[:40], self.SIZE))  # cut off inside the SeekHead
 
 
 class TestMakeRoom(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
-        M.C.data_dir, M.C.header_cache_gb = self.dir, 1
-        M.HC.__init__()
-        M.HC.load()
+        config.C.data_dir, config.C.header_cache_gb = self.dir, 1
+        hcache.HC.__init__()
+        hcache.HC.load()
 
     def tearDown(self):
         shutil.rmtree(self.dir, ignore_errors=True)
 
     def test_only_lower_ranked_unread_parts_make_way(self):
         f = {"mtime": time.time() - 86400}
-        M.HC.put("read.part", b"x" * 1000)                                  # really read
-        M.HC.put("low.part", b"x" * 1000, M.Warmup.stamp(5, f))             # warmed, low rank
-        M.HC.put("mid.part", b"x" * 1000, M.Warmup.stamp(3, f))             # warmed, higher rank
-        budget = M.HC.total
+        hcache.HC.put("read.part", b"x" * 1000)                                  # really read
+        hcache.HC.put("low.part", b"x" * 1000, warmup.Warmup.stamp(5, f))             # warmed, low rank
+        hcache.HC.put("mid.part", b"x" * 1000, warmup.Warmup.stamp(3, f))             # warmed, higher rank
+        budget = hcache.HC.total
         # a rank-4 part may push out the rank-5 one, not the rank-3 one or what was read
-        self.assertTrue(M.HC.make_room(1000, M.Warmup.stamp(4, f), budget))
-        self.assertEqual(set(M.HC.index), {"read.part", "mid.part"})
-        self.assertFalse(M.HC.make_room(1000, M.Warmup.stamp(4, f), budget - 1000))
-        self.assertEqual(set(M.HC.index), {"read.part", "mid.part"})
+        self.assertTrue(hcache.HC.make_room(1000, warmup.Warmup.stamp(4, f), budget))
+        self.assertEqual(set(hcache.HC.index), {"read.part", "mid.part"})
+        self.assertFalse(hcache.HC.make_room(1000, warmup.Warmup.stamp(4, f), budget - 1000))
+        self.assertEqual(set(hcache.HC.index), {"read.part", "mid.part"})
         # a part of a really read file never pushes out what was read
-        self.assertTrue(M.HC.make_room(1000, time.time(), budget - 1000))
-        self.assertEqual(set(M.HC.index), {"read.part"})
+        self.assertTrue(hcache.HC.make_room(1000, time.time(), budget - 1000))
+        self.assertEqual(set(hcache.HC.index), {"read.part"})
 
     def test_stamps_rank_and_age(self):
         new, old = {"mtime": time.time()}, {"mtime": time.time() - 400 * 86400}
-        self.assertGreater(M.Warmup.stamp(1, old), M.Warmup.stamp(2, new))
-        self.assertGreater(M.Warmup.stamp(5, new), M.Warmup.stamp(5, old))
-        self.assertLess(M.Warmup.stamp(1, new), M.WARM_BASE)
+        self.assertGreater(warmup.Warmup.stamp(1, old), warmup.Warmup.stamp(2, new))
+        self.assertGreater(warmup.Warmup.stamp(5, new), warmup.Warmup.stamp(5, old))
+        self.assertLess(warmup.Warmup.stamp(1, new), hcache.WARM_BASE)
 
 
 class TestFullDisk(unittest.TestCase):
@@ -109,36 +122,36 @@ class TestFullDisk(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
         self.path = os.path.join(self.dir, "settings.json")
-        self.open = M.os.open
+        self.open = os.open
 
     def tearDown(self):
-        M.os.open = self.open
+        os.open = self.open
         shutil.rmtree(self.dir, ignore_errors=True)
 
     def refuse_new(self, path, flags, *a):
         if flags & os.O_CREAT:
-            raise OSError(M.errno.ENOSPC, "No space left on device")
+            raise OSError(errno.ENOSPC, "No space left on device")
         return self.open(path, flags, *a)
 
     def test_rewrites_the_existing_file_in_place(self):
-        M.write_json(self.path, {"a": "long old value"}, backup=True)
-        M.os.open = self.refuse_new
-        M.write_json(self.path, {"a": 1}, backup=True)
-        self.assertEqual(M.read_json(self.path), {"a": 1})
+        config.write_json(self.path, {"a": "long old value"}, backup=True)
+        os.open = self.refuse_new
+        config.write_json(self.path, {"a": 1}, backup=True)
+        self.assertEqual(config.read_json(self.path), {"a": 1})
         self.assertEqual(os.listdir(self.dir), ["settings.json"])
 
     def test_clear_message_when_there_is_no_file_yet(self):
-        M.os.open = self.refuse_new
+        os.open = self.refuse_new
         with self.assertRaises(OSError):
-            M.write_json(self.path, {"a": 1})
+            config.write_json(self.path, {"a": 1})
         self.assertEqual(os.listdir(self.dir), [])
-        data_dir = M.C.data_dir
+        data_dir = config.C.data_dir
         try:
-            M.C.data_dir = self.dir
-            with self.assertRaises(M.Refused):
-                M.save_settings()
+            config.C.data_dir = self.dir
+            with self.assertRaises(config.Refused):
+                config.save_settings()
         finally:
-            M.C.data_dir = data_dir
+            config.C.data_dir = data_dir
 
 
 class TestMountRefresh(unittest.TestCase):
@@ -151,27 +164,27 @@ class TestMountRefresh(unittest.TestCase):
             return None
 
     def setUp(self):
-        self.saved = (M.C.mode, M.C.excluded_titles, M.C.enable_series, M.C.strm_enabled,
-                      M.C.list_unknown_size, M.M.proc, M.M.state, M.M.rc)
-        M.C.mode, M.C.excluded_titles, M.C.enable_series, M.C.strm_enabled = "all", [], False, False
-        M.C.list_unknown_size = False
-        M.M.proc, M.M.state, M.M.rc = self.Proc(), "mounted", (1, "pw")
+        self.saved = (config.C.mode, config.C.excluded_titles, config.C.enable_series, config.C.strm_enabled,
+                      config.C.list_unknown_size, mount.M.proc, mount.M.state, mount.M.rc)
+        config.C.mode, config.C.excluded_titles, config.C.enable_series, config.C.strm_enabled = "all", [], False, False
+        config.C.list_unknown_size = False
+        mount.M.proc, mount.M.state, mount.M.rc = self.Proc(), "mounted", (1, "pw")
         self.calls = []
-        M.M._rc_call = lambda params: self.calls.append(params) or {v: "OK" for v in params.values()}
-        self.s = M.State()
+        mount.M._rc_call = lambda params: self.calls.append(params) or {v: "OK" for v in params.values()}
+        self.s = state.State()
         self.s.movies = [{"id": 1, "name": "Alpha", "year": "2020", "ext": "mkv"},
                          {"id": 2, "name": "Beta", "year": "2021", "ext": "mkv"}]
         self.s.sizes = {"m1": 10, "m2": 20}
         self.s.rebuild(initial=True)
 
     def tearDown(self):
-        vars(M.M).pop("_rc_call", None)
-        (M.C.mode, M.C.excluded_titles, M.C.enable_series, M.C.strm_enabled,
-         M.C.list_unknown_size, M.M.proc, M.M.state, M.M.rc) = self.saved
+        vars(mount.M).pop("_rc_call", None)
+        (config.C.mode, config.C.excluded_titles, config.C.enable_series, config.C.strm_enabled,
+         config.C.list_unknown_size, mount.M.proc, mount.M.state, mount.M.rc) = self.saved
 
     def refreshed(self):
         for _ in range(200):
-            if not M.M.refreshing:
+            if not mount.M.refreshing:
                 break
             time.sleep(0.01)
         calls, self.calls[:] = list(self.calls), []
@@ -179,14 +192,14 @@ class TestMountRefresh(unittest.TestCase):
 
     def test_exclude_and_include_again_read_the_folder_again(self):
         self.assertEqual(self.refreshed(), [])  # nothing to read again at start
-        M.C.excluded_titles = ["m:beta (2021)"]
+        config.C.excluded_titles = ["m:beta (2021)"]
         self.s.rebuild()
-        self.assertNotIn("Beta (2021)", self.s.tree[M.C.movies_dir])
-        self.assertEqual(self.refreshed(), [{"dir": M.C.movies_dir}])
-        M.C.excluded_titles = []
+        self.assertNotIn("Beta (2021)", self.s.tree[config.C.movies_dir])
+        self.assertEqual(self.refreshed(), [{"dir": config.C.movies_dir}])
+        config.C.excluded_titles = []
         self.s.rebuild()
-        self.assertIn("Beta (2021)", self.s.tree[M.C.movies_dir])
-        self.assertEqual(self.refreshed(), [{"dir": M.C.movies_dir}])
+        self.assertIn("Beta (2021)", self.s.tree[config.C.movies_dir])
+        self.assertEqual(self.refreshed(), [{"dir": config.C.movies_dir}])
 
     def test_new_title_reads_its_parent_unchanged_tree_nothing(self):
         self.s.rebuild()
@@ -196,18 +209,18 @@ class TestMountRefresh(unittest.TestCase):
         self.assertEqual(self.refreshed(), [])  # size unknown yet: not listed, nothing changed
         self.s.sizes["m3"] = 30
         self.s.rebuild()
-        self.assertEqual(self.refreshed(), [{"dir": M.C.movies_dir}])  # the new folder itself is not cached
+        self.assertEqual(self.refreshed(), [{"dir": config.C.movies_dir}])  # the new folder itself is not cached
 
     def test_new_top_folder_reads_the_top_parents_first(self):
-        M.C.enable_series = True
+        config.C.enable_series = True
         self.s.rebuild()
         self.assertEqual(self.refreshed(), [{}])  # the top folder is the call without a name
-        M.M.refresh(["b/c", "", "a"])
+        mount.M.refresh(["b/c", "", "a"])
         self.assertEqual(self.refreshed(), [{}, {"dir": "a", "dir2": "b/c"}])
 
     def test_only_a_running_builtin_mount(self):
-        M.M.state = "external"
-        M.C.excluded_titles = ["m:beta (2021)"]
+        mount.M.state = "external"
+        config.C.excluded_titles = ["m:beta (2021)"]
         self.s.rebuild()
         self.assertEqual(self.refreshed(), [])
 
@@ -216,20 +229,20 @@ class TestSlotWait(unittest.TestCase):
     made Plex's scanner skip the whole show), but stops waiting once the reader has gone."""
 
     def setUp(self):
-        self.saved, M.S.slots = M.S.slots, M.Slots(1)
-        self.assertTrue(M.S.slots.acquire_stream(0))  # the only connection is busy
+        self.saved, state.S.slots = state.S.slots, state.Slots(1)
+        self.assertTrue(state.S.slots.acquire_stream(0))  # the only connection is busy
 
     def tearDown(self):
-        M.S.slots = self.saved
+        state.S.slots = self.saved
 
     def reader(self, gone):
-        h = M.Handler.__new__(M.Handler)
+        h = web.Handler.__new__(web.Handler)
         h.client_gone = lambda wait: gone
         return h
 
     def test_waits_for_a_free_connection(self):
         import threading
-        threading.Timer(1.5, M.S.slots.release_stream).start()
+        threading.Timer(1.5, state.S.slots.release_stream).start()
         self.assertTrue(self.reader(False).wait_slot(5))
 
     def test_gives_up_when_the_reader_left(self):
@@ -247,11 +260,11 @@ class TestPlaybackOrAnalysis(unittest.TestCase):
     ask, when the file is read for minutes."""
 
     def setUp(self):
-        self.act = M.Activity()
+        self.act = activity.Activity()
         self.saw = []
-        self.orig = M.WARM.saw_play
-        M.WARM.saw_play = self.saw.append
-        self.addCleanup(setattr, M.WARM, "saw_play", self.orig)
+        self.orig = warmup.WARM.saw_play
+        warmup.WARM.saw_play = self.saw.append
+        self.addCleanup(setattr, warmup.WARM, "saw_play", self.orig)
 
     def read(self, seconds, played, n=32 * 1024 * 1024):
         self.act.played = lambda path: played
@@ -295,14 +308,72 @@ class TestMediaStem(unittest.TestCase):
     """What a media server says it plays matches the file Mountarr serves, also through .strm files."""
 
     def test_same_file(self):
-        mine = M.media_stem("Movies/A Film (2020) {tmdb-1}/A Film (2020) {tmdb-1}.mkv")
+        mine = hcache.media_stem("Movies/A Film (2020) {tmdb-1}/A Film (2020) {tmdb-1}.mkv")
         for theirs in ("/x/Movies/A Film (2020) {tmdb-1}/A Film (2020) {tmdb-1}.mkv",
                        "/strm/Movies/A Film (2020) {tmdb-1}/A Film (2020) {tmdb-1}.strm",
                        "http://10.0.0.2:8899/tok/Movies/A%20Film%20(2020)%20%7Btmdb-1%7D/A%20Film%20(2020)%20%7Btmdb-1%7D.mkv?x=1",
                        "D:\\Media\\A Film (2020) {tmdb-1}\\A Film (2020) {tmdb-1}.mkv"):
-            self.assertEqual(M.media_stem(theirs), mine, theirs)
-        self.assertNotEqual(M.media_stem("/x/Movies/B (2021)/B (2021).mkv"), mine)
-        self.assertEqual(M.media_stem(None), "")
+            self.assertEqual(hcache.media_stem(theirs), mine, theirs)
+        self.assertNotEqual(hcache.media_stem("/x/Movies/B (2021)/B (2021).mkv"), mine)
+        self.assertEqual(hcache.media_stem(None), "")
+
+
+class TestStore(unittest.TestCase):
+    STATE = {"version": 2, "movies": [{"stream_id": 1, "name": "A"}], "series": [], "last_catalog": 5.0,
+             "sizes": {"1": 1000, "p:Movies/A/A.mkv": 1000}, "series_info": {}, "failures": {"9": [1, 2]},
+             "fail_reason": {}, "gone": {}, "unused": {}, "categories": {}, "cat_changes": {}}
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.saved_dir, config.C.data_dir = config.C.data_dir, self.dir
+        self.st = store.Store()
+
+    def tearDown(self):
+        config.C.data_dir = self.saved_dir
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def test_round_trip_writes_only_changes(self):
+        self.st.save(self.STATE)
+        d = dict(self.STATE, sizes={"1": 1000, "2": 2000}, failures={})
+        self.st.save(d)
+        self.assertEqual(self.st.written, 3)  # size 2 new, size p:... and failure 9 gone
+        self.st.save(d)
+        self.assertEqual(self.st.written, 0)
+        self.assertEqual(store.Store().load(), d)
+
+    def test_state_json_is_taken_over_and_kept(self):
+        config.write_json(config.C.state_file, self.STATE)
+        self.assertEqual(self.st.load(), self.STATE)
+        self.assertTrue(os.path.isfile(config.C.state_file))
+        self.assertEqual(store.Store().load(), self.STATE)
+
+    def test_copied_state_json_is_not_taken_over_again(self):
+        config.write_json(config.C.state_file, self.STATE)
+        self.st.load()
+        self.st.save(dict(self.STATE, last_catalog=7.0))
+        t = time.time() + 10
+        os.utime(config.C.state_file, (t, t))  # e.g. appdata copied without keeping the times
+        self.assertEqual(store.Store().load()["last_catalog"], 7.0)
+
+    def test_state_json_of_a_downgrade_wins(self):
+        config.write_json(config.C.state_file, self.STATE)
+        self.st.load()
+        self.st.save(dict(self.STATE, sizes={"1": 1, "old": 2}))
+        newer = dict(self.STATE, last_catalog=9.0)
+        config.write_json(config.C.state_file, newer)
+        self.assertEqual(self.st.load(), newer)
+        self.assertEqual(store.Store().load(), newer)  # the old size entry is gone, not merged
+
+    def test_broken_db_falls_back_to_state_json(self):
+        config.write_json(config.C.state_file, self.STATE)
+        with open(self.st.path, "wb") as f:
+            f.write(b"not a database" * 100)
+        self.assertEqual(self.st.load(), self.STATE)
+        self.assertTrue(os.path.isfile(self.st.path + ".broken"))
+
+    def test_nothing_saved(self):
+        with self.assertRaises(FileNotFoundError):
+            self.st.load()
 
 
 class TestWriteJson(unittest.TestCase):
@@ -314,21 +385,21 @@ class TestWriteJson(unittest.TestCase):
         shutil.rmtree(self.dir, ignore_errors=True)
 
     def test_backup_used_when_file_is_broken(self):
-        M.write_json(self.path, {"n": 1}, backup=True)
-        M.write_json(self.path, {"n": 2}, backup=True)
-        self.assertEqual(M.read_json(self.path), {"n": 2})
+        config.write_json(self.path, {"n": 1}, backup=True)
+        config.write_json(self.path, {"n": 2}, backup=True)
+        self.assertEqual(config.read_json(self.path), {"n": 2})
         with open(self.path, "w") as f:
             f.write("")  # what a power cut during an unsynced write leaves behind
-        self.assertEqual(M.read_json(self.path), {"n": 1})
+        self.assertEqual(config.read_json(self.path), {"n": 1})
         os.remove(self.path)
-        self.assertEqual(M.read_json(self.path), {"n": 1})
+        self.assertEqual(config.read_json(self.path), {"n": 1})
 
     def test_missing_without_backup(self):
         with self.assertRaises(FileNotFoundError):
-            M.read_json(self.path)
+            config.read_json(self.path)
 
     def test_private_file(self):
-        M.write_json(self.path, {}, private=True)
+        config.write_json(self.path, {}, private=True)
         self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o600)
 
 
@@ -336,26 +407,26 @@ class TestQuietRequests(unittest.TestCase):
     """A media server's pass over the folders becomes one log line a minute, not one per request."""
 
     def test_summary_once_a_minute(self):
-        q = M._QuietRequests()
+        q = web._QuietRequests()
         self.assertFalse(q.count(None))  # file reads and errors keep their own line
         for _ in range(3):
             self.assertTrue(q.count("folders"))
         for _ in range(7):
             self.assertTrue(q.count("checks"))
         self.assertTrue(q.count("ui"))
-        n = len(M.LOG_BUFFER)
+        n = len(config.LOG_BUFFER)
         q.since -= 61
         q.count("ui")
-        lines = [t for _, t in list(M.LOG_BUFFER)[n:]]
+        lines = [t for _, t in list(config.LOG_BUFFER)[n:]]
         self.assertEqual(len(lines), 1)
         self.assertIn("3 folder listings, 7 file checks (HEAD)", lines[0])
         q.count("ui")
-        self.assertEqual(len(M.LOG_BUFFER), n + 1)
+        self.assertEqual(len(config.LOG_BUFFER), n + 1)
 
 
 class TestEpisodeNames(unittest.TestCase):
     def test_name_without_show_and_number(self):
-        n = M.episode_name
+        n = api.episode_name
         self.assertEqual(n("#CoupleChallenge – Das stärkste Team gewinnt - S01E01 - Folge 1",
                            "#CoupleChallenge – Das stärkste Team gewinnt"), "Folge 1")
         self.assertEqual(n("DE - My Show - S02E10 - The Visit", "My Show"), "The Visit")
@@ -367,7 +438,7 @@ class TestEpisodeNames(unittest.TestCase):
         self.assertEqual(n(None, "My Show"), "")
 
     def test_info_from_the_source(self):
-        info = M.episode_info({"1": [{"id": 7, "title": "A", "info": {"duration_secs": "2841", "air_date": "2020-12-08"}},
+        info = api.episode_info({"1": [{"id": 7, "title": "A", "info": {"duration_secs": "2841", "air_date": "2020-12-08"}},
                                      {"id": "8", "info": {"duration": "01:02:03", "releasedate": "soon"}},
                                      {"title": "no id"}],
                                "2": [{"id": "9", "info": []}]})
@@ -375,125 +446,125 @@ class TestEpisodeNames(unittest.TestCase):
         self.assertEqual((info["8"]["secs"], info["8"]["date"]), (3723, ""))
         self.assertEqual(info["9"]["secs"], 0)
         self.assertEqual(len(info), 3)
-        self.assertEqual(M.episode_info([{"id": 1, "title": "x"}])["1"]["title"], "x")
-        self.assertEqual(M.episode_info(None), {})
+        self.assertEqual(api.episode_info([{"id": 1, "title": "x"}])["1"]["title"], "x")
+        self.assertEqual(api.episode_info(None), {})
 
 
 class TestPatchySourceData(unittest.TestCase):
     """What a provider without Dispatcharr in front often sends."""
 
     def test_extension(self):
-        self.assertEqual(M.ext_of("mkv?token=abc"), "mkv")
-        self.assertEqual(M.ext_of(".MKV"), "mkv")
-        self.assertEqual(M.ext_of(None), "mp4")
-        self.assertEqual(M.ext_of(""), "mp4")
+        self.assertEqual(names.ext_of("mkv?token=abc"), "mkv")
+        self.assertEqual(names.ext_of(".MKV"), "mkv")
+        self.assertEqual(names.ext_of(None), "mp4")
+        self.assertEqual(names.ext_of(""), "mp4")
 
     def test_rating(self):
-        self.assertEqual(M.rating_of("8,5"), 8.5)
-        self.assertEqual(M.rating_of("85"), 8.5)
-        self.assertEqual(M.rating_of("", 4.6), 9.2)
-        self.assertEqual(M.rating_of("7.4", 2), 7.4)
-        self.assertIsNone(M.rating_of("0"))
-        self.assertIsNone(M.rating_of("N/A", None))
+        self.assertEqual(names.rating_of("8,5"), 8.5)
+        self.assertEqual(names.rating_of("85"), 8.5)
+        self.assertEqual(names.rating_of("", 4.6), 9.2)
+        self.assertEqual(names.rating_of("7.4", 2), 7.4)
+        self.assertIsNone(names.rating_of("0"))
+        self.assertIsNone(names.rating_of("N/A", None))
 
     def test_dates(self):
-        self.assertEqual(M.to_ts("1700000000"), 1700000000)
-        self.assertEqual(M.to_ts("2023-11-14 22:13:20"), 1700000000 - 20)
-        self.assertEqual(M.to_ts("2023-11-14"), 1699920000)
-        self.assertIsNone(M.to_ts(str(int(time.time()) + 10 * 365 * 86400)))  # years ahead: unknown
-        self.assertIsNone(M.to_ts("gestern"))
-        self.assertLessEqual(M.to_ts(int(time.time()) + 600), time.time())
+        self.assertEqual(names.to_ts("1700000000"), 1700000000)
+        self.assertEqual(names.to_ts("2023-11-14 22:13:20"), 1700000000 - 20)
+        self.assertEqual(names.to_ts("2023-11-14"), 1699920000)
+        self.assertIsNone(names.to_ts(str(int(time.time()) + 10 * 365 * 86400)))  # years ahead: unknown
+        self.assertIsNone(names.to_ts("gestern"))
+        self.assertLessEqual(names.to_ts(int(time.time()) + 600), time.time())
 
     def test_numbers(self):
-        self.assertEqual([M.num_of(v) for v in (3, "3", "E03", "1.0", "Staffel 2", "", None, -1)],
+        self.assertEqual([names.num_of(v) for v in (3, "3", "E03", "1.0", "Staffel 2", "", None, -1)],
                          [3, 3, 3, 1, 2, None, None, None])
 
     def test_long_and_empty_names(self):
-        title, _ = M.title_year("Ein sehr langer Titel " * 20 + "(2001)")
-        self.assertLessEqual(len(title.encode()), M.MAX_TITLE_BYTES)
-        title, _ = M.title_year("Ä" * 200)
-        self.assertLessEqual(len(title.encode()), M.MAX_TITLE_BYTES)
+        title, _ = names.title_year("Ein sehr langer Titel " * 20 + "(2001)")
+        self.assertLessEqual(len(title.encode()), names.MAX_TITLE_BYTES)
+        title, _ = names.title_year("Ä" * 200)
+        self.assertLessEqual(len(title.encode()), names.MAX_TITLE_BYTES)
         title.encode().decode()  # not cut inside a character
-        self.assertEqual(M.title_year(None), ("Unknown", None))
-        self.assertEqual(M.title_year("..."), ("Unknown", None))
+        self.assertEqual(names.title_year(None), ("Unknown", None))
+        self.assertEqual(names.title_year("..."), ("Unknown", None))
 
 
 class TestSafetyNets(unittest.TestCase):
     def test_shrink_guard(self):
-        old = M.C.shrink_percent
+        old = config.C.shrink_percent
         try:
-            M.C.shrink_percent = 20
-            self.assertFalse(M.shrank(0, 0))      # first catalog
-            self.assertFalse(M.shrank(100, 81))
-            self.assertTrue(M.shrank(100, 79))
-            self.assertTrue(M.shrank(5, 0))       # everything gone, however small
-            self.assertFalse(M.shrank(10, 3))     # small catalogs move a lot
-            self.assertFalse(M.shrank(100, 150))
-            M.C.shrink_percent = 0
-            self.assertFalse(M.shrank(100, 0))
+            config.C.shrink_percent = 20
+            self.assertFalse(catalog.shrank(0, 0))      # first catalog
+            self.assertFalse(catalog.shrank(100, 81))
+            self.assertTrue(catalog.shrank(100, 79))
+            self.assertTrue(catalog.shrank(5, 0))       # everything gone, however small
+            self.assertFalse(catalog.shrank(10, 3))     # small catalogs move a lot
+            self.assertFalse(catalog.shrank(100, 150))
+            config.C.shrink_percent = 0
+            self.assertFalse(catalog.shrank(100, 0))
         finally:
-            M.C.shrink_percent = old
+            config.C.shrink_percent = old
 
     def test_gaps(self):
         eps = [{"s": 1, "e": n} for n in (1, 2, 4, 7)] + [{"s": 2, "e": 1}, {"s": 0, "e": 5}]
-        self.assertEqual(M.gaps(eps), {1: [3, 5, 6]})
+        self.assertEqual(api.gaps(eps), {1: [3, 5, 6]})
 
     def test_reason_text(self):
-        self.assertEqual([M.reason_text(r) for r in ("HTTP 404", "HTTP 403", "HTTP 503", "timeout", "small", "", None)],
+        self.assertEqual([upstream.reason_text(r) for r in ("HTTP 404", "HTTP 403", "HTTP 503", "timeout", "small", "", None)],
                          ["not found (404)", "refused (403)", "server error (503)", "no answer", "empty file", "", ""])
 
     def test_nfo(self):
-        t = M.nfo_text("movie", {"name": "Tom & Jerry <Uncut> (1999)", "tmdb": "42", "img": "http://x/p.jpg?a=1&b=2"}, "movie")
+        t = strm.nfo_text("movie", {"name": "Tom & Jerry <Uncut> (1999)", "tmdb": "42", "img": "http://x/p.jpg?a=1&b=2"}, "movie")
         self.assertIn("<title>Tom &amp; Jerry Uncut</title>", t)
         self.assertIn("<year>1999</year>", t)
         self.assertIn('<uniqueid type="tmdb" default="true">42</uniqueid>', t)
         self.assertIn('<thumb aspect="poster">http://x/p.jpg?a=1&amp;b=2</thumb>', t)
-        self.assertIn(M.NFO_MARK, t)
-        t = M.nfo_text("tvshow", {"name": "Show", "tmdb": "0", "img": "/rel.jpg"}, "series")
+        self.assertIn(strm.NFO_MARK, t)
+        t = strm.nfo_text("tvshow", {"name": "Show", "tmdb": "0", "img": "/rel.jpg"}, "series")
         self.assertNotIn("uniqueid", t)
         self.assertNotIn("thumb", t)
 
     def test_address_from_the_web_ui(self):
-        saved = (M.C.strm_enabled, M.C.strm_base_url, M.C.strm_detected_url, M.C.data_dir)
+        saved = (config.C.strm_enabled, config.C.strm_base_url, config.C.strm_detected_url, config.C.data_dir)
         tmp = tempfile.mkdtemp()
         try:
-            M.C.strm_enabled, M.C.strm_base_url, M.C.strm_detected_url, M.C.data_dir = True, "", "", tmp
+            config.C.strm_enabled, config.C.strm_base_url, config.C.strm_detected_url, config.C.data_dir = True, "", "", tmp
             for host in ("localhost:8899", "127.0.0.1:8899", "[::1]:8899", "", "evil host/x"):
-                M.remember_address({"Host": host})
-                self.assertEqual(M.C.strm_detected_url, "", host)
-            M.remember_address({"Host": "nas.lan", "X-Forwarded-Proto": "https"})
-            self.assertEqual(M.C.strm_detected_url, "https://nas.lan")
-            M.remember_address({"Host": "other:1"})  # the first address stays
-            self.assertEqual(M.strm_base(), "https://nas.lan")
-            M.C.strm_base_url = "DIRECT"
-            self.assertEqual(M.strm_url("Movies/A.mkv", {"url": "http://src/movie/u/p/1.mkv"}), "http://src/movie/u/p/1.mkv")
-            M.C.strm_base_url = "http://10.0.0.2:8899"
-            self.assertEqual(M.strm_url("Movies/A B.mkv", {"url": ""}), "http://10.0.0.2:8899/Movies/A%20B.mkv")
+                strm.remember_address({"Host": host})
+                self.assertEqual(config.C.strm_detected_url, "", host)
+            strm.remember_address({"Host": "nas.lan", "X-Forwarded-Proto": "https"})
+            self.assertEqual(config.C.strm_detected_url, "https://nas.lan")
+            strm.remember_address({"Host": "other:1"})  # the first address stays
+            self.assertEqual(strm.strm_base(), "https://nas.lan")
+            config.C.strm_base_url = "DIRECT"
+            self.assertEqual(strm.strm_url("Movies/A.mkv", {"url": "http://src/movie/u/p/1.mkv"}), "http://src/movie/u/p/1.mkv")
+            config.C.strm_base_url = "http://10.0.0.2:8899"
+            self.assertEqual(strm.strm_url("Movies/A B.mkv", {"url": ""}), "http://10.0.0.2:8899/Movies/A%20B.mkv")
         finally:
-            M.C.strm_enabled, M.C.strm_base_url, M.C.strm_detected_url, M.C.data_dir = saved
+            config.C.strm_enabled, config.C.strm_base_url, config.C.strm_detected_url, config.C.data_dir = saved
             shutil.rmtree(tmp, ignore_errors=True)
 
 
 class GoneThisWeek(unittest.TestCase):
     def setUp(self):
-        self.S = M.State()
+        self.S = state.State()
 
     def test_dropped_titles_are_noted_by_title_not_id(self):
         old = [{"id": "1", "name": "Blue Harbor (2015)", "cat": "5"}, {"id": "2", "name": "Night Train (2017)", "cat": "5"}]
         new = [{"id": "9", "name": "Blue Harbor (2015)", "cat": "5"}]  # new id, same title
-        M.S, keep = self.S, M.S
+        state.S, keep = self.S, state.S
         try:
-            M.note_gone("movie", old, new)
+            catalog.note_gone("movie", old, new)
             self.assertEqual(list(self.S.gone), ["m:night train (2017)"])
-            M.note_gone("movie", new, old)  # back at the source
+            catalog.note_gone("movie", new, old)  # back at the source
             self.assertEqual(self.S.gone, {})
         finally:
-            M.S = keep
+            state.S = keep
 
 
 class PruneUnused(unittest.TestCase):
     def test_sizes_the_catalog_no_longer_uses_go_after_30_days(self):
-        S = M.State()
+        S = state.State()
         S.movies = [{"id": "1", "name": "A (2020)"}]
         S.series_info = {"7": {"eps": [{"id": "70", "s": 1, "e": 1}]}}
         S.files = {"Movies/A (2020)/A (2020).mkv": {"key": "m1"}}
@@ -509,10 +580,56 @@ class PruneUnused(unittest.TestCase):
         self.assertEqual((S.failures, S.fail_reason, S.unused), ({}, {}, {}))
 
     def test_nothing_goes_without_a_catalog(self):
-        S = M.State()
+        S = state.State()
         S.sizes = {"m1": 5}
         self.assertEqual(S.prune_unused(time.time() + 99 * 86400), 0)
         self.assertEqual(S.sizes, {"m1": 5})
+
+
+class OverloadBrake(unittest.TestCase):
+    def setUp(self):
+        self.keep, state.S = state.S, state.State()
+        workers._spared.clear()
+
+    def tearDown(self):
+        state.S = self.keep
+        workers._spared.clear()
+
+    def run_titles(self, reason, n=10):
+        streak, pause = [], False
+        for i in range(n):
+            f = {"key": f"m{i}"}
+            state.S.record_size(f["key"], None, reason)
+            pause = workers.note_lookup(streak, f, None, None, reason) or pause
+        return pause
+
+    def test_clear_answers_from_the_source_do_not_pause(self):
+        for reason in ("HTTP 404", "HTTP 410", "HTTP 403", "small"):
+            self.assertFalse(self.run_titles(reason, 25), reason)
+        self.assertEqual(len(state.S.failures), 25)  # the failures stand
+
+    def test_timeouts_pause_once_and_retry_the_titles(self):
+        self.assertTrue(self.run_titles("timeout"))
+        self.assertEqual(state.S.failures, {})
+        self.assertEqual(len(state.S.pending), 10)
+        self.assertFalse(self.run_titles("HTTP 502"))  # failed again: no second pause
+        self.assertEqual(len(state.S.failures), 10)
+
+    def test_a_clear_answer_ends_the_run(self):
+        streak = [({"key": f"x{i}"}, None) for i in range(9)]
+        self.assertFalse(workers.note_lookup(streak, {"key": "m1"}, None, None, "HTTP 404"))
+        self.assertEqual(streak, [])
+
+    def test_retry_now_gives_a_second_chance_again(self):
+        workers._spared.update({"m1", "m2"})
+        self.assertEqual(api.api_post("action", {"action": "retry_failed"}), {"ok": True})
+        self.assertEqual(workers._spared, set())
+
+
+class RetryAfter(unittest.TestCase):
+    def test_six_hours_more_per_failure_at_most_a_day(self):
+        h = 3600
+        self.assertEqual([config.retry_after(n) // h for n in (1, 2, 3, 4, 5, 50)], [6, 12, 18, 24, 24, 24])
 
 
 class PlexTrash(unittest.TestCase):
@@ -526,18 +643,18 @@ class PlexTrash(unittest.TestCase):
             if path.endswith("/all"):
                 return {"totalSize": trashed if q.get("trash") else total}
             return {}
-        saved = (M.plex_json, M.M.state, M.M.since, M.S, dict(M._trash))
+        saved = (mediaserver.plex_json, mount.M.state, mount.M.since, state.S, dict(mediaserver._trash))
         now = time.time()
-        M.plex_json, M.S = plex_json, M.State()
-        M.S.plex_sections = {M.C.movies_dir: "1"}
-        M.M.state, M.M.since = "mounted", mounted_since if mounted_since is not None else now - 9000
-        M._trash["scan"] = now - sent_ago
+        mediaserver.plex_json, state.S = plex_json, state.State()
+        state.S.plex_sections = {config.C.movies_dir: "1"}
+        mount.M.state, mount.M.since = "mounted", mounted_since if mounted_since is not None else now - 9000
+        mediaserver._trash["scan"] = now - sent_ago
         try:
-            M.plex_trash_tick()
-            return [c for c in calls if c[0] == "PUT"], M._trash["scan"]
+            mediaserver.plex_trash_tick()
+            return [c for c in calls if c[0] == "PUT"], mediaserver._trash["scan"]
         finally:
-            M.plex_json, M.M.state, M.M.since, M.S = saved[:4]
-            M._trash.update(saved[4])
+            mediaserver.plex_json, mount.M.state, mount.M.since, state.S = saved[:4]
+            mediaserver._trash.update(saved[4])
 
     def test_a_few_items_are_emptied_after_the_scan(self):
         puts, due = self.run_tick(3)
@@ -561,26 +678,26 @@ class PlexTrash(unittest.TestCase):
 class TestPlexScan(unittest.TestCase):
     def test_partial_scan_sends_folder_path(self):
         calls = []
-        orig, sections = M.plex_get, M.S.plex_sections
-        M.plex_get = lambda endpoint, **params: calls.append((endpoint, params)) or b""
-        M.S.plex_sections = {"Movies": "1"}
-        old = M.C.plex_library_path
-        M.C.plex_library_path = "/media"
+        orig, sections = mediaserver.plex_get, state.S.plex_sections
+        mediaserver.plex_get = lambda endpoint, **params: calls.append((endpoint, params)) or b""
+        state.S.plex_sections = {"Movies": "1"}
+        old = config.C.plex_library_path
+        config.C.plex_library_path = "/media"
         try:
-            self.assertTrue(M.plex_scan(["Movies/A (2020)"]))
+            self.assertTrue(mediaserver.plex_scan(["Movies/A (2020)"]))
         finally:
-            M.plex_get, M.S.plex_sections, M.C.plex_library_path = orig, sections, old
+            mediaserver.plex_get, state.S.plex_sections, config.C.plex_library_path = orig, sections, old
         self.assertEqual(calls, [("/library/sections/1/refresh", {"path": "/media/Movies/A (2020)"})])
 
 
 class PlexSuggestPath(unittest.TestCase):
     def test_parent_of_both_folders_wins(self):
         f = [("Movies", "/media/Movies"), ("VOD", "/mountarr/vod/Movies"), ("VOD TV", "/mountarr/vod/TV Shows/")]
-        self.assertEqual(M.plex_suggest_path(f), ("/mountarr/vod", ["VOD", "VOD TV"]))
+        self.assertEqual(mediaserver.plex_suggest_path(f), ("/mountarr/vod", ["VOD", "VOD TV"]))
 
     def test_vod_breaks_a_tie_and_windows_paths(self):
         f = [("A", "/data/Movies"), ("B", "\\\\nas\\mountarr\\vod\\Movies")]
-        self.assertEqual(M.plex_suggest_path(f), ("\\\\nas\\mountarr\\vod", ["B"]))
+        self.assertEqual(mediaserver.plex_suggest_path(f), ("\\\\nas\\mountarr\\vod", ["B"]))
 
     def test_nothing_found(self):
-        self.assertEqual(M.plex_suggest_path([("Music", "/music")]), (None, []))
+        self.assertEqual(mediaserver.plex_suggest_path([("Music", "/music")]), (None, []))
