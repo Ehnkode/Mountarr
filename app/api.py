@@ -472,6 +472,7 @@ def api_post(name, body):
         elif a == "retry_failed":
             with state.S.lock:
                 state.S.failures = {}
+            workers._spared.clear()  # a fresh start: every title gets its second chance again
             state._mark_changed()
         elif a in ("plex_scan", "scan"):
             if not C.scan_enabled:
@@ -501,6 +502,7 @@ def retry_title(key):
         keys = {k for k in keys if k in state.S.failures}
         for k in keys:
             state.S.failures.pop(k, None)
+        workers._spared.difference_update(keys)
         for f in state.S.files.values():
             if f["key"] in keys and f["key"] not in state.S.in_flight:
                 state.S.pending.appendleft(f)

@@ -77,6 +77,17 @@ def _note(e):
         _why.reason = type(getattr(e, "reason", e)).__name__
 
 
+def _what(e):
+    return f"HTTPError {e.code}" if isinstance(e, urllib.error.HTTPError) else type(e).__name__
+
+
+def title_answer(reason):
+    """True when a failed lookup got a clear answer about the title itself (not found, refused,
+    empty file): the source works, so the failure says nothing about an overload."""
+    m = re.fullmatch(r"HTTP (\d+)", reason or "")
+    return int(m.group(1)) in (401, 403, 404, 410) if m else reason in ("small", "nosize")
+
+
 def reason_text(r):
     """A failure reason as people (and a provider's support) read it."""
     m = re.fullmatch(r"HTTP (\d+)", r or "")
@@ -104,7 +115,7 @@ def probe_size(url, keep_head=None, used=None):
                         hcache.HC.put(keep_head(size), data, used)
                     return size
         except Exception as e:
-            dlog("Range GET failed:", type(e).__name__)
+            dlog("Range GET failed:", _what(e))
             _note(e)
             if isinstance(e, urllib.error.HTTPError) and e.code in BUSY_CODES:
                 raise UpstreamBusy(e.code)
@@ -116,7 +127,7 @@ def probe_size(url, keep_head=None, used=None):
             if cl and cl.isdigit() and int(cl) >= MIN_VALID_SIZE:
                 return int(cl)
     except Exception as e:
-        dlog("HEAD failed:", type(e).__name__)
+        dlog("HEAD failed:", _what(e))
         if unreachable(e):
             raise UpstreamDown(str(e))
     try:
@@ -132,7 +143,7 @@ def probe_size(url, keep_head=None, used=None):
     except Exception as e:
         # HTTP errors / timeouts usually affect only this title -> count as failure,
         # never block the whole queue on one broken file.
-        dlog("Range GET failed:", type(e).__name__)
+        dlog("Range GET failed:", _what(e))
         _note(e)
         if isinstance(e, urllib.error.HTTPError) and e.code in BUSY_CODES:
             raise UpstreamBusy(e.code)

@@ -22,6 +22,7 @@ import strm  # noqa: E402
 import upstream  # noqa: E402
 import warmup  # noqa: E402
 import web  # noqa: E402
+import workers  # noqa: E402
 
 
 def el(eid, payload):
@@ -583,6 +584,46 @@ class PruneUnused(unittest.TestCase):
         S.sizes = {"m1": 5}
         self.assertEqual(S.prune_unused(time.time() + 99 * 86400), 0)
         self.assertEqual(S.sizes, {"m1": 5})
+
+
+class OverloadBrake(unittest.TestCase):
+    def setUp(self):
+        self.keep, state.S = state.S, state.State()
+        workers._spared.clear()
+
+    def tearDown(self):
+        state.S = self.keep
+        workers._spared.clear()
+
+    def run_titles(self, reason, n=10):
+        streak, pause = [], False
+        for i in range(n):
+            f = {"key": f"m{i}"}
+            state.S.record_size(f["key"], None, reason)
+            pause = workers.note_lookup(streak, f, None, None, reason) or pause
+        return pause
+
+    def test_clear_answers_from_the_source_do_not_pause(self):
+        for reason in ("HTTP 404", "HTTP 410", "HTTP 403", "small"):
+            self.assertFalse(self.run_titles(reason, 25), reason)
+        self.assertEqual(len(state.S.failures), 25)  # the failures stand
+
+    def test_timeouts_pause_once_and_retry_the_titles(self):
+        self.assertTrue(self.run_titles("timeout"))
+        self.assertEqual(state.S.failures, {})
+        self.assertEqual(len(state.S.pending), 10)
+        self.assertFalse(self.run_titles("HTTP 502"))  # failed again: no second pause
+        self.assertEqual(len(state.S.failures), 10)
+
+    def test_a_clear_answer_ends_the_run(self):
+        streak = [({"key": f"x{i}"}, None) for i in range(9)]
+        self.assertFalse(workers.note_lookup(streak, {"key": "m1"}, None, None, "HTTP 404"))
+        self.assertEqual(streak, [])
+
+    def test_retry_now_gives_a_second_chance_again(self):
+        workers._spared.update({"m1", "m2"})
+        self.assertEqual(api.api_post("action", {"action": "retry_failed"}), {"ok": True})
+        self.assertEqual(workers._spared, set())
 
 
 class RetryAfter(unittest.TestCase):

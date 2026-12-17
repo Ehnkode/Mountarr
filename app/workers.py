@@ -110,6 +110,35 @@ def ensure_workers():
 _spared = set()  # titles already given a second chance after an overload pause
 
 
+def note_lookup(streak, f, prev, size, reason):
+    """Track the run of failed lookups. A size or a clear answer about the title (not found,
+    refused) ends the run: the source is working. After 10 other failures in a row the source is
+    struggling, not these titles: their failures are undone, they are queued again and True says
+    to back off. No pause when all of them already had that second chance."""
+    if size or upstream.title_answer(reason):
+        streak.clear()
+        return False
+    streak.append((f, prev))
+    if len(streak) < 10:
+        return False
+    fresh = False
+    with state.S.lock:
+        for g, was in streak:
+            if g["key"] in _spared:  # failed again after a pause: really broken
+                continue
+            fresh = True
+            _spared.add(g["key"])
+            if was:
+                state.S.failures[g["key"]] = was
+            else:
+                state.S.failures.pop(g["key"], None)
+            if g["key"] not in state.S.sizes:
+                state.S.pending.append(g)
+        state.S.dirty_state = True
+    streak.clear()
+    return fresh
+
+
 def probe_loop(idx):
     streak = []  # (file, failure entry before) of the current run of failed lookups
     while True:
@@ -150,29 +179,12 @@ def probe_loop(idx):
         finally:
             state.S.slots.release_probe()
             activity.ACT.end(aid)
-        if size:
-            streak.clear()
-        else:
-            with state.S.lock:
-                prev = state.S.failures.get(f["key"])
-            streak.append((f, list(prev) if prev else None))
-        state.S.record_size(f["key"], size, getattr(upstream._why, "reason", ""))
-        if len(streak) >= 10:
-            # many failures in a row: the source is struggling, not these titles. Undo the
-            # failures, queue the titles again and back off.
-            with state.S.lock:
-                for g, prev in streak:
-                    if g["key"] in _spared:  # failed again after a pause: really broken
-                        continue
-                    _spared.add(g["key"])
-                    if prev:
-                        state.S.failures[g["key"]] = prev
-                    else:
-                        state.S.failures.pop(g["key"], None)
-                    if g["key"] not in state.S.sizes:
-                        state.S.pending.append(g)
-                state.S.dirty_state = True
-            streak.clear()
+        with state.S.lock:
+            prev = state.S.failures.get(f["key"])
+            prev = list(prev) if prev else None
+        reason = getattr(upstream._why, "reason", "")
+        state.S.record_size(f["key"], size, reason)
+        if note_lookup(streak, f, prev, size, reason):
             state.S.mark_down(None, message="10 size lookups in a row failed, source overloaded? Pausing lookups for 60s, "
                                       "the titles will be retried")
         time.sleep(C.probe_delay)
