@@ -284,6 +284,8 @@ def api_get(name, q):
         with _log_lock:
             lines = [{"n": n, "t": t} for n, t in LOG_BUFFER if n > after]
         return {"lines": lines}
+    if name == "seerr":
+        return seerr.SEERR.info(max(1, int(q.get("limit", 10))))
     if name == "unreachable":
         return {"items": unreachable_list()}
     if name == "titles":
@@ -474,6 +476,10 @@ def api_post(name, body):
             state.WL.wake.set()
         elif a == "seerr":
             seerr.SEERR.check()
+        elif a == "seerr_remove":
+            seerr.SEERR.remove(str(body.get("id")))
+        elif a == "seerr_restore":
+            seerr.SEERR.restore()
         elif a == "collections":
             colls.COL.wake.set()
         elif a == "retry_failed":

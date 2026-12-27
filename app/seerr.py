@@ -13,6 +13,7 @@ DAY = 86400
 # media status in Seerr: requested, downloading, partly or fully there. Overseerr and Seerr number
 # the ones above differently (deleted, blocklisted), so those are left for Seerr to decide
 KNOWN = (2, 3, 4, 5)
+OVER = ("done", "ignored")  # Seerr or the source has it now, or it isn't wanted: not listed any more
 
 
 def out_since(date, days, now):
@@ -100,7 +101,7 @@ class Seerr:
                     "kind": g["kind"], "tmdb": g["tmdb"], "title": g["title"], "year": g["year"], "why": "dropped",
                     "key": key, "since": g["at"], "seasons": g.get("seasons") or []})
         for k, e in old.items():  # state.S.gone forgets after a week, this doesn't
-            if e["why"] == "dropped" and now - e.get("at", now) < 30 * DAY:
+            if e["why"] == "dropped" and now - e.get("end", e.get("at", now)) < 30 * DAY:
                 out.setdefault(k, e)
         return {k: {**e, **{x: v for x, v in old.get(k, {}).items() if x not in e or x == "since"}}
                 for k, e in out.items() if e["why"] == "watchlist" or C.seerr_dropped_all or e["key"] in picks}
@@ -128,13 +129,16 @@ class Seerr:
                     eps = {(x["s"], x["e"]) for _, i in infos for x in (i or {}).get("eps", []) if x["s"]}
                     if not eps or not all(i for _, i in infos):
                         continue  # episodes not loaded yet
-                    have[k] = (max(s for s, _ in eps), len(eps),
+                    top = max(s for s, _ in eps)
+                    if e.get("state") == "requested" and max(e.get("asked") or [0]) <= top:
+                        e["state"] = "done"  # the source has the requested seasons now
+                    have[k] = (top, len(eps),
                                min(now if it.get("mod") else i["t"] for it, i in infos))
                 else:
                     e.setdefault("since", now)
                 entries[k] = e
                 if e.get("next", 0) > now and not again or not items and e["since"] + C.seerr_days * DAY > now \
-                        or e["kind"] == "movie" and e.get("state") == "requested":
+                        or e.get("state") == "ignored" or e["kind"] == "movie" and e.get("at"):
                     continue
                 due.append(k)
             if entries != state.S.seerr:
@@ -178,7 +182,7 @@ class Seerr:
             body["seasons"] = self.seasons(e, d, have, now)
             if not body["seasons"]:
                 aired = any(s.get("seasonNumber") and out_since(s.get("airDate"), 0, now) for s in d.get("seasons") or [])
-                return {"state": "requested" if e.get("asked") else "known" if aired else "unreleased"}
+                return {"state": e.get("state", "known") if e.get("asked") else "known" if aired else "unreleased"}
         code, d = self.call("POST", "/request", body)
         if code in (202, 409):  # nothing left to request, or requested by someone else meanwhile
             return {"state": "known"}
@@ -189,6 +193,42 @@ class Seerr:
             + (" (gone from the source)" if e["why"] == "dropped" else ""))
         return {"state": "requested", "at": now, "asked": sorted({*(e.get("asked") or []), *body.get("seasons", [])})}
 
+    def follow(self, e, now):
+        """What became of a request: {} while it is open. One deleted or declined in Seerr is not
+        made again as long as the title stays on the watchlist."""
+        code, d = self.call("GET", f"/{'movie' if e['kind'] == 'movie' else 'tv'}/{e['tmdb']}")
+        info = d.get("mediaInfo") or {}
+        if code != 200:
+            return {}
+        if info.get("status") == 5:
+            return {"state": "done"}
+        if not any(r.get("status") != 3 for r in info.get("requests") or []):  # 3 = declined
+            log(f"Seerr: the request for {base_name(e['title'], e['year'])} was deleted or declined there, not requested again")
+            return {"state": "ignored", "end": now}
+        return {}
+
+    def remove(self, k):
+        """Take a title off the list: it isn't requested (again). Seerr keeps what it has."""
+        with state.S.lock:
+            state.S.seerr[k] = {**state.S.seerr[k], "state": "ignored", "end": time.time()}
+            state.S.dirty_state = True
+
+    def restore(self):
+        """Every title taken off the list, or deleted in Seerr, counts as missing again."""
+        with state.S.lock:
+            state.S.seerr = {k: {x: v for x, v in e.items() if x not in ("state", "at", "end", "next", "asked", "note")}
+                             if e.get("state") == "ignored" else e for k, e in state.S.seerr.items()}
+            state.S.dirty_state = True
+        self.check()
+
+    def _put(self, k, new):
+        """Add `new` to an entry, unless it was taken off the list meanwhile."""
+        with state.S.lock:
+            e = state.S.seerr.get(k)
+            if e and new and e.get("state") != "ignored":
+                state.S.seerr[k] = {**{x: v for x, v in e.items() if x != "note"}, **new}
+                state.S.dirty_state = True
+
     def tick(self, now=None, again=False):
         now = now or time.time()
         if state.S.hold or not (state.S.movies or state.S.series):
@@ -197,16 +237,19 @@ class Seerr:
         if self.call("GET", "/auth/me")[0] != 200:  # a wrong address or key shows right away, not in ten days
             raise Stop("no Seerr at this address")
         due, have = self.track(now, again)
+        for k, e in list(state.S.seerr.items()):
+            if e.get("state") == "requested":
+                self._put(k, self.follow(e, now))
         left = C.seerr_per_day - sum(1 for e in state.S.seerr.values() if e.get("at", 0) > now - DAY)
         for k in due:
             if left <= 0:
                 break
             e = state.S.seerr[k]
+            if e.get("state") == "ignored":
+                continue
             new = self.ask(e, have.get(k), now)
             left -= "at" in new
-            with state.S.lock:
-                state.S.seerr[k] = {**{x: v for x, v in e.items() if x != "note"}, **new, "next": now + DAY}
-                state.S.dirty_state = True
+            self._put(k, {**new, "next": now + DAY})
         self.status = "connected"
 
     def loop(self):
@@ -228,18 +271,19 @@ class Seerr:
                 self.status = ""
             self.wake.wait(self.EVERY)
 
-    def info(self):
-        """For the settings page: requested titles first, newest on top, then the missing ones."""
+    def info(self, limit=10):
+        """For the settings page, `limit` titles of the list: requested titles first, newest on top, then the missing ones."""
         rows = []
-        for e in list(state.S.seerr.values()):
-            if not e.get("at") and "since" not in e:
-                continue  # a show the source has
-            rows.append({"title": base_name(e["title"], e["year"]), "seasons": e.get("asked") or [], "note": e.get("note", ""),
+        for k, e in list(state.S.seerr.items()):
+            if e.get("state") in OVER or not e.get("at") and "since" not in e:
+                continue  # the latter: a show the source has
+            rows.append({"id": k, "title": base_name(e["title"], e["year"]), "seasons": e.get("asked") or [], "note": e.get("note", ""),
                          "state": "requested" if e.get("at") else e.get("state") or "missing", "at": e.get("at"),
                          "due": e["since"] + C.seerr_days * DAY if "since" in e else None})
         rows.sort(key=lambda r: (not r["at"], -(r["at"] or 0), r["due"] or 0, r["title"].lower()))
         return {"on": self.enabled(), "status": self.status, "last": self.last, "total": len(rows),
-                "requested": sum(1 for r in rows if r["at"]), "items": rows[:50]}
+                "ignored": sum(1 for e in list(state.S.seerr.values()) if e.get("state") == "ignored"),
+                "requested": sum(1 for r in rows if r["at"]), "items": rows[:limit]}
 
 
 SEERR = Seerr()

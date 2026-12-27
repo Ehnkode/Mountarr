@@ -528,7 +528,16 @@ class TestWebUI(AppCase):
             self.api("action", {"action": "seerr"})
             self.wait_for(lambda: info()["status"] == "connected")
             self.assertEqual(info()["requested"], 1)
+            H.seerr["/movie/555"]["mediaInfo"] = {"status": 3, "requests": [{"status": 2}]}
+        self.assertEqual(self.api("seerr?limit=60")["items"][0]["id"], "movie:555")
+        H.seerr["/movie/555"].pop("mediaInfo")  # deleted in Seerr: off the list, not requested again
+        self.api("action", {"action": "seerr"})
+        self.wait_for(lambda: info()["ignored"] == 1 and not info()["requested"])
         self.assertEqual(H.seerr_requests, [{"mediaType": "movie", "mediaId": 555}])
+        self.api("action", {"action": "seerr_restore"})
+        self.wait_for(lambda: len(H.seerr_requests) == 2)
+        self.api("action", {"action": "seerr_remove", "id": "movie:555"})
+        self.assertEqual(info()["ignored"], 1)
 
     def test_plex_signin(self):
         """Sign in with Plex: PIN, own servers only, a working address, the mount path from the libraries."""

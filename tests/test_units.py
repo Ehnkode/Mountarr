@@ -292,6 +292,7 @@ class TestSeerr(unittest.TestCase):
         self.tick(9)
         self.assertEqual(self.posts, [])
         self.tick(10)
+        self.pages["/movie/2"]["mediaInfo"] = {"status": 3, "requests": [{"status": 2}]}
         self.tick(12, again=True)
         self.assertEqual(self.posts, [{"mediaType": "movie", "mediaId": 2}])
         self.assertEqual(list(self.S.seerr), ["movie:2"])
@@ -328,6 +329,49 @@ class TestSeerr(unittest.TestCase):
         for day, n in ((10, 2), (10.5, 2), (11.1, 4), (12.2, 5)):
             self.tick(day)
             self.assertEqual(len(self.posts), n)
+
+    def test_request_deleted_in_seerr_or_taken_off_the_list(self):
+        state.WL.items = {("movie", t): (t, 2000) for t in "2345"}
+        page = {"releaseDate": "2000-01-01"}
+        self.pages = {f"/movie/{t}": page for t in "2345"}
+        config.C.seerr_days = 0
+        self.X.tick(self.NOW)
+        self.assertEqual(self.X.info()["requested"], 4)
+        self.pages = {"/movie/2": dict(page, mediaInfo={"status": 3, "requests": [{"status": 2}]}),  # still open
+                      "/movie/3": dict(page, mediaInfo={"status": 1, "requests": []}),  # deleted there
+                      "/movie/4": dict(page, mediaInfo={"status": 5, "requests": [{"status": 5}]})}  # downloaded; 5: no answer
+        self.tick(1)
+        self.tick(2, again=True)
+        self.assertEqual([r["id"] for r in self.X.info()["items"]], ["movie:2", "movie:5"])
+        self.X.remove("movie:5")
+        self.tick(3, again=True)
+        self.assertEqual((len(self.posts), self.X.info()["total"], self.X.info()["ignored"]), (4, 1, 2))
+        self.pages["/movie/3"] = page
+        self.X.restore()
+        self.tick(4)
+        self.assertEqual([p["mediaId"] for p in self.posts[4:]], [3])
+        state.WL.items = {}
+        self.tick(5)
+        self.assertEqual(self.S.seerr, {})
+
+    def test_long_list_comes_in_parts(self):
+        state.WL.items = {("movie", str(t)): (str(t), 2000) for t in range(2, 700)}
+        self.tick(0)
+        self.assertEqual([(i["total"], len(i["items"])) for i in (self.X.info(), self.X.info(60), self.X.info(9999))],
+                         [(698, 10), (698, 60), (698, 698)])
+
+    def test_requested_season_leaves_the_list_when_it_is_there(self):
+        state.WL.items = {("series", "9"): ("Show", 2018)}
+        self.S.series = [{"id": "7", "name": "Show (2018)", "tmdb": "9", "cat": "1", "mod": "1"}]
+        self.S.series_info = {"7": {"t": self.NOW, "eps": [{"id": "1", "s": 1, "e": 1}]}}
+        self.pages["/tv/9"] = self.show((1, 8, "2018-01-01"), (2, 8, "2020-01-01"))
+        self.tick(0)
+        self.pages["/tv/9"]["mediaInfo"] = {"status": 4, "requests": [{"status": 2}]}
+        self.tick(1.1)
+        self.assertEqual([r["seasons"] for r in self.X.info()["items"]], [[2]])
+        self.S.series_info["7"]["eps"].append({"id": "2", "s": 2, "e": 1})
+        self.tick(2.2)
+        self.assertEqual((self.X.info()["items"], len(self.posts)), ([], 1))
 
     def test_no_wait(self):
         self.assertEqual(config.C.apply({"seerr_days": 0}), {"seerr_days"})

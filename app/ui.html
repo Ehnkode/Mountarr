@@ -372,6 +372,7 @@
   .sr .v { text-align: right; color: var(--text); overflow-wrap: anywhere; }
   .sr .v.dim, .sr .v .dim { color: var(--muted); } .sr .v.bad { color: var(--bad); }
   .sr.ro { min-height: 48px; }
+  .se-x { margin: 0 -8px 0 6px; padding: 4px 8px; border: 0; background: none; color: var(--muted); font-size: 17px; line-height: 1; cursor: pointer; } .se-x:hover { color: var(--bad); }
   input.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }
   .unit { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
   .unit input { width: 80px; text-align: right; color: var(--text); }
@@ -1555,6 +1556,12 @@ $('#wl-now').addEventListener('click', async () => {
   await api('action', {action: 'watchlist'}); toast('Checking watchlist');
   setTimeout(async () => wlState(await api('settings')), 4000);
 });
+let seShown = 10;  // titles listed, more with "Show more"
+async function seLoad() {
+  const d = await api('settings');
+  if (seShown > 10) d._readonly.seerr = await api('seerr?limit=' + seShown);
+  seState(d);
+}
 function seState(d) {
   const s = d._readonly.seerr || {}, day = t => new Date(t * 1000).toLocaleDateString(undefined, {day: 'numeric', month: 'short'});
   $('#se-state').textContent = !s.on ? 'Off' : !s.status ? 'Checking …'
@@ -1562,19 +1569,27 @@ function seState(d) {
   const what = r => r.state === 'requested' ? `<span class="pill">Requested ${esc(day(r.at))}</span>`
     : r.state === 'known' ? 'Already in Seerr' : r.state === 'unreleased' ? 'Not released yet'
     : r.state === 'failed' ? `<span class="bad">${esc(r.note)}</span>` : r.due * 1000 > Date.now() ? 'Request on ' + esc(day(r.due)) : 'Next in line';
-  $('#se-list').innerHTML = !s.on ? '' : (s.items || []).slice(0, 10).map(r => `<div class="sr ro"><span class="l"><b>${esc(r.title)}</b>${
-    r.seasons.length ? `<small>Season ${esc(r.seasons.join(', '))}</small>` : ''}</span><span class="v dim">${what(r)}</span></div>`).join('')
-    + (s.total > 10 ? `<div class="sr ro"><span class="l"><small>and ${fmt(s.total - 10)} more</small></span></div>` : '');
+  $('#se-list').innerHTML = !s.on ? '' : (s.items || []).map(r => `<div class="sr ro"><span class="l"><b>${esc(r.title)}</b>${
+    r.seasons.length ? `<small>Season ${esc(r.seasons.join(', '))}</small>` : ''}</span><span class="v dim">${what(r)}<button type="button" class="se-x" data-id="${esc(r.id)}" title="Remove, don't request">×</button></span></div>`).join('')
+    + (s.total > s.items.length ? `<div class="sr ro"><span class="l"><small>${fmt(s.total - s.items.length)} more</small></span><button type="button" class="btn sm" id="se-more">Show more</button></div>` : '')
+    + (s.ignored ? `<div class="sr ro"><span class="l"><small>${fmt(s.ignored)} removed, not requested</small></span><button type="button" class="btn sm" id="se-back">Restore</button></div>` : '');
 }
+$('#se-list').addEventListener('click', async e => {
+  if (e.target.closest('#se-more')) { seShown += 50; return seLoad(); }
+  const x = e.target.closest('.se-x'), back = e.target.closest('#se-back'); if (!x && !back) return;
+  try { await api('action', x ? {action: 'seerr_remove', id: x.dataset.id} : {action: 'seerr_restore'}); } catch (err) { toast('Error: ' + err.message); }
+  seLoad();
+});
 $('#se-now').addEventListener('click', async () => {
   await api('action', {action: 'seerr'}); toast('Checking Seerr');
-  setTimeout(async () => seState(await api('settings')), 4000);
+  setTimeout(seLoad, 4000);
 });
 async function loadSettings() {
   const d = await api('settings'); setLoaded = d; fillSettings(d);
   const r = d._readonly;
 
   wlState(d);
+  seShown = 10;
   seState(d);
   const ac = r.account || {};
   $('#acct').hidden = !ac.status && !ac.max;
