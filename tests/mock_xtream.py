@@ -38,6 +38,7 @@ class MockHandler(BaseHTTPRequestHandler):
     sizes = {}
     stalled_until = 0.0
     requests = []
+    grabs = [{"eventType": "grabbed", "date": "2027-01-01T00:00:05Z"}]  # what the fake Sonarr's search found
     sonarr = []  # fake Sonarr: (method, path, body) of what it was told
     seerr, seerr_requests = {}, []  # fake Seerr: path -> answer, bodies of the requests made
     posts = []  # (path, X-Emby-Token, json body) - fake Jellyfin/Emby API
@@ -66,14 +67,17 @@ class MockHandler(BaseHTTPRequestHandler):
         p, S = u.path[14:], MockHandler.sonarr
         if body is not None:
             S.append((self.command, p, body))
-            return self._json({"id": 5}, 201)
+            return self._json({"id": 5, "queued": "2027-01-01T00:00:00Z"}, 201)
         eps = [{"id": n, "seasonNumber": 1 + n // 100, "episodeNumber": n % 100, "airDateUtc": "2018-01-01T00:00:00Z", "hasFile": False,
                 "monitored": True} for n in (*range(1, 11), *range(101, 111))]
+        if p.startswith("/command/"):
+            return self._json({"status": "completed"})
         if p.startswith("/episode/"):
             return self._json(eps[0])
         return self._json({"/system/status": {"appName": "Sonarr"}, "/qualityprofile": [{"id": 1, "name": "Any"}, {"id": 4, "name": "HD-1080p"}],
                            "/rootfolder": [{"path": "/tv"}], "/series/lookup": [{"title": "My Show", "year": 2018, "tvdbId": 1, "seasons": []}],
-                           "/episode": eps}[p])
+                           "/episode": eps, "/series": [], "/queue/details": [],
+                           "/history": {"records": MockHandler.grabs}}[p])
 
     def _json(self, obj, code=200):
         b = json.dumps(obj).encode()

@@ -560,10 +560,10 @@ class TestWebUI(AppCase):
         self.api("settings", {"sonarr_api_key": "sonarrkey", "sonarr_profile": "4"})
         self.assertEqual(self.api("sonarr")["folders"], ["/tv"])
         self.assertEqual(self.api("settings")["sonarr_api_key"], "********")
-        self.assertEqual(self.api("action", {"action": "request_episode", "key": key, "s": 1, "e": 2})["state"], "requested")
+        self.assertEqual(self.api("action", {"action": "request_episode", "key": key, "s": 1, "e": 2})["note"], "sent to the download client")
         self.assertEqual([(m, p) for m, p, _ in H.sonarr], [("POST", "/series"), ("PUT", "/episode/monitor"), ("POST", "/command")])
         self.assertEqual((H.sonarr[0][2]["qualityProfileId"], H.sonarr[2][2]["episodeIds"]), (4, [2]))
-        self.assertEqual((title()["sonarr"], title()["requests"]), (True, {"1:2": "requested"}))
+        self.assertEqual((title()["sonarr"], title()["requests"]), (True, {"1:2": {"state": "requested", "note": "sent to the download client"}}))
         self.wait_for(lambda: self.api("seerr")["sonarr_status"] == "connected")
         self.assertEqual(self.api("seerr")["items"][0]["what"], "Season 1, episode 2")
 

@@ -2,10 +2,11 @@
 single episodes to Sonarr."""
 import threading
 import time
+import urllib.parse
 
 from config import C, log
 from names import base_name, title_year
-from sonarr import arr_call, Sonarr, Stop
+from sonarr import arr_call, plain, Sonarr, Stop
 import api
 import state
 
@@ -28,6 +29,7 @@ class Seerr:
     included: both share the wait, the daily limit and the list. Its entries are replaced, never changed in place:
     another thread may be saving them."""
     EVERY = 3600
+    SEARCH_WAIT = 25  # seconds the request button waits for the result of the search
 
     def __init__(self):
         self.status, self.last = "", 0.0
@@ -266,13 +268,29 @@ class Seerr:
                     due.append(k)
         return sorted(due, key=lambda k: (entries[k]["since"], entries[k]["key"], entries[k]["s"], entries[k]["e"])), shows
 
-    def ask_episodes(self, ids, shows, now):
+    def tvdb(self, e):
+        """The TVDB id of a show, which is what Sonarr goes by. "" when Seerr doesn't know or isn't set up."""
+        if not self.enabled():
+            return ""
+        try:
+            t = e["tmdb"]
+            if not t:
+                name = urllib.parse.quote(e["title"], safe="")
+                hits = [r for r in self.call("GET", f"/search?query={name}")[1].get("results") or [] if r.get("mediaType") == "tv"
+                        and plain(e["title"]) in (plain(r.get("name")), plain(r.get("originalName")))
+                        and (not e["year"] or str(r.get("firstAirDate"))[:4] == str(e["year"]))]
+                t = hits[0]["id"] if len(hits) == 1 else ""
+            return (self.call("GET", f"/tv/{t}")[1].get("externalIds") or {}).get("tvdbId") or "" if t else ""
+        except Stop:
+            return ""
+
+    def ask_episodes(self, ids, shows, now, force=False):
         """Request episodes of one show in Sonarr."""
         es = {(state.S.seerr[k]["s"], state.S.seerr[k]["e"]): k for k in ids}
         e, last = state.S.seerr[ids[0]], {}
         for (s, n), st in shows[e["key"]]["eps"].items():
             last[s] = max(last.get(s, 0), n)
-        res = self.sonarr.request(e, list(es), last, now)
+        res = self.sonarr.request({**e, "tvdb": self.tvdb(e)}, list(es), last, now, force)
         for w, new in res.items():
             self._put(es[w], {"next": now + DAY, **new})
         got = [f"s{s:02d}e{n:02d}" for (s, n), r in sorted(res.items()) if r["state"] == "requested"]
@@ -281,7 +299,8 @@ class Seerr:
         return res
 
     def request_episode(self, key, s, n):
-        """The button in the series window: request an episode now, outside the daily limit."""
+        """The button in the series window: request an episode now, outside the daily limit, and wait
+        a moment for what the search finds. Pressed again it searches again, also when Sonarr has a file."""
         now, k = time.time(), f"ep:{key}:{int(s)}:{int(n)}"
         with state.S.lock:
             old = state.S.seerr.get(k)
@@ -293,7 +312,8 @@ class Seerr:
                 raise KeyError(key)
             state.S.seerr[k].update(show["e"])
         try:
-            r = next(iter(self.ask_episodes([k], {key: show}, now).values()))
+            r = next(iter(self.ask_episodes([k], {key: show}, now,
+                                            bool(old) and old.get("state") in ("requested", "done")).values()))
         except Stop as e:
             r = {"state": "failed", "note": f"Sonarr {e}"}
         if r["state"] == "failed":
@@ -301,6 +321,14 @@ class Seerr:
                 state.S.seerr.pop(k, None)
                 if old:
                     state.S.seerr[k] = old
+        if r["state"] == "requested":
+            try:
+                new = self.sonarr.follow(r, self.SEARCH_WAIT)
+            except Stop:  # it is requested all the same, the next check looks again
+                return r
+            self._put(k, new)
+            r = {**r, **new}
+            log(f"Sonarr: {base_name(show['e']['title'], show['e']['year'])} s{int(s):02d}e{int(n):02d}: {r.get('note') or r['state']}")
         return r
 
     def tick_episodes(self, now=None, again=False):
@@ -310,8 +338,7 @@ class Seerr:
             return
         for k, e in list(state.S.seerr.items()):
             if e["kind"] == "episode" and e.get("state") == "requested":
-                st = self.sonarr.follow(e["eid"])
-                self._put(k, {"state": st, "end": now} if st else {})
+                self._put(k, self.sonarr.follow(e))
         due, shows = self.track_episodes(now, again)
         while due and self.left(now) > 0:
             key = state.S.seerr[due[0]]["key"]

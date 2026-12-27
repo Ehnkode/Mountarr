@@ -159,7 +159,7 @@ def title_details(kind, key):
         if kind == "series":
             d["missing"] = {str(k): v for k, v in missing.items()}
             d["sonarr"] = seerr.SEERR.sonarr.enabled()
-            d["requests"] = {f"{e['s']}:{e['e']}": e["state"] for e in state.S.seerr.values()
+            d["requests"] = {f"{e['s']}:{e['e']}": {"state": e["state"], "note": e.get("note", "")} for e in state.S.seerr.values()
                              if e["kind"] == "episode" and e["key"] == key and e.get("state") in ("requested", "done")}
     files.sort(key=lambda x: x["path"])
     if kind == "movie":

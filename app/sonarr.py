@@ -1,12 +1,20 @@
 """Single episodes from Sonarr: finds the show there (or adds it), monitors the episode and searches for it."""
 import json
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
 
-from config import C, USER_AGENT
-from names import title_year
+from config import C, log, USER_AGENT
+from names import base_name, title_year
+
+NOTHING = "no release found"
+
+
+def plain(title):
+    """A title without case, accents, spaces and punctuation, to compare it."""
+    return "".join(c for c in unicodedata.normalize("NFKD", str(title or "")).casefold() if c.isalnum())
 
 
 class Stop(Exception):
@@ -66,16 +74,37 @@ class Sonarr:
         return {"profiles": [{"id": str(p["id"]), "name": p["name"]} for p in self.rows("/qualityprofile")],
                 "folders": [f["path"] for f in self.rows("/rootfolder")]}
 
+    @staticmethod
+    def match(rows, e):
+        """The show among `rows`: by TVDB or TMDB id, else the only one with its name and about its year."""
+        ids = [s for s in rows if any(e.get(k) and str(s.get(k + "Id")) == str(e[k]) for k in ("tvdb", "tmdb"))]
+        if ids:
+            return ids[0]
+        name, year = plain(e["title"]), int(e["year"] or 0)
+        named = [s for s in rows if name and name in {plain(title_year(t)[0]) for t in (
+            s.get("title"), *(a.get("title") for a in s.get("alternateTitles") or []))}]
+        for off in (0, 1) if year else (3000,):  # databases sometimes disagree by a year
+            hits = [s for s in named if abs((s.get("year") or 0) - year) <= off]
+            if hits:
+                return hits[0] if len(hits) == 1 else None
+        return None
+
     def show(self, e):
         """Sonarr's id of a show, added there without monitoring anything when it is new."""
-        term = f"tmdb:{e['tmdb']}" if e.get("tmdb") else e["title"]
-        found = self.rows("/series/lookup?term=" + urllib.parse.quote(term))
-        if not e.get("tmdb"):  # by name: only the very same title and year
-            found = [s for s in found if title_year(s.get("title"), s.get("year"))[0].lower() == e["title"].lower()
-                     and str(s.get("year")) == str(e["year"])]
-        if len(found) != 1:
-            raise Failed("show not found in Sonarr")
-        s = found[0]
+        s, tried = self.match(self.rows("/series"), e), []
+        for term in (f"tvdb:{e['tvdb']}" if e.get("tvdb") else "", f"tmdb:{e['tmdb']}" if e.get("tmdb") else "", e["title"]):
+            if s or not term:
+                continue
+            try:
+                rows = self.rows("/series/lookup?term=" + urllib.parse.quote(term))
+            except Failed as err:  # Sonarr's own search is down, or doesn't know this kind of id
+                tried.append(f"{term}: {err}")
+                continue
+            s = self.match(rows, e)
+            tried.append(f"{term}: " + (", ".join(base_name(r.get("title"), r.get("year")) for r in rows[:3]) or "nothing"))
+        if not s:
+            log(f"Sonarr: {base_name(e['title'], e['year'])} not found, searched for " + "; ".join(tried))
+            raise Failed(f"Sonarr doesn't find {base_name(e['title'], e['year'])}")
         if s.get("id"):
             return s["id"], False
         opts = self.options()
@@ -101,9 +130,10 @@ class Sonarr:
                 return eps
             time.sleep(2)
 
-    def request(self, e, wanted, last, now):
+    def request(self, e, wanted, last, now, force=False):
         """Ask for episodes of one show: `wanted` are (season, episode) pairs, `last` the highest
-        episode number the source has per season. Returns pair -> what to remember about it."""
+        episode number the source has per season. `force` searches even when Sonarr has a file.
+        Returns pair -> what to remember about it."""
         try:
             eps = self.episodes(e)
         except Failed as err:
@@ -119,25 +149,56 @@ class Sonarr:
             x = by.get(w)
             if not x or last.get(w[0], 0) > top[w[0]]:  # another episode could be meant
                 out[w] = {"state": "failed", "note": "numbered differently in Sonarr"}
-            elif x.get("hasFile"):
-                out[w] = {"state": "done"}
+            elif x.get("hasFile") and not force:
+                path = (self.call("GET", f"/episode/{x['id']}")[1].get("episodeFile") or {}).get("path")
+                out[w] = {"state": "done", "note": path or ""}
             elif not x.get("airDateUtc") or x["airDateUtc"] > today:
                 out[w] = {"state": "unreleased"}
             else:
                 ids.append(x["id"])
-                out[w] = {"state": "requested", "at": now, "eid": x["id"]}
+                out[w] = {"state": "requested", "at": now, "eid": x["id"], "had": x.get("episodeFileId") or 0}
         if ids:
             for method, path, body in (("PUT", "/episode/monitor", {"episodeIds": ids, "monitored": True}),
                                        ("POST", "/command", {"name": "EpisodeSearch", "episodeIds": ids})):
-                code, _ = self.call(method, path, body)
+                code, d = self.call(method, path, body)
                 if code >= 300:
                     return {w: {"state": "failed", "note": f"Sonarr answered HTTP {code}"} if "eid" in r else r
                             for w, r in out.items()}
+            search = {"cmd": d.get("id"), "queued": str(d.get("queued") or "")[:19]}
+            out = {w: {**r, **search} if "eid" in r else r for w, r in out.items()}
         return out
 
-    def follow(self, eid):
-        """"done" when Sonarr has the episode, "ignored" when it was deleted or unmonitored there, else ""."""
-        code, d = self.call("GET", f"/episode/{eid}")
-        if code == 200 and d.get("hasFile"):
-            return "done"
-        return "ignored" if code == 404 or code == 200 and d.get("monitored") is False else ""
+    def result(self, r, wait=0):
+        """What the search for a requested episode found, waiting up to `wait` seconds for it to end."""
+        end = time.time() + wait
+        while r.get("cmd"):
+            code, d = self.call("GET", f"/command/{r['cmd']}")
+            if code != 200 or d.get("status") not in ("queued", "started"):  # Sonarr forgets old searches
+                if d.get("status") in ("failed", "aborted", "cancelled", "orphaned"):
+                    return "the search failed in Sonarr"
+                break
+            if time.time() >= end:
+                return "searching"
+            time.sleep(1)
+        if self.rows(f"/queue/details?episodeIds={r['eid']}"):
+            return "in Sonarr's queue"
+        code, d = self.call("GET", f"/history?episodeId={r['eid']}&pageSize=10&sortKey=date&sortDirection=descending")
+        since = r.get("queued") or time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(r["at"]))
+        grabbed = any(h.get("eventType") == "grabbed" and str(h.get("date"))[:19] >= since for h in d.get("records") or [])
+        return "sent to the download client" if grabbed else NOTHING
+
+    def follow(self, r, wait=0):
+        """What to change about a requested episode: "done" when Sonarr has it, "ignored" when it was
+        deleted or unmonitored there, else how the search went."""
+        code, d = self.call("GET", f"/episode/{r['eid']}")
+        if code == 200 and d.get("hasFile") and d.get("episodeFileId") != r.get("had"):
+            return {"state": "done", "end": time.time()}
+        if code == 404 or code == 200 and d.get("monitored") is False:
+            return {"state": "ignored", "end": time.time()}
+        try:
+            note = self.result(r, wait)
+        except Failed:
+            return {}
+        if r.get("had") and note == NOTHING:
+            return {"state": "done", "note": "nothing better found"}
+        return {"note": note} if note != r.get("note") else {}

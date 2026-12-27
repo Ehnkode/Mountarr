@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.parse
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
 import activity  # noqa: E402
@@ -370,19 +371,29 @@ class TestSeerr(unittest.TestCase):
         self.S.sizes, self.S.failures = {"e1": 1, "e4": 1}, {"e2": [self.NOW, 5]}
         self.eps = [{"id": 100 + n, "seasonNumber": 1, "episodeNumber": n, "airDateUtc": "2018-01-01T00:00:00Z", "hasFile": False,
                      "monitored": False} for n in range(1, 6)]
-        self.found, self.calls = [{"id": 5 if existing else 0, "title": "Show", "year": 2018, "tvdbId": 1,
-                                   "seasons": [{"seasonNumber": 1, "monitored": True}]}], []
+        show = {"title": "Show", "year": 2018, "tvdbId": 1, "tmdbId": 9, "seasons": [{"seasonNumber": 1, "monitored": True}]}
+        self.there, self.found = [{**show, "id": 5}] if existing else [], {"tmdb:9": [show]}
+        self.calls, self.terms, self.grabs = [], [], []
         self.X.sonarr.call = self.sonarr_call
 
     def sonarr_call(self, method, path, body=None):
         if method != "GET":
             self.calls.append((method, path, body))
-            return (201, {"id": 5}) if path == "/series" else (202 if path == "/episode/monitor" else 201, {})
+            for x in self.eps if path == "/episode/monitor" else []:
+                x["monitored"] = x["monitored"] or x["id"] in body["episodeIds"]
+            return (201, {"id": 5}) if path == "/series" else (202 if path == "/episode/monitor" else 201, {"id": 8, "queued": "2027-01-01T00:00:00Z"})
+        if path.startswith("/command/"):
+            return 200, {"status": "completed"}
+        if path.startswith(("/queue", "/history")):
+            return 200, [] if path[1] == "q" else {"records": self.grabs}
+        if path.startswith("/series/lookup"):
+            self.terms.append(urllib.parse.unquote(path.split("term=")[1]))
+            return 200, self.found.get(self.terms[-1], [])
         if path.startswith("/episode/"):
             x = [x for x in self.eps if x["id"] == int(path[9:])]
             return (200, x[0]) if x else (404, {})
         return 200, {"/system/status": {"appName": "Sonarr"}, "/qualityprofile": [{"id": 1, "name": "Any"}, {"id": 4, "name": "HD"}],
-                     "/rootfolder": [{"path": "/tv"}], "/series/lookup?term=tmdb%3A9": self.found,
+                     "/rootfolder": [{"path": "/tv"}], "/series": self.there,
                      "/episode?seriesId=5": self.eps}[path]
 
     def etick(self, days, **kw):
@@ -434,6 +445,47 @@ class TestSeerr(unittest.TestCase):
         self.eps = self.eps[:3]  # Sonarr has fewer episodes than the source: numbered differently
         self.assertIn("numbered", self.X.request_episode("s:show (2018)", 1, 2)["note"])
         self.assertEqual(list(self.S.seerr), ["ep:s:show (2018):1:3"])
+
+    def test_episode_button_shows_what_the_search_found(self):
+        self.sonarr(auto=False)
+        for x in self.eps:
+            x["monitored"] = True
+        press = lambda: self.X.request_episode("s:show (2018)", 1, 2)
+        self.assertEqual(press()["note"], "no release found")
+        self.grabs = [{"eventType": "grabbed", "date": "2026-12-31T23:59:59Z"}]  # by an older search
+        self.assertEqual(press()["note"], "no release found")
+        self.grabs[0]["date"] = "2027-01-01T00:00:03Z"
+        self.assertEqual(press()["note"], "sent to the download client")
+        self.assertEqual(len(self.calls), 6)  # every press searches
+
+    def test_episode_button_when_sonarr_has_a_file(self):
+        self.sonarr(auto=False)
+        self.eps[1].update(hasFile=True, episodeFileId=3, episodeFile={"path": "/tv/Show/2.mkv"}, monitored=True)
+        press = lambda: self.X.request_episode("s:show (2018)", 1, 2)
+        r = press()
+        self.assertEqual((r["state"], r["note"], self.calls), ("done", "/tv/Show/2.mkv", []))
+        r = press()  # again: search anyway
+        self.assertEqual((r["state"], r["note"], len(self.calls)), ("done", "nothing better found", 2))
+        self.grabs = [{"eventType": "grabbed", "date": "2027-01-01T00:00:03Z"}]
+        self.assertEqual(press()["state"], "requested")
+        self.eps[1]["episodeFileId"] = 4  # the new file is there
+        self.X.tick_episodes()
+        self.assertEqual(self.S.seerr["ep:s:show (2018):1:2"]["state"], "done")
+
+    def test_show_is_found_in_sonarr(self):
+        self.sonarr(existing=False, auto=False)
+        show, press = self.found["tmdb:9"][0], lambda: self.X.request_episode("s:show (2018)", 1, 3)
+        self.found = {"Show": [{**show, "tmdbId": 0, "title": "Other", "alternateTitles": [{"title": "Shów!"}], "year": 2019},
+                               {**show, "tmdbId": 0, "title": "Show", "year": 1990}]}
+        self.assertEqual((press()["state"], self.terms), ("requested", ["tmdb:9", "Show"]))
+        self.assertEqual(self.calls[0][2]["title"], "Other")
+        self.found = {}
+        self.assertEqual(press()["note"], "Sonarr doesn't find Show (2018)")
+        config.C.seerr_enabled, self.S.series[0]["tmdb"], self.terms = True, "", []
+        self.pages = {"/search?query=Show": {"results": [{"mediaType": "tv", "id": 9, "name": "Show", "firstAirDate": "2018-02-01"}]},
+                      "/tv/9": {"externalIds": {"tvdbId": 77}}}
+        self.found = {"tvdb:77": [{**show, "tvdbId": 77, "title": "Something else"}]}
+        self.assertEqual((press()["state"], self.terms), ("requested", ["tvdb:77"]))
 
     def test_new_episode_of_a_running_season(self):
         self.sonarr()

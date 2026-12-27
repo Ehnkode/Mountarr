@@ -329,6 +329,7 @@
   .ep .t small.bad { color: var(--bad); }
   .ep .d { color: var(--dim); font-size: 12.5px; font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
   .ep .go { width: 32px; height: 32px; border-radius: 50%; border: 0; padding: 0; background: var(--accent-soft); color: var(--accent); display: grid; place-items: center; cursor: pointer; transition: .15s; }
+  .ep .go:disabled { opacity: .4; pointer-events: none; }
   .ep .go svg { width: 12px; height: 12px; margin-left: 2px; fill: currentColor; }
   .ep .go svg.i { width: 15px; height: 15px; margin: 0; fill: none; stroke: currentColor; }
   .ep:hover .go { background: var(--accent2); color: #fff; }
@@ -892,9 +893,9 @@ function epsHtml(d) {
   if (!seasons.includes(d.season)) d.season = seasons[0];
   const ready = eps.filter(x => x.state === 'ready').length;
   const PLAY = '<svg viewBox="0 0 24 24"><path d="M6 4v16l14-8z"/></svg>';
-  const asked = {requested: 'requested', done: 'in Sonarr'}, reqs = d.requests || {};
-  const req = (s, e) => d.sonarr && s && !reqs[s + ':' + e] ? `<button class="go" data-pp="request" data-s="${s}" data-e="${e}" title="Request in Sonarr"><svg class="i" viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg></button>` : '<span></span>';
-  const note = (s, e) => reqs[s + ':' + e] ? ' · ' + asked[reqs[s + ':' + e]] : '';
+  const asked = {requested: 'requested', done: 'Sonarr has a file'}, busy = d.asking || {}, reqs = d.requests || {};
+  const req = (s, e) => d.sonarr && s ? `<button class="go" data-pp="request" data-s="${s}" data-e="${e}"${busy[s + ':' + e] ? ' disabled' : ''} title="${reqs[s + ':' + e] ? 'Search again in Sonarr' : 'Request in Sonarr'}"><svg class="i" viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg></button>` : '<span></span>';
+  const note = (s, e) => { const r = reqs[s + ':' + e]; return busy[s + ':' + e] ? ' · searching in Sonarr …' : r ? ' · ' + [asked[r.state], esc(r.note)].filter(Boolean).join(' · ') : ''; };
   const row = x => {
     const can = x.visible && x.state === 'ready';
     const sub = x.state === 'ready' ? size(x.size) : x.state === 'waiting' ? 'waiting for size' : 'unreachable' + (x.why ? ' · ' + x.why : '') + (x.checks > 1 ? ` · ${x.checks}× checked` : '') + note(x.s, x.e);
@@ -922,15 +923,16 @@ document.addEventListener('click', async e => {
   if (!d) return;
   if (a === 'play') return play(b.dataset.path, b.dataset.t || d.title + (d.year ? ` (${d.year})` : ''));
   if (a === 'request') {
-    b.disabled = true;
-    const s = Number(b.dataset.s), n = Number(b.dataset.e);
+    const s = Number(b.dataset.s), n = Number(b.dataset.e), id = s + ':' + n;
+    const draw = () => { if (ppCur && ppCur.d === d) back.querySelector('.pp-eps').outerHTML = epsHtml(d); };
+    (d.asking = d.asking || {})[id] = true; draw();
     try {
       const r = await api('action', {action: 'request_episode', key: d.key, s, e: n});
-      toast(r.state === 'requested' ? 'Requested in Sonarr' : r.state === 'done' ? 'Sonarr already has it' : r.state === 'unreleased' ? 'Not released yet' : r.note);
-      if (r.state === 'requested' || r.state === 'done') { (d.requests = d.requests || {})[s + ':' + n] = r.state; }
+      if (r.state === 'unreleased') r.note = 'not released yet';
+      toast(r.state === 'requested' ? 'Requested in Sonarr' + (r.note ? ': ' + r.note : '') : r.state === 'done' ? 'Sonarr already has a file. Press again to search anyway' : r.note);
+      (d.requests = d.requests || {})[id] = r;
     } catch (err) { toast('Error: ' + err.message); }
-    b.disabled = false;
-    if (ppCur && ppCur.d === d) back.querySelector('.pp-eps').outerHTML = epsHtml(d);
+    delete d.asking[id]; draw();
     return;
   }
   if (a === 'season') { d.season = Number(b.dataset.s); back.querySelector('.pp-eps').outerHTML = epsHtml(d); return; }
@@ -1611,7 +1613,7 @@ function seState(d) {
     : r.state === 'known' ? 'Already in Seerr' : r.state === 'unreleased' ? 'Not released yet'
     : r.state === 'failed' ? `<span class="bad">${esc(r.note)}</span>` : r.due * 1000 > Date.now() ? 'Request on ' + esc(day(r.due)) : 'Next in line';
   $('#se-list').innerHTML = !any ? '' : (s.items || []).map(r => `<div class="sr ro"><span class="l"><b>${esc(r.title)}</b>${
-    r.what ? `<small>${esc(r.what)}</small>` : ''}</span><span class="v dim">${what(r)}<button type="button" class="se-x" data-id="${esc(r.id)}" title="Remove, don't request">×</button></span></div>`).join('')
+    r.what ? `<small>${esc(r.what + (r.state === 'requested' && r.note ? ' · ' + r.note : ''))}</small>` : ''}</span><span class="v dim">${what(r)}<button type="button" class="se-x" data-id="${esc(r.id)}" title="Remove, don't request">×</button></span></div>`).join('')
     + (s.total > s.items.length ? `<div class="sr ro"><span class="l"><small>${fmt(s.total - s.items.length)} more</small></span><button type="button" class="btn sm" id="se-more">Show more</button></div>` : '')
     + (s.ignored ? `<div class="sr ro"><span class="l"><small>${fmt(s.ignored)} removed, not requested</small></span>${seOff && s.ignored > 1 ? '<button type="button" class="btn sm" data-back="">Restore all</button>' : ''}<button type="button" class="btn sm" id="se-off">${seOff ? 'Hide' : 'Show'}</button></div>` : '')
     + (s.removed || []).map(r => `<div class="sr ro"><span class="l"><b>${esc(r.title)}</b><small>${esc([r.what, r.at ? 'removed ' + day(r.at) : ''].filter(Boolean).join(' · '))}</small></span><button type="button" class="btn sm" data-back="${esc(r.id)}">Restore</button></div>`).join('')
