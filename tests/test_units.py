@@ -329,6 +329,13 @@ class TestSeerr(unittest.TestCase):
             self.tick(day)
             self.assertEqual(len(self.posts), n)
 
+    def test_no_wait(self):
+        self.assertEqual(config.C.apply({"seerr_days": 0}), {"seerr_days"})
+        state.WL.items = {("movie", "2"): ("Old", 2000), ("movie", "3"): ("Soon", 2027)}
+        self.pages = {"/movie/2": {"releaseDate": "2000-01-01"}, "/movie/3": {"releaseDate": "2027-02-01"}}
+        self.tick(0)
+        self.assertEqual([p["mediaId"] for p in self.posts], [2])
+
     def test_unread_watchlist_keeps_the_wait(self):
         state.WL.items = {("movie", "2"): ("Old", 2000)}
         self.tick(0)

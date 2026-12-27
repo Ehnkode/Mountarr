@@ -670,7 +670,7 @@
             <label class="sr"><span class="l"><b>API key</b><small>Settings › General in Seerr</small></span><input type="password" name="seerr_api_key" autocomplete="new-password"></label>
           </div>
           <div class="sc">
-            <label class="sr"><span class="l"><b>Request after</b><small>Watchlist titles and new seasons, counted from their release</small></span><span class="unit"><input type="number" min="1" max="365" name="seerr_days"><em>days</em></span></label>
+            <label class="sr"><span class="l"><b>Request after</b><small>Counted from when Mountarr first misses a title. 0 requests it right away</small></span><span class="unit"><input type="number" min="0" max="365" name="seerr_days"><em>days</em></span></label>
             <label class="sr"><span class="l"><b>Requests per day</b></span><span class="unit"><input type="number" min="1" max="100" name="seerr_per_day"><em>max</em></span></label>
             <label class="sr"><span class="l"><b>Everything that leaves my library</b><small>Off: only watchlist titles, your picks and your own collections</small></span><span class="switch"><input type="checkbox" name="seerr_dropped_all"><i></i></span></label>
           </div>
@@ -1558,7 +1558,7 @@ $('#wl-now').addEventListener('click', async () => {
 function seState(d) {
   const s = d._readonly.seerr || {}, day = t => new Date(t * 1000).toLocaleDateString(undefined, {day: 'numeric', month: 'short'});
   $('#se-state').textContent = !s.on ? 'Off' : !s.status ? 'Checking …'
-    : s.status !== 'connected' ? s.status[0].toUpperCase() + s.status.slice(1) : `Connected · ${fmt(s.total - s.requested)} missing · ${fmt(s.requested)} requested`;
+    : s.status !== 'connected' ? s.status[0].toUpperCase() + s.status.slice(1) : `Connected · ${fmt(s.total - s.requested)} missing · ${fmt(s.requested)} requested${(d._readonly.watchlist || {}).on ? '' : ' · no watchlist set up'}`;
   const what = r => r.state === 'requested' ? `<span class="pill">Requested ${esc(day(r.at))}</span>`
     : r.state === 'known' ? 'Already in Seerr' : r.state === 'unreleased' ? 'Not released yet'
     : r.state === 'failed' ? `<span class="bad">${esc(r.note)}</span>` : r.due * 1000 > Date.now() ? 'Request on ' + esc(day(r.due)) : 'Next in line';

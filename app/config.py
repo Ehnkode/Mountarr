@@ -71,7 +71,7 @@ class Config:
         self.seerr_enabled = _env_bool("SEERR_ENABLED", False)
         self.seerr_url = _env("SEERR_URL", "").rstrip("/")
         self.seerr_api_key = _env("SEERR_API_KEY", "")
-        self.seerr_days = max(1, int(_env("SEERR_DAYS", "10")))  # missing this long before it is requested
+        self.seerr_days = max(0, int(_env("SEERR_DAYS", "10")))  # missing this long before it is requested, 0 = at once
         self.seerr_per_day = max(1, int(_env("SEERR_PER_DAY", "5")))  # most requests in 24 hours
         self.seerr_dropped_all = _env_bool("SEERR_DROPPED_ALL", False)  # else only picked and watchlist titles
         # Plex collections made by Mountarr
@@ -217,7 +217,7 @@ class Config:
                 changed.add(k)
         self.connection_limit = max(1, int(self.connection_limit))
         self.probe_workers = max(1, int(self.probe_workers))
-        self.seerr_days, self.seerr_per_day = max(1, self.seerr_days), max(1, self.seerr_per_day)
+        self.seerr_days, self.seerr_per_day = max(0, self.seerr_days), max(1, self.seerr_per_day)
         if self.connection_limit > 1:
             self.probe_workers = min(self.probe_workers, self.connection_limit - 1)
         return changed

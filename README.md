@@ -125,7 +125,7 @@ Most settings live in the web UI. Saved UI settings take precedence over environ
 | `WATCHLIST_PLEX` | `false` | Include titles from your Plex watchlist in *Only what I pick* mode (uses `PLEX_TOKEN`) |
 | `TRAKT_LIST`, `TRAKT_CLIENT_ID` | | A public Trakt list (user name, `user/list` or a trakt.tv link) used the same way; the client ID comes from trakt.tv/oauth/applications |
 | `SEERR_ENABLED`, `SEERR_URL`, `SEERR_API_KEY` | `false` | Request missing titles in Seerr, Overseerr or Jellyseerr (API key: Settings › General there) |
-| `SEERR_DAYS`, `SEERR_PER_DAY` | `10`, `5` | Days a title must be missing before it is requested, and the most requests in 24 hours |
+| `SEERR_DAYS`, `SEERR_PER_DAY` | `10`, `5` | Days a title must be missing before it is requested (`0` = at once), and the most requests in 24 hours |
 | `SEERR_DROPPED_ALL` | `false` | Also request every title that leaves the library, not only watchlist titles, your picks and your own collections |
 | `CONNECTION_LIMIT` | `2` | Max parallel upstream connections (playback + probing) |
 | `PROBE_WORKERS` | `1` | Parallel size lookups (at most `CONNECTION_LIMIT - 1`) |
