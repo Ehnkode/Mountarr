@@ -72,6 +72,8 @@ class Watchlist:
     def __init__(self):
         self.tmdb = {"movie": set(), "series": set()}
         self.keys = set()  # title keys as State.title_key builds them
+        self.items = {}    # (kind, tmdb id) -> (title, year)
+        self.failed = False  # the last refresh could not read every list
         self.count = {}    # source -> titles found, or an error text
         self.last = 0.0
         self.wake = threading.Event()
@@ -175,10 +177,11 @@ class Watchlist:
                     code, f"failed ({code or type(e).__name__})")
                 log(f"Watchlist: {name} {count[name]}")
         tmdb = {"movie": set(), "series": set()}
-        keys = set()
+        keys, items = set(), {}
         for kind, t, title, year in out:
             if t and t.isdigit() and t != "0":
                 tmdb[kind].add(t)
+                items[(kind, t)] = (title or "", year)
             if title:
                 tt, yy = title_year(title, year, None)
                 keys.add(f"{kind[0]}:{base_name(tt, yy).lower()}")
@@ -186,7 +189,8 @@ class Watchlist:
             changed = False  # keep what we had: a network error must not empty the library
         else:
             changed = tmdb != self.tmdb or keys != self.keys
-            self.tmdb, self.keys = tmdb, keys
+            self.tmdb, self.keys, self.items = tmdb, keys, items
+        self.failed = failed
         self.count, self.last = count, time.time()
         return changed
 
@@ -204,7 +208,7 @@ class Watchlist:
                 except Exception as e:
                     dlog("Watchlist refresh failed:", type(e).__name__)
             elif self.tmdb["movie"] or self.tmdb["series"] or self.keys:
-                self.tmdb, self.keys, self.count = {"movie": set(), "series": set()}, set(), {}
+                self.tmdb, self.keys, self.items, self.count = {"movie": set(), "series": set()}, set(), {}, {}
                 _mark_changed()
             self.wake.wait(self.EVERY)
             self.wake.clear()
@@ -251,6 +255,7 @@ class State:
         self.trust_next = False  # source or login changed: the next catalog is taken as it is
         self.cat_changes = {}   # kind -> {"new": {id: name}, "gone": {id: name}} until seen
         self.gone = {}          # title key -> {kind,title,year,cat,img,at}: titles the source dropped this week
+        self.seerr = {}         # "movie:603" -> title missing at the source, see seerr.py
         self.account = {}       # source account: status, expiry, connections
         self.unused = {}        # size / failure key the catalog no longer uses -> since when
 
@@ -269,6 +274,7 @@ class State:
             self.categories = d.get("categories", self.categories)
             self.cat_changes = d.get("cat_changes") or {}
             self.gone = d.get("gone") or {}
+            self.seerr = d.get("seerr") or {}
             self.fail_reason = {k: v for k, v in (d.get("fail_reason") or {}).items() if k in self.failures}
             self.unused = d.get("unused") or {}
             log(f"State loaded: {len(self.movies)} movies, {len(self.series)} series, "
@@ -290,7 +296,7 @@ class State:
                  "failures": dict(self.failures), "last_catalog": self.last_catalog,
                  "categories": {k: dict(v) for k, v in self.categories.items()},
                  "cat_changes": json.loads(json.dumps(self.cat_changes)),
-                 "gone": dict(self.gone),
+                 "gone": dict(self.gone), "seerr": dict(self.seerr),
                  "fail_reason": {k: v for k, v in self.fail_reason.items() if k in self.failures},
                  "unused": dict(self.unused)}
             self.dirty_state = False

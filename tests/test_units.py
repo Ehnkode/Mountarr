@@ -16,6 +16,7 @@ import hcache  # noqa: E402
 import mediaserver  # noqa: E402
 import mount  # noqa: E402
 import names  # noqa: E402
+import seerr  # noqa: E402
 import state  # noqa: E402
 import store  # noqa: E402
 import strm  # noqa: E402
@@ -251,6 +252,151 @@ class TestSlotWait(unittest.TestCase):
         self.assertLess(time.time() - t, 3)
 
 
+class TestSeerr(unittest.TestCase):
+    """What is requested in Seerr, and when."""
+    NOW, DAY = 1_800_000_000, 86400  # 2027-01-15
+
+    def setUp(self):
+        self.S = state.S
+        for obj, names_ in ((state.S, ("movies", "series", "series_info", "gone", "seerr", "hold")),
+                            (state.WL, ("items", "last", "failed")),
+                            (config.C, ("seerr_days", "seerr_per_day", "seerr_dropped_all", "included_titles",
+                                        "collection_custom", "trakt_client_id", "trakt_list"))):
+            for n in names_:
+                self.addCleanup(setattr, obj, n, getattr(obj, n))
+        self.S.movies = [{"id": "1", "name": "Here (2020)", "tmdb": "1", "cat": "1"}]
+        self.S.series, self.S.series_info, self.S.gone, self.S.seerr, self.S.hold = [], {}, {}, {}, None
+        state.WL.items, state.WL.last, state.WL.failed = {}, self.NOW, False
+        config.C.seerr_days, config.C.seerr_per_day, config.C.seerr_dropped_all = 10, 5, False
+        config.C.trakt_client_id = config.C.trakt_list = "x"
+        self.posts, self.pages, self.answer = [], {}, (201, {})
+        self.X = seerr.Seerr()
+        self.X.call = self.call
+
+    def call(self, method, path, body=None):
+        if method == "POST":
+            self.posts.append(body)
+            return self.answer
+        return (200, {}) if path == "/auth/me" else (200, self.pages[path]) if path in self.pages else (404, {})
+
+    def tick(self, days, **kw):
+        self.X.tick(self.NOW + days * self.DAY, **kw)
+
+    def show(self, *seasons, **more):
+        return dict({"seasons": [{"seasonNumber": n, "episodeCount": c, "airDate": d} for n, c, d in seasons]}, **more)
+
+    def test_watchlist_movie_after_the_wait_and_only_once(self):
+        state.WL.items = {("movie", "1"): ("Here", 2020), ("movie", "2"): ("Old", 1964)}
+        self.pages["/movie/2"] = {"releaseDate": "1964-12-25"}  # before 1970
+        self.tick(0)
+        self.tick(9)
+        self.assertEqual(self.posts, [])
+        self.tick(10)
+        self.tick(12, again=True)
+        self.assertEqual(self.posts, [{"mediaType": "movie", "mediaId": 2}])
+        self.assertEqual(list(self.S.seerr), ["movie:2"])
+        self.assertEqual(self.X.info()["requested"], 1)
+        state.WL.items = {}  # off the list: forgotten
+        self.tick(13)
+        self.assertEqual(self.S.seerr, {})
+
+    def test_unreleased_known_and_refused(self):
+        state.WL.items = {("movie", t): (t, 2027) for t in "2345"}
+        self.pages = {"/movie/2": {"releaseDate": "2027-02-01"}, "/movie/3": {"releaseDate": "2020-01-01",
+                      "mediaInfo": {"status": 5}}, "/movie/4": {"releaseDate": ""}}
+        self.tick(0)
+        self.tick(11)
+        self.assertEqual({k[-1]: e["state"] for k, e in self.S.seerr.items()},
+                         {"2": "unreleased", "3": "known", "4": "unreleased", "5": "failed"})
+        self.assertEqual(self.posts, [])
+        self.answer = (403, {"message": "Movie Quota exceeded."})
+        self.tick(28)  # 2027-02-12
+        self.assertEqual(len(self.posts), 1)
+        self.assertEqual(self.S.seerr["movie:2"]["note"], "Movie Quota exceeded.")
+        self.tick(28.5)
+        self.assertEqual(len(self.posts), 1)  # not again on the same day
+        self.answer = (201, {})
+        self.tick(29)
+        self.assertEqual(self.S.seerr["movie:2"]["state"], "requested")
+        self.assertNotIn("note", self.S.seerr["movie:2"])
+
+    def test_daily_limit(self):
+        config.C.seerr_per_day = 2
+        state.WL.items = {("movie", str(t)): (str(t), 2000) for t in range(2, 7)}
+        self.pages = {f"/movie/{t}": {"releaseDate": "2000-01-01"} for t in range(2, 7)}
+        self.tick(0)
+        for day, n in ((10, 2), (10.5, 2), (11.1, 4), (12.2, 5)):
+            self.tick(day)
+            self.assertEqual(len(self.posts), n)
+
+    def test_unread_watchlist_keeps_the_wait(self):
+        state.WL.items = {("movie", "2"): ("Old", 2000)}
+        self.tick(0)
+        state.WL.items, state.WL.failed = {}, True
+        self.tick(5)
+        self.assertEqual(self.S.seerr["movie:2"]["since"], self.NOW)
+
+    def test_new_season_of_a_show_the_source_has(self):
+        state.WL.items = {("series", "9"): ("Show", 2018)}
+        self.S.series = [{"id": "7", "name": "Show (2018)", "tmdb": "9", "cat": "1", "mod": "1"}]
+        eps = [{"id": str(i), "s": 2, "e": i} for i in range(1, 9)]
+        self.pages["/tv/9"] = self.show((0, 3, "2018-01-01"), (1, 8, "2018-01-01"), (2, 8, "2020-01-01"),
+                                        (3, 8, "2027-01-10"), (4, 0, None))
+        self.tick(4)  # episodes not loaded yet
+        self.S.series_info = {"7": {"t": self.NOW, "eps": eps}}
+        self.tick(4)
+        self.assertEqual(self.posts, [])
+        self.tick(6)  # season 3 is out for ten days; season 1 was never there and stays that way
+        self.assertEqual(self.posts, [{"mediaType": "tv", "mediaId": 9, "seasons": [3]}])
+        self.tick(8)
+        self.assertEqual(len(self.posts), 1)
+
+    def test_no_request_when_the_source_numbers_a_show_differently(self):
+        state.WL.items = {("series", "9"): ("Anime", 2018)}
+        self.S.series = [{"id": "7", "name": "Anime", "tmdb": "9", "cat": "1", "mod": "1"}]
+        self.S.series_info = {"7": {"t": self.NOW, "eps": [{"id": str(i), "s": 1, "e": i} for i in range(1, 25)]}}
+        self.pages["/tv/9"] = self.show((1, 12, "2018-01-01"), (2, 12, "2019-01-01"))
+        self.tick(0)
+        self.assertEqual(self.posts, [])
+
+    def test_whole_show_without_seasons_seerr_has(self):
+        state.WL.items = {("series", "9"): ("Show", 2018)}
+        self.pages["/tv/9"] = self.show((1, 8, "2018-01-01"), (2, 8, "2020-01-01"), (3, 8, "2027-01-24"),
+                                        mediaInfo={"status": 4, "seasons": [{"seasonNumber": 1, "status": 5}]})
+        self.tick(0)
+        self.tick(10)
+        self.assertEqual(self.posts[0]["seasons"], [2])
+
+    def test_dropped_titles(self):
+        config.C.included_titles = ["m:picked (2001)"]
+        old = [{"id": "2", "name": "Picked (2001)", "tmdb": 2, "cat": "1"}, {"id": "3", "name": "Other (2002)", "tmdb": 3, "cat": "1"},
+               {"id": "4", "name": "No id (2003)", "cat": "1"}]
+        show = {"id": "7", "name": "Show (2018)", "tmdb": "9", "cat": "1"}
+        self.S.series_info = {"7": {"t": 1, "eps": [{"id": "1", "s": 2, "e": 1}]}}
+        catalog.note_gone("movie", old, self.S.movies)
+        catalog.note_gone("series", [show], [])
+        for g in self.S.gone.values():
+            g["at"] = self.NOW
+        self.pages = {"/movie/2": {"releaseDate": "2001-01-01"}, "/movie/3": {"releaseDate": "2002-01-01"},
+                      "/tv/9": self.show((1, 8, "2018-01-01"), (2, 8, "2020-01-01"))}
+        self.tick(1)
+        self.assertEqual(list(self.S.seerr), ["movie:2"])
+        config.C.seerr_dropped_all = True
+        self.tick(2)
+        self.S.gone = {}  # forgotten there after a week
+        self.tick(10)
+        self.assertEqual(sorted(p["mediaId"] for p in self.posts), [2, 3, 9])
+        self.assertEqual(next(p for p in self.posts if p["mediaId"] == 9)["seasons"], [2])  # only what was lost
+        self.S.movies = self.S.movies + [dict(old[0], name="Picked again")]  # back under another name
+        self.tick(11)
+        self.assertNotIn("movie:2", self.S.seerr)
+
+    def test_held_back_catalog_changes_nothing(self):
+        state.WL.items, self.S.hold = {("movie", "2"): ("Old", 2000)}, {"lost": {}}
+        self.tick(0)
+        self.assertEqual(self.S.seerr, {})
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -321,7 +467,7 @@ class TestMediaStem(unittest.TestCase):
 class TestStore(unittest.TestCase):
     STATE = {"version": 2, "movies": [{"stream_id": 1, "name": "A"}], "series": [], "last_catalog": 5.0,
              "sizes": {"1": 1000, "p:Movies/A/A.mkv": 1000}, "series_info": {}, "failures": {"9": [1, 2]},
-             "fail_reason": {}, "gone": {}, "unused": {}, "categories": {}, "cat_changes": {}}
+             "fail_reason": {}, "gone": {}, "unused": {}, "seerr": {}, "categories": {}, "cat_changes": {}}
 
     def setUp(self):
         self.dir = tempfile.mkdtemp()

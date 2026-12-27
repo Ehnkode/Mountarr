@@ -1,10 +1,12 @@
 """End-to-end tests: real app process against the fake Xtream server. Run: python -m unittest -v"""
+import contextlib
 import json
 import os
 import re
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -492,6 +494,41 @@ class TestWebUI(AppCase):
         self.api("settings", {"plex_token": "wrong"})
         self.wait_for(lambda: self.api("settings")["_readonly"]["watchlist"]["count"].get("plex") == "token not accepted")
         self.assertIn("Other%20Film", self.movies_listing())
+
+    def test_seerr(self):
+        """A watchlist title the source doesn't have is requested once, also across restarts."""
+        H = mock_xtream.MockHandler
+        H.seerr, H.seerr_requests = {"/movie/555": {"releaseDate": "2019-05-01"}}, []
+        self.wait_sizes(6)
+        mock = f"http://127.0.0.1:{self.mock.server_port}"
+        self.stop_app()
+        env = dict(WATCHLIST_PLEX_API=mock, PLEX_TOKEN="plextok", WATCHLIST_PLEX="true")
+        self.start_app(**env)
+
+        def info():
+            return self.api("settings")["_readonly"]["seerr"]
+        self.assertFalse(info()["on"])  # off unless switched on
+        self.wait_for(lambda: self.api("settings")["_readonly"]["watchlist"]["count"])
+        self.api("settings", {"seerr_enabled": True, "seerr_url": mock + "/", "seerr_api_key": "wrong"})
+        self.wait_for(lambda: info()["status"] == "API key not accepted")
+        self.api("settings", {"seerr_api_key": "seerrkey"})
+        self.wait_for(lambda: info()["status"] == "connected" and info()["items"])
+        self.assertEqual([(r["title"], r["state"]) for r in info()["items"]], [("Something Else (2019)", "missing")])
+        self.assertEqual(self.api("settings")["seerr_api_key"], "********")
+        with self.assertRaises(urllib.error.HTTPError):  # the key doesn't go to another address
+            self.api("settings", {"seerr_url": "http://evil.example"})
+        for _ in range(2):  # eleven days later, and once more
+            self.stop_app()
+            with contextlib.closing(sqlite3.connect(os.path.join(self.data, "state.db"))) as con, con:
+                e = json.loads(con.execute("SELECT value FROM entries WHERE key = 'movie:555'").fetchone()[0])
+                e["since"] -= 11 * 86400
+                con.execute("UPDATE entries SET value = ? WHERE key = 'movie:555'", (json.dumps(e),))
+            self.start_app(**env)
+            self.wait_for(lambda: self.api("settings")["_readonly"]["watchlist"]["count"])
+            self.api("action", {"action": "seerr"})
+            self.wait_for(lambda: info()["status"] == "connected")
+            self.assertEqual(info()["requested"], 1)
+        self.assertEqual(H.seerr_requests, [{"mediaType": "movie", "mediaId": 555}])
 
     def test_plex_signin(self):
         """Sign in with Plex: PIN, own servers only, a working address, the mount path from the libraries."""

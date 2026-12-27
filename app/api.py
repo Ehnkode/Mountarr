@@ -20,6 +20,7 @@ import catalog
 import strm
 import mediaserver
 import colls
+import seerr
 import workers
 import web
 
@@ -241,7 +242,8 @@ def api_get(name, q):
         d["_readonly"] = {"account": {k: v for k, v in state.S.account.items() if k != "t"},
                           "strm_url": strm.strm_base(), "auth_token_set": bool(C.auth_token), "ui_password_set": web.UIP.is_set(),
                           "ui_password_env": bool(C.ui_password), "data_dir": C.data_dir, "version": VERSION, "mount": mount.M.info(),
-                          "header_cache": hcache.HC.info(), "watchlist": state.WL.info(), "collections": colls.COL.info()}
+                          "header_cache": hcache.HC.info(), "watchlist": state.WL.info(), "collections": colls.COL.info(),
+                          "seerr": seerr.SEERR.info()}
         return d
     if name == "categories":
         out = {}
@@ -363,7 +365,8 @@ def api_get(name, q):
 # enters the secret again, so the UI cannot be used to send it somewhere else
 SECRET_FOR_URL = {"xtream_url": ("password", "the source password"),
                   "plex_url": ("plex_token", "the Plex token"),
-                  "jellyfin_url": ("jellyfin_api_key", "the Jellyfin/Emby API key")}
+                  "jellyfin_url": ("jellyfin_api_key", "the Jellyfin/Emby API key"),
+                  "seerr_url": ("seerr_api_key", "the Seerr API key")}
 
 
 def check_secrets(body):
@@ -407,6 +410,8 @@ def api_post(name, body):
             strm._strm_state["written"] = None
         if changed & {"watchlist_plex", "trakt_client_id", "trakt_list", "plex_token"}:
             state.WL.wake.set()
+        if any(k.startswith("seerr_") for k in changed):
+            seerr.SEERR.check()
         if any(k.startswith("collection_") for k in changed) or changed & {"plex_url", "plex_token"}:
             colls.COL.wake.set()
         if "header_cache_gb" in changed:
@@ -467,6 +472,8 @@ def api_post(name, body):
                 state.S.dirty_state = True
         elif a == "watchlist":
             state.WL.wake.set()
+        elif a == "seerr":
+            seerr.SEERR.check()
         elif a == "collections":
             colls.COL.wake.set()
         elif a == "retry_failed":

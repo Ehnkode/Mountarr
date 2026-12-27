@@ -38,6 +38,7 @@ class MockHandler(BaseHTTPRequestHandler):
     sizes = {}
     stalled_until = 0.0
     requests = []
+    seerr, seerr_requests = {}, []  # fake Seerr: path -> answer, bodies of the requests made
     posts = []  # (path, X-Emby-Token, json body) - fake Jellyfin/Emby API
     colls = {}  # fake Plex collections: ratingKey -> {"title", "items", "section"}
     plex_calls = []
@@ -57,9 +58,9 @@ class MockHandler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-    def _json(self, obj):
+    def _json(self, obj, code=200):
         b = json.dumps(obj).encode()
-        self.send_response(200)
+        self.send_response(code)
         self.send_header("Content-Length", str(len(b)))
         self.end_headers()
         self.wfile.write(b)
@@ -265,6 +266,9 @@ class MockHandler(BaseHTTPRequestHandler):
         body = json.loads(raw) if raw else None
         if self._plex_tv("POST", u) or self._plex("POST", u) or self._jf("POST", u, body):
             return
+        if u.path == "/api/v1/request" and self.headers.get("X-Api-Key") == "seerrkey":
+            MockHandler.seerr_requests.append(body)
+            return self._json({"id": 1}, 201)
         MockHandler.posts.append((self.path, self.headers.get("X-Emby-Token"), body))
         self._status(204)
 
@@ -301,6 +305,10 @@ class MockHandler(BaseHTTPRequestHandler):
                  "Guid": [{"id": "imdb://tt1"}, {"id": "tmdb://999"}]}]}})
         if u.path == "/library/metadata/a1":
             return self._json({"MediaContainer": {"Metadata": [{"Guid": [{"id": "tmdb://555"}]}]}})
+        if u.path.startswith("/api/v1/"):  # fake Seerr
+            if self.headers.get("X-Api-Key") != "seerrkey":
+                return self._json({"message": "forbidden"}, 403)
+            return self._json(MockHandler.seerr.get(u.path[7:], {"id": 1}))
         if u.path == "/users/bob/watchlist":  # fake Trakt list
             if self.headers.get("trakt-api-key") != "cid":
                 self.send_response(403)
