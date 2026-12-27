@@ -38,6 +38,9 @@ class MockHandler(BaseHTTPRequestHandler):
     sizes = {}
     stalled_until = 0.0
     requests = []
+    grabs = [{"eventType": "grabbed", "date": "2027-01-01T00:00:05Z"}]  # what the fake Sonarr's search found
+    sonarr = []  # fake Sonarr: (method, path, body) of what it was told
+    seerr, seerr_requests = {}, []  # fake Seerr: path -> answer, bodies of the requests made
     posts = []  # (path, X-Emby-Token, json body) - fake Jellyfin/Emby API
     colls = {}  # fake Plex collections: ratingKey -> {"title", "items", "section"}
     plex_calls = []
@@ -57,9 +60,28 @@ class MockHandler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-    def _json(self, obj):
+    def _sonarr(self, u, body):
+        """Fake Sonarr that doesn't know any show yet."""
+        if self.headers.get("X-Api-Key") != "sonarrkey":
+            return self._json({}, 401)
+        p, S = u.path[14:], MockHandler.sonarr
+        if body is not None:
+            S.append((self.command, p, body))
+            return self._json({"id": 5, "queued": "2027-01-01T00:00:00Z"}, 201)
+        eps = [{"id": n, "seriesId": 5, "seasonNumber": 1 + n // 100, "episodeNumber": n % 100, "airDateUtc": "2018-01-01T00:00:00Z", "hasFile": False,
+                "monitored": True} for n in (*range(1, 11), *range(101, 111))]
+        if p.startswith("/command/"):
+            return self._json({"status": "completed"})
+        if p.startswith("/episode/"):
+            return self._json(eps[0])
+        return self._json({"/system/status": {"appName": "Sonarr"}, "/qualityprofile": [{"id": 1, "name": "Any"}, {"id": 4, "name": "HD-1080p"}],
+                           "/rootfolder": [{"path": "/tv"}], "/series/lookup": [{"title": "My Show", "year": 2018, "tvdbId": 1, "seasons": []}],
+                           "/episode": eps, "/series": [], "/series/5": {"id": 5, "monitored": True}, "/queue/details": [],
+                           "/history": {"records": MockHandler.grabs}}[p])
+
+    def _json(self, obj, code=200):
         b = json.dumps(obj).encode()
-        self.send_response(200)
+        self.send_response(code)
         self.send_header("Content-Length", str(len(b)))
         self.end_headers()
         self.wfile.write(b)
@@ -252,7 +274,10 @@ class MockHandler(BaseHTTPRequestHandler):
         return False
 
     def do_PUT(self):
-        self._plex("PUT", urllib.parse.urlsplit(self.path))
+        u = urllib.parse.urlsplit(self.path)
+        if u.path.startswith("/sonarr/"):
+            return self._sonarr(u, json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+        self._plex("PUT", u)
 
     def do_DELETE(self):
         u = urllib.parse.urlsplit(self.path)
@@ -263,8 +288,13 @@ class MockHandler(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(n) if n else b""
         body = json.loads(raw) if raw else None
+        if u.path.startswith("/sonarr/"):
+            return self._sonarr(u, body)
         if self._plex_tv("POST", u) or self._plex("POST", u) or self._jf("POST", u, body):
             return
+        if u.path == "/api/v1/request" and self.headers.get("X-Api-Key") == "seerrkey":
+            MockHandler.seerr_requests.append(body)
+            return self._json({"id": 1}, 201)
         MockHandler.posts.append((self.path, self.headers.get("X-Emby-Token"), body))
         self._status(204)
 
@@ -295,12 +325,20 @@ class MockHandler(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
+            if int(dict(urllib.parse.parse_qsl(u.query))["X-Plex-Container-Size"]) > 20:  # like plex.tv
+                return self._json({}, 400)
             return self._json({"MediaContainer": {"totalSize": 2, "Metadata": [
                 {"type": "movie", "title": "Something Else", "year": 2019, "ratingKey": "a1"},
                 {"type": "show", "title": "My Show", "year": 2018, "ratingKey": "b2",
                  "Guid": [{"id": "imdb://tt1"}, {"id": "tmdb://999"}]}]}})
         if u.path == "/library/metadata/a1":
             return self._json({"MediaContainer": {"Metadata": [{"Guid": [{"id": "tmdb://555"}]}]}})
+        if u.path.startswith("/sonarr/api/v3/"):
+            return self._sonarr(u, None)
+        if u.path.startswith("/api/v1/"):  # fake Seerr
+            if self.headers.get("X-Api-Key") != "seerrkey":
+                return self._json({"message": "forbidden"}, 403)
+            return self._json(MockHandler.seerr.get(u.path[7:], {"id": 1}))
         if u.path == "/users/bob/watchlist":  # fake Trakt list
             if self.headers.get("trakt-api-key") != "cid":
                 self.send_response(403)

@@ -120,6 +120,12 @@ def note_gone(kind, old, new):
             title, year = title_year(it["name"], it.get("year"), state.S.strip_re)
             state.S.gone[k] = {"kind": kind, "title": title, "year": year, "img": it.get("img") or "",
                          "cat": names.get(str(it.get("cat")), ""), "cid": str(it.get("cat")), "rating": it.get("rating"), "at": now}
+            t = str(it.get("tmdb") or "").strip()
+            if t.isdigit() and t != "0":  # for a request to Seerr
+                state.S.gone[k].update(tmdb=t, lib=state.S.selected(kind, it))
+                if kind == "series":
+                    eps = (state.S.series_info.get(str(it["id"])) or {}).get("eps") or []
+                    state.S.gone[k]["seasons"] = sorted({e["s"] for e in eps if e["s"]})
 
 
 def apply_catalog(movies, series, cats, record=True):

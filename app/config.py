@@ -12,7 +12,7 @@ from collections import deque
 APP_NAME = "Mountarr"
 
 
-VERSION = "1.9.0"
+VERSION = "1.10.0"
 
 
 REPO = "Ehnkode/Mountarr"
@@ -67,6 +67,20 @@ class Config:
         self.watchlist_plex = _env_bool("WATCHLIST_PLEX", False)  # uses PLEX_TOKEN
         self.trakt_client_id = _env("TRAKT_CLIENT_ID", "")
         self.trakt_list = _env("TRAKT_LIST", "")  # user, user/watchlist, user/<list> or a trakt.tv link
+        # requests to Seerr (Overseerr / Jellyseerr) for titles the source doesn't deliver
+        self.seerr_enabled = _env_bool("SEERR_ENABLED", False)
+        self.seerr_url = _env("SEERR_URL", "").rstrip("/")
+        self.seerr_api_key = _env("SEERR_API_KEY", "")
+        self.seerr_days = max(0, int(_env("SEERR_DAYS", "10")))  # missing this long before it is requested, 0 = at once
+        self.seerr_per_day = max(1, int(_env("SEERR_PER_DAY", "5")))  # most requests in 24 hours
+        self.seerr_retry_days = max(0, int(_env("SEERR_RETRY_DAYS", "7")))  # nothing found: search again, 0 = never
+        self.seerr_dropped_all = _env_bool("SEERR_DROPPED_ALL", False)  # else only picked and watchlist titles
+        # single episodes from Sonarr; wait and daily limit are the ones above
+        self.sonarr_url = _env("SONARR_URL", "").rstrip("/")
+        self.sonarr_api_key = _env("SONARR_API_KEY", "")
+        self.sonarr_auto = _env_bool("SONARR_AUTO", False)  # else only with the button in the series window
+        self.sonarr_profile = _env("SONARR_PROFILE", "")  # quality profile id for new shows, empty = Sonarr's first
+        self.sonarr_folder = _env("SONARR_FOLDER", "")  # root folder for new shows, empty = Sonarr's first
         # Plex collections made by Mountarr
         self.collection_categories = {"movie": [], "series": []}  # category ids that become a collection
         self.collection_watchlist = _env_bool("COLLECTION_WATCHLIST", False)
@@ -144,6 +158,12 @@ class Config:
         "merge_versions": ("merge_versions", bool, None), "debug": ("debug", bool, None),
         "watchlist_plex": ("watchlist_plex", bool, None), "trakt_client_id": ("trakt_client_id", str, None),
         "trakt_list": ("trakt_list", str, None),
+        "seerr_enabled": ("seerr_enabled", bool, None), "seerr_url": ("seerr_url", str, None),
+        "seerr_api_key": ("seerr_api_key", str, None), "seerr_days": ("seerr_days", int, None),
+        "seerr_per_day": ("seerr_per_day", int, None), "seerr_dropped_all": ("seerr_dropped_all", bool, None),
+        "sonarr_url": ("sonarr_url", str, None), "sonarr_api_key": ("sonarr_api_key", str, None),
+        "sonarr_auto": ("sonarr_auto", bool, None), "seerr_retry_days": ("seerr_retry_days", int, None), "sonarr_profile": ("sonarr_profile", str, None),
+        "sonarr_folder": ("sonarr_folder", str, None),
         "collection_categories": ("collection_categories", dict, None),
         "collection_watchlist": ("collection_watchlist", bool, None),
         "collection_watchlist_title": ("collection_watchlist_title", str, None),
@@ -177,7 +197,7 @@ class Config:
         "excluded_titles": ("excluded_titles", list, None),
         "included_titles": ("included_titles", list, None),
     }
-    SECRET = {"password", "plex_token", "jellyfin_api_key", "trakt_client_id"}
+    SECRET = {"password", "plex_token", "jellyfin_api_key", "trakt_client_id", "seerr_api_key", "sonarr_api_key"}
 
     def apply(self, d):
         """Apply a (partial) settings dict. Returns the set of keys that changed."""
@@ -196,7 +216,7 @@ class Config:
             elif typ is str:
                 v = str(v).strip()
                 if attr in ("xtream_url", "plex_url", "plex_library_path", "strm_base_url",
-                            "jellyfin_url", "jellyfin_library_path"):
+                            "jellyfin_url", "jellyfin_library_path", "seerr_url", "sonarr_url"):
                     v = v.rstrip("/")
             elif not isinstance(v, typ):
                 continue
@@ -207,6 +227,8 @@ class Config:
                 changed.add(k)
         self.connection_limit = max(1, int(self.connection_limit))
         self.probe_workers = max(1, int(self.probe_workers))
+        self.seerr_days, self.seerr_per_day = max(0, self.seerr_days), max(1, self.seerr_per_day)
+        self.seerr_retry_days = max(0, self.seerr_retry_days)
         if self.connection_limit > 1:
             self.probe_workers = min(self.probe_workers, self.connection_limit - 1)
         return changed
@@ -361,7 +383,8 @@ _CRED_PATH = re.compile(r"/(movie|series|live)/[^/\s]+/[^/\s]+/")
 
 def redact(line):
     line = _CRED_PATH.sub(r"/\1/***/***/", line)
-    for secret in (C.password, C.plex_token, C.jellyfin_api_key, C.auth_token, C.ui_password, C.trakt_client_id):
+    for secret in (C.password, C.plex_token, C.jellyfin_api_key, C.auth_token, C.ui_password, C.trakt_client_id,
+                   C.seerr_api_key, C.sonarr_api_key):
         if secret and len(secret) >= 3:
             line = line.replace(secret, "***")
     return line

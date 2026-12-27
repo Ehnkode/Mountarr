@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.parse
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
 import activity  # noqa: E402
@@ -16,6 +17,7 @@ import hcache  # noqa: E402
 import mediaserver  # noqa: E402
 import mount  # noqa: E402
 import names  # noqa: E402
+import seerr  # noqa: E402
 import state  # noqa: E402
 import store  # noqa: E402
 import strm  # noqa: E402
@@ -251,6 +253,409 @@ class TestSlotWait(unittest.TestCase):
         self.assertLess(time.time() - t, 3)
 
 
+class TestSeerr(unittest.TestCase):
+    """What is requested in Seerr, and when."""
+    NOW, DAY = 1_800_000_000, 86400  # 2027-01-15
+
+    def setUp(self):
+        self.S = state.S
+        for obj, names_ in ((state.S, ("movies", "series", "series_info", "gone", "seerr", "hold", "sizes", "failures")),
+                            (state.WL, ("items", "last", "failed")),
+                            (config.C, ("seerr_enabled", "seerr_url", "seerr_api_key", "seerr_days", "seerr_per_day", "seerr_retry_days",
+                                        "seerr_dropped_all", "sonarr_url", "sonarr_api_key", "sonarr_auto", "sonarr_profile", "sonarr_folder", "included_titles",
+                                        "collection_custom", "trakt_client_id", "trakt_list"))):
+            for n in names_:
+                self.addCleanup(setattr, obj, n, getattr(obj, n))
+        self.S.movies = [{"id": "1", "name": "Here (2020)", "tmdb": "1", "cat": "1"}]
+        self.S.series, self.S.series_info, self.S.gone, self.S.seerr, self.S.hold = [], {}, {}, {}, None
+        state.WL.items, state.WL.last, state.WL.failed = {}, self.NOW, False
+        config.C.seerr_days, config.C.seerr_per_day, config.C.seerr_dropped_all = 10, 5, False
+        config.C.trakt_client_id = config.C.trakt_list = "x"
+        config.C.seerr_enabled, config.C.seerr_url, config.C.seerr_api_key = True, "http://seerr", "k"
+        self.posts, self.deleted, self.pages, self.answer = [], [], {}, (201, {})
+        self.X = seerr.Seerr()
+        self.X.call = self.call
+
+    def call(self, method, path, body=None):
+        if method == "DELETE":
+            self.deleted.append(int(path.split("/")[-1]))
+            return 204, {}
+        if method == "POST":
+            self.posts.append(body)
+            return self.answer[0], {"id": 100 + len(self.posts), **self.answer[1]}
+        return (200, {}) if path == "/auth/me" else (200, self.pages[path]) if path in self.pages else (404, {})
+
+    def tick(self, days, **kw):
+        self.X.tick(self.NOW + days * self.DAY, **kw)
+
+    def show(self, *seasons, **more):
+        return dict({"seasons": [{"seasonNumber": n, "episodeCount": c, "airDate": d} for n, c, d in seasons]}, **more)
+
+    def test_watchlist_movie_after_the_wait_and_only_once(self):
+        state.WL.items = {("movie", "1"): ("Here", 2020), ("movie", "2"): ("Old", 1964)}
+        self.pages["/movie/2"] = {"releaseDate": "1964-12-25"}  # before 1970
+        self.tick(0)
+        self.tick(9)
+        self.assertEqual(self.posts, [])
+        self.tick(10)
+        self.pages["/movie/2"]["mediaInfo"] = {"status": 3, "requests": [{"status": 2}]}
+        self.tick(12, again=True)
+        self.assertEqual(self.posts, [{"mediaType": "movie", "mediaId": 2}])
+        self.assertEqual(list(self.S.seerr), ["movie:2"])
+        self.assertEqual(self.X.info()["requested"], 1)
+        state.WL.items = {}  # off the list: forgotten
+        self.tick(13)
+        self.assertEqual(self.S.seerr, {})
+
+    def test_unreleased_known_and_refused(self):
+        state.WL.items = {("movie", t): (t, 2027) for t in "2345"}
+        self.pages = {"/movie/2": {"releaseDate": "2027-02-01"}, "/movie/3": {"releaseDate": "2020-01-01",
+                      "mediaInfo": {"status": 5}}, "/movie/4": {"releaseDate": ""}}
+        self.tick(0)
+        self.tick(11)
+        self.assertEqual({k[-1]: e["state"] for k, e in self.S.seerr.items()},
+                         {"2": "unreleased", "3": "known", "4": "unreleased", "5": "failed"})
+        self.assertEqual(self.posts, [])
+        self.answer = (403, {"message": "Movie Quota exceeded."})
+        self.tick(28)  # 2027-02-12
+        self.assertEqual(len(self.posts), 1)
+        self.assertEqual(self.S.seerr["movie:2"]["note"], "Movie Quota exceeded.")
+        self.tick(28.5)
+        self.assertEqual(len(self.posts), 1)  # not again on the same day
+        self.answer = (201, {})
+        self.tick(29)
+        self.assertEqual(self.S.seerr["movie:2"]["state"], "requested")
+        self.assertNotIn("note", self.S.seerr["movie:2"])
+
+    def test_searched_again_when_nothing_was_found(self):
+        state.WL.items = {("movie", "2"): ("Old", 1964), ("series", "9"): ("Show", 2018)}
+        config.C.seerr_days = 0
+        self.pages = {"/movie/2": {"releaseDate": "1964-12-25"}, "/tv/9": self.show((1, 8, "2018-01-01"), (2, 8, "2020-01-01"))}
+        self.tick(0)
+        self.assertEqual(len(self.posts), 2)
+        own = {k: e["reqs"][0][0] for k, e in self.S.seerr.items()}
+
+        def pages(movie, show, **more):
+            self.pages["/movie/2"]["mediaInfo"] = {"status": 3, "requests": [{"id": 1, "status": 2}, {"id": movie, "status": 2}], **more}
+            self.pages["/tv/9"]["mediaInfo"] = {"status": 4, "requests": [{"id": show, "status": 2}], "seasons": [{"seasonNumber": 1, "status": 4}]}
+        pages(own["movie:2"], own["series:9"])
+        self.tick(6)
+        self.assertEqual(self.deleted, [])
+        pages(own["movie:2"], own["series:9"], downloadStatus=[{}])
+        self.tick(7)
+        self.assertEqual(self.deleted, [])  # downloading, and of the show something is there
+        pages(own["movie:2"], own["series:9"])
+        self.tick(8)
+        self.assertEqual((self.deleted, self.posts[2:]), ([own["movie:2"]], [{"mediaType": "movie", "mediaId": 2}]))  # not request 1
+        pages(103, own["series:9"])
+        self.pages["/tv/9"]["mediaInfo"]["seasons"] = []
+        self.answer = (403, {"message": "Quota"})
+        self.tick(14)  # the movie isn't due yet, the show can't be requested again now
+        self.assertEqual((self.deleted[1:], self.S.seerr["series:9"]["state"]), ([own["series:9"]], "failed"))
+        self.pages["/tv/9"].pop("mediaInfo")
+        self.answer = (201, {})
+        self.tick(14.9)
+        self.tick(15.1)
+        self.assertEqual((self.S.seerr["series:9"]["state"], self.posts[-1]["seasons"]), ("requested", [1, 2]))
+        config.C.seerr_retry_days, n = 0, len(self.deleted)
+        self.tick(40)
+        self.assertEqual(len(self.deleted), n)
+
+    def test_daily_limit(self):
+        config.C.seerr_per_day = 2
+        state.WL.items = {("movie", str(t)): (str(t), 2000) for t in range(2, 7)}
+        self.pages = {f"/movie/{t}": {"releaseDate": "2000-01-01"} for t in range(2, 7)}
+        self.tick(0)
+        for day, n in ((10, 2), (10.5, 2), (11.1, 4), (12.2, 5)):
+            self.tick(day)
+            self.assertEqual(len(self.posts), n)
+
+    def test_request_deleted_in_seerr_or_taken_off_the_list(self):
+        state.WL.items = {("movie", t): (t, 2000) for t in "2345"}
+        page = {"releaseDate": "2000-01-01"}
+        self.pages = {f"/movie/{t}": page for t in "2345"}
+        config.C.seerr_days = 0
+        self.X.tick(self.NOW)
+        self.assertEqual(self.X.info()["requested"], 4)
+        self.pages = {"/movie/2": dict(page, mediaInfo={"status": 3, "requests": [{"status": 2}]}),  # still open
+                      "/movie/3": dict(page, mediaInfo={"status": 1, "requests": []}),  # deleted there
+                      "/movie/4": dict(page, mediaInfo={"status": 5, "requests": [{"status": 5}]})}  # downloaded; 5: no answer
+        self.tick(1)
+        self.tick(2, again=True)
+        self.assertEqual([r["id"] for r in self.X.info()["items"]], ["movie:2", "movie:5"])
+        self.X.remove("movie:5")
+        self.tick(3, again=True)
+        self.assertEqual((len(self.posts), self.X.info()["total"], self.X.info()["ignored"]), (4, 1, 2))
+        self.assertEqual(sorted(r["id"] for r in self.X.info(removed=9)["removed"]), ["movie:3", "movie:5"])
+        self.pages["/movie/3"] = page
+        self.X.restore("movie:3")
+        self.assertEqual([r["id"] for r in self.X.info(removed=9)["removed"]], ["movie:5"])
+        self.tick(4)
+        self.assertEqual([p["mediaId"] for p in self.posts[4:]], [3])
+        state.WL.items = {}
+        self.tick(5)
+        self.assertEqual(self.S.seerr, {})
+
+    # ----- episodes, with a fake Sonarr -----
+    def sonarr(self, existing=True, auto=True):
+        """A show of which the source has s01e01 (fine), e02 (unreachable), e04 (fine) and not e03."""
+        config.C.sonarr_url, config.C.sonarr_api_key, config.C.sonarr_auto = "http://sonarr", "k", auto
+        config.C.seerr_enabled = False
+        state.WL.items, state.WL.tmdb = {("series", "9"): ("Show", 2018)}, {"movie": set(), "series": {"9"}}
+        self.addCleanup(setattr, state.WL, "tmdb", {"movie": set(), "series": set()})
+        self.S.series = [{"id": "7", "name": "Show (2018)", "tmdb": "9", "cat": "1", "mod": "1"}]
+        self.S.series_info = {"7": {"t": self.NOW, "eps": [{"id": str(n), "s": 1, "e": n} for n in (1, 2, 4)]}}
+        self.S.sizes, self.S.failures = {"e1": 1, "e4": 1}, {"e2": [self.NOW, 5]}
+        self.eps = [{"id": 100 + n, "seriesId": 5, "seasonNumber": 1, "episodeNumber": n, "airDateUtc": "2018-01-01T00:00:00Z", "hasFile": False,
+                     "monitored": False} for n in range(1, 6)]
+        show = {"title": "Show", "year": 2018, "tvdbId": 1, "tmdbId": 9, "seasons": [{"seasonNumber": 1, "monitored": True}]}
+        self.there, self.found = [{**show, "id": 5}] if existing else [], {"tmdb:9": [show]}
+        self.calls, self.terms, self.grabs, self.on = [], [], [], True
+        self.X.sonarr.call = self.sonarr_call
+
+    def sonarr_call(self, method, path, body=None):
+        if method != "GET":
+            self.calls.append((method, path, body))
+            for x in self.eps if path == "/episode/monitor" else []:
+                x["monitored"] = x["monitored"] or x["id"] in body["episodeIds"]
+            return (201, {"id": 5}) if path == "/series" else (202 if path == "/episode/monitor" else 201, {"id": 8, "queued": "2027-01-01T00:00:00Z"})
+        if path.startswith("/command/"):
+            return 200, {"status": "completed"}
+        if path.startswith(("/queue", "/history")):
+            return 200, [] if path[1] == "q" else {"records": self.grabs}
+        if path.startswith("/series/lookup"):
+            self.terms.append(urllib.parse.unquote(path.split("term=")[1]))
+            return 200, self.found.get(self.terms[-1], [])
+        if path.startswith("/episode/"):
+            x = [x for x in self.eps if x["id"] == int(path[9:])]
+            return (200, x[0]) if x else (404, {})
+        return 200, {"/system/status": {"appName": "Sonarr"}, "/qualityprofile": [{"id": 1, "name": "Any"}, {"id": 4, "name": "HD"}],
+                     "/rootfolder": [{"path": "/tv"}], "/series": self.there, "/series/5": {"id": 5, "title": "Show", "monitored": self.on},
+                     "/episode?seriesId=5": self.eps}[path]
+
+    def etick(self, days, **kw):
+        self.X.tick_episodes(self.NOW + days * self.DAY, **kw)
+
+    def test_episodes_after_the_wait(self):
+        self.sonarr()
+        self.etick(0)
+        self.etick(9)
+        self.assertEqual(self.calls, [])
+        self.assertEqual([r["what"] for r in self.X.info()["items"]], ["Season 1, episode 2", "Season 1, episode 3"])
+        self.etick(10)
+        self.assertEqual(self.calls, [("PUT", "/episode/monitor", {"episodeIds": [102, 103], "monitored": True}),
+                                      ("POST", "/command", {"name": "EpisodeSearch", "episodeIds": [102, 103]})])
+        for x in self.eps:
+            x["monitored"] = True
+        self.eps[1]["hasFile"] = True  # downloaded
+        self.eps[2]["monitored"] = False  # not wanted any more
+        self.etick(11, again=True)
+        self.assertEqual((self.X.info()["total"], len(self.calls)), (0, 2))
+        self.assertEqual(sorted(e["state"] for e in self.S.seerr.values()), ["done", "ignored"])
+        self.S.sizes["e2"] = 1  # the source delivers it again
+        self.etick(12)
+        self.assertEqual(list(self.S.seerr), ["ep:s:show (2018):1:3"])
+
+    def test_episodes_share_the_daily_limit(self):
+        self.sonarr()
+        config.C.seerr_per_day = 1
+        self.etick(0)
+        self.etick(10)
+        self.assertEqual(self.X.info()["requested"], 1)
+        for x in self.eps:
+            x["monitored"] = True
+        self.etick(11.1)
+        self.assertEqual(self.X.info()["requested"], 2)
+
+    def test_episode_button(self):
+        self.sonarr(existing=False, auto=False)
+        config.C.sonarr_profile = "4"
+        self.etick(0)
+        self.assertEqual(self.S.seerr, {})  # nothing by itself
+        r = self.X.request_episode("s:show (2018)", 1, 3)
+        self.assertEqual(r["state"], "requested")
+        add = self.calls[0][2]  # a new show: nothing of it is monitored or searched but the episode
+        self.assertEqual((add["qualityProfileId"], add["rootFolderPath"], add["seasons"][0]["monitored"],
+                          add["addOptions"]["monitor"]), (4, "/tv", False, "skip"))
+        self.assertEqual(self.X.left(time.time()), 5)  # outside the daily limit
+        self.assertEqual(self.calls[-1][2]["episodeIds"], [103])
+        self.eps = self.eps[:3]  # Sonarr has fewer episodes than the source: numbered differently
+        self.assertIn("numbered", self.X.request_episode("s:show (2018)", 1, 2)["note"])
+        self.assertEqual(list(self.S.seerr), ["ep:s:show (2018):1:3"])
+
+    def test_episode_button_shows_what_the_search_found(self):
+        self.sonarr(auto=False)
+        for x in self.eps:
+            x["monitored"] = True
+        press = lambda: self.X.request_episode("s:show (2018)", 1, 2)
+        self.assertEqual(press()["note"], "no release found")
+        self.grabs = [{"eventType": "grabbed", "date": "2026-12-31T23:59:59Z"}]  # by an older search
+        self.assertEqual(press()["note"], "no release found")
+        self.grabs[0]["date"] = "2027-01-01T00:00:03Z"
+        self.assertEqual(press()["note"], "sent to the download client")
+        self.assertEqual(len(self.calls), 6)  # every press searches
+
+    def test_episode_button_when_sonarr_has_a_file(self):
+        self.sonarr(auto=False)
+        self.eps[1].update(hasFile=True, episodeFileId=3, episodeFile={"path": "/tv/Show/2.mkv"}, monitored=True)
+        press = lambda: self.X.request_episode("s:show (2018)", 1, 2)
+        r = press()
+        self.assertEqual((r["state"], r["note"], self.calls), ("done", "/tv/Show/2.mkv", []))
+        r = press()  # again: search anyway
+        self.assertEqual((r["state"], r["note"], len(self.calls)), ("done", "nothing better found", 2))
+        self.grabs = [{"eventType": "grabbed", "date": "2027-01-01T00:00:03Z"}]
+        self.assertEqual(press()["state"], "requested")
+        self.eps[1]["episodeFileId"] = 4  # the new file is there
+        self.X.tick_episodes()
+        self.assertEqual(self.S.seerr["ep:s:show (2018):1:2"]["state"], "done")
+
+    def test_show_is_monitored_for_the_episode(self):
+        self.sonarr(auto=False)
+        self.on = False
+        press = lambda n: self.X.request_episode("s:show (2018)", 1, n)
+        self.assertEqual(press(2)["note"], "no release found")
+        self.assertEqual(self.calls[0], ("PUT", "/series/5", {"id": 5, "title": "Show", "monitored": True, "monitorNewItems": "none"}))
+        press(3)  # e02 is monitored now, but by us
+        self.assertEqual(len([c for c in self.calls if c[1] == "/series/5"]), 2)
+        self.eps[4]["monitored"] = True  # Sonarr would fetch this one as well: hands off
+        self.assertIn("isn't monitored", press(3)["note"])
+        self.assertEqual(len([c for c in self.calls if c[1] == "/series/5"]), 2)
+
+    def test_episode_nothing_was_found_for_is_searched_again(self):
+        self.sonarr(auto=False)
+        self.X.request_episode("s:show (2018)", 1, 2)
+        n, now = len(self.calls), time.time()
+        for days, searches in ((6, 0), (8, 1), (9, 1), (16, 2)):
+            self.X.tick_episodes(now + days * self.DAY)
+            self.assertEqual(len(self.calls) - n, searches)
+        config.C.seerr_retry_days = 0  # never
+        self.X.tick_episodes(now + 28 * self.DAY)
+        self.assertEqual(len(self.calls) - n, 2)
+        config.C.seerr_retry_days = 7
+        self.grabs = [{"eventType": "grabbed", "date": "2027-01-01T00:00:03Z"}]
+        self.X.tick_episodes(now + 30 * self.DAY)
+        self.assertEqual(len(self.calls) - n, 2)
+        self.assertEqual(self.X.info()["items"][0]["note"], "sent to the download client")
+
+    def test_show_is_found_in_sonarr(self):
+        self.sonarr(existing=False, auto=False)
+        show, press = self.found["tmdb:9"][0], lambda: self.X.request_episode("s:show (2018)", 1, 3)
+        self.found = {"Show": [{**show, "tmdbId": 0, "title": "Other", "alternateTitles": [{"title": "Shów!"}], "year": 2019},
+                               {**show, "tmdbId": 0, "title": "Show", "year": 1990}]}
+        self.assertEqual((press()["state"], self.terms), ("requested", ["tmdb:9", "Show"]))
+        self.assertEqual(self.calls[0][2]["title"], "Other")
+        self.found = {}
+        self.assertEqual(press()["note"], "Sonarr doesn't find Show (2018)")
+        config.C.seerr_enabled, self.S.series[0]["tmdb"], self.terms = True, "", []
+        self.pages = {"/search?query=Show": {"results": [{"mediaType": "tv", "id": 9, "name": "Show", "firstAirDate": "2018-02-01"}]},
+                      "/tv/9": {"externalIds": {"tvdbId": 77}}}
+        self.found = {"tvdb:77": [{**show, "tvdbId": 77, "title": "Something else"}]}
+        self.assertEqual((press()["state"], self.terms), ("requested", ["tvdb:77"]))
+
+    def test_new_episode_of_a_running_season(self):
+        self.sonarr()
+        config.C.seerr_enabled = True
+        self.S.series_info["7"]["eps"] = [{"id": "1", "s": 1, "e": 1}]
+        self.pages = {"/tv/9": self.show((1, 5, "2027-01-01")), "/tv/9/season/1": {"episodes": [
+            {"episodeNumber": n, "airDate": d} for n, d in ((1, "2027-01-01"), (2, "2027-01-04"), (3, "2027-01-12"))]}}
+        self.tick(0)
+        self.etick(0)
+        self.assertEqual([c[2]["episodeIds"] for c in self.calls], [[102], [102]])
+
+    def test_long_list_comes_in_parts(self):
+        state.WL.items = {("movie", str(t)): (str(t), 2000) for t in range(2, 700)}
+        self.tick(0)
+        self.assertEqual([(i["total"], len(i["items"])) for i in (self.X.info(), self.X.info(60), self.X.info(9999))],
+                         [(698, 10), (698, 60), (698, 698)])
+
+    def test_requested_season_leaves_the_list_when_it_is_there(self):
+        state.WL.items = {("series", "9"): ("Show", 2018)}
+        self.S.series = [{"id": "7", "name": "Show (2018)", "tmdb": "9", "cat": "1", "mod": "1"}]
+        self.S.series_info = {"7": {"t": self.NOW, "eps": [{"id": "1", "s": 1, "e": 1}]}}
+        self.pages["/tv/9"] = self.show((1, 8, "2018-01-01"), (2, 8, "2020-01-01"))
+        self.tick(0)
+        self.pages["/tv/9"]["mediaInfo"] = {"status": 4, "requests": [{"status": 2}]}
+        self.tick(1.1)
+        self.assertEqual([r["what"] for r in self.X.info()["items"]], ["Season 2"])
+        self.S.series_info["7"]["eps"].append({"id": "2", "s": 2, "e": 1})
+        self.tick(2.2)
+        self.assertEqual((self.X.info()["items"], len(self.posts)), ([], 1))
+
+    def test_no_wait(self):
+        self.assertEqual(config.C.apply({"seerr_days": 0}), {"seerr_days"})
+        state.WL.items = {("movie", "2"): ("Old", 2000), ("movie", "3"): ("Soon", 2027)}
+        self.pages = {"/movie/2": {"releaseDate": "2000-01-01"}, "/movie/3": {"releaseDate": "2027-02-01"}}
+        self.tick(0)
+        self.assertEqual([p["mediaId"] for p in self.posts], [2])
+
+    def test_unread_watchlist_keeps_the_wait(self):
+        state.WL.items = {("movie", "2"): ("Old", 2000)}
+        self.tick(0)
+        state.WL.items, state.WL.failed = {}, True
+        self.tick(5)
+        self.assertEqual(self.S.seerr["movie:2"]["since"], self.NOW)
+
+    def test_new_season_of_a_show_the_source_has(self):
+        state.WL.items = {("series", "9"): ("Show", 2018)}
+        self.S.series = [{"id": "7", "name": "Show (2018)", "tmdb": "9", "cat": "1", "mod": "1"}]
+        eps = [{"id": str(i), "s": 2, "e": i} for i in range(1, 9)]
+        self.pages["/tv/9"] = self.show((0, 3, "2018-01-01"), (1, 8, "2018-01-01"), (2, 8, "2020-01-01"),
+                                        (3, 8, "2027-01-10"), (4, 0, None))
+        self.tick(4)  # episodes not loaded yet
+        self.S.series_info = {"7": {"t": self.NOW, "eps": eps}}
+        self.tick(4)
+        self.assertEqual(self.posts, [])
+        self.tick(6)  # season 3 is out for ten days; season 1 was never there and stays that way
+        self.assertEqual(self.posts, [{"mediaType": "tv", "mediaId": 9, "seasons": [3]}])
+        self.tick(8)
+        self.assertEqual(len(self.posts), 1)
+
+    def test_no_request_when_the_source_numbers_a_show_differently(self):
+        state.WL.items = {("series", "9"): ("Anime", 2018)}
+        self.S.series = [{"id": "7", "name": "Anime", "tmdb": "9", "cat": "1", "mod": "1"}]
+        self.S.series_info = {"7": {"t": self.NOW, "eps": [{"id": str(i), "s": 1, "e": i} for i in range(1, 25)]}}
+        self.pages["/tv/9"] = self.show((1, 12, "2018-01-01"), (2, 12, "2019-01-01"))
+        self.tick(0)
+        self.assertEqual(self.posts, [])
+
+    def test_whole_show_without_seasons_seerr_has(self):
+        state.WL.items = {("series", "9"): ("Show", 2018)}
+        self.pages["/tv/9"] = self.show((1, 8, "2018-01-01"), (2, 8, "2020-01-01"), (3, 8, "2027-01-24"),
+                                        mediaInfo={"status": 4, "seasons": [{"seasonNumber": 1, "status": 5}]})
+        self.tick(0)
+        self.tick(10)
+        self.assertEqual(self.posts[0]["seasons"], [2])
+
+    def test_dropped_titles(self):
+        config.C.included_titles = ["m:picked (2001)"]
+        old = [{"id": "2", "name": "Picked (2001)", "tmdb": 2, "cat": "1"}, {"id": "3", "name": "Other (2002)", "tmdb": 3, "cat": "1"},
+               {"id": "4", "name": "No id (2003)", "cat": "1"}]
+        show = {"id": "7", "name": "Show (2018)", "tmdb": "9", "cat": "1"}
+        self.S.series_info = {"7": {"t": 1, "eps": [{"id": "1", "s": 2, "e": 1}]}}
+        catalog.note_gone("movie", old, self.S.movies)
+        catalog.note_gone("series", [show], [])
+        for g in self.S.gone.values():
+            g["at"] = self.NOW
+        self.pages = {"/movie/2": {"releaseDate": "2001-01-01"}, "/movie/3": {"releaseDate": "2002-01-01"},
+                      "/tv/9": self.show((1, 8, "2018-01-01"), (2, 8, "2020-01-01"))}
+        self.tick(1)
+        self.assertEqual(list(self.S.seerr), ["movie:2"])
+        config.C.seerr_dropped_all = True
+        self.tick(2)
+        self.S.gone = {}  # forgotten there after a week
+        self.tick(10)
+        self.assertEqual(sorted(p["mediaId"] for p in self.posts), [2, 3, 9])
+        self.assertEqual(next(p for p in self.posts if p["mediaId"] == 9)["seasons"], [2])  # only what was lost
+        self.S.movies = self.S.movies + [dict(old[0], name="Picked again")]  # back under another name
+        self.tick(11)
+        self.assertNotIn("movie:2", self.S.seerr)
+
+    def test_held_back_catalog_changes_nothing(self):
+        state.WL.items, self.S.hold = {("movie", "2"): ("Old", 2000)}, {"lost": {}}
+        self.tick(0)
+        self.assertEqual(self.S.seerr, {})
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -321,7 +726,7 @@ class TestMediaStem(unittest.TestCase):
 class TestStore(unittest.TestCase):
     STATE = {"version": 2, "movies": [{"stream_id": 1, "name": "A"}], "series": [], "last_catalog": 5.0,
              "sizes": {"1": 1000, "p:Movies/A/A.mkv": 1000}, "series_info": {}, "failures": {"9": [1, 2]},
-             "fail_reason": {}, "gone": {}, "unused": {}, "categories": {}, "cat_changes": {}}
+             "fail_reason": {}, "gone": {}, "unused": {}, "seerr": {}, "categories": {}, "cat_changes": {}}
 
     def setUp(self):
         self.dir = tempfile.mkdtemp()

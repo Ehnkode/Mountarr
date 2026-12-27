@@ -20,6 +20,8 @@ import catalog
 import strm
 import mediaserver
 import colls
+import seerr
+import sonarr
 import workers
 import web
 
@@ -156,6 +158,9 @@ def title_details(kind, key):
              "plot": it0.get("plot") or "", "mode": C.mode}
         if kind == "series":
             d["missing"] = {str(k): v for k, v in missing.items()}
+            d["sonarr"] = seerr.SEERR.sonarr.enabled()
+            d["requests"] = {f"{e['s']}:{e['e']}": {"state": e["state"], "note": e.get("note", "")} for e in state.S.seerr.values()
+                             if e["kind"] == "episode" and e["key"] == key and e.get("state") in ("requested", "done")}
     files.sort(key=lambda x: x["path"])
     if kind == "movie":
         d["files"] = files
@@ -241,7 +246,8 @@ def api_get(name, q):
         d["_readonly"] = {"account": {k: v for k, v in state.S.account.items() if k != "t"},
                           "strm_url": strm.strm_base(), "auth_token_set": bool(C.auth_token), "ui_password_set": web.UIP.is_set(),
                           "ui_password_env": bool(C.ui_password), "data_dir": C.data_dir, "version": VERSION, "mount": mount.M.info(),
-                          "header_cache": hcache.HC.info(), "watchlist": state.WL.info(), "collections": colls.COL.info()}
+                          "header_cache": hcache.HC.info(), "watchlist": state.WL.info(), "collections": colls.COL.info(),
+                          "seerr": seerr.SEERR.info()}
         return d
     if name == "categories":
         out = {}
@@ -282,6 +288,13 @@ def api_get(name, q):
         with _log_lock:
             lines = [{"n": n, "t": t} for n, t in LOG_BUFFER if n > after]
         return {"lines": lines}
+    if name == "seerr":
+        return seerr.SEERR.info(max(1, int(q.get("limit", 10))), max(0, int(q.get("removed", 0))))
+    if name == "sonarr":  # what the settings page offers for new shows
+        try:
+            return seerr.SEERR.sonarr.options()
+        except (seerr.Stop, sonarr.Failed) as e:
+            raise Refused(str(e)) from e
     if name == "unreachable":
         return {"items": unreachable_list()}
     if name == "titles":
@@ -363,7 +376,9 @@ def api_get(name, q):
 # enters the secret again, so the UI cannot be used to send it somewhere else
 SECRET_FOR_URL = {"xtream_url": ("password", "the source password"),
                   "plex_url": ("plex_token", "the Plex token"),
-                  "jellyfin_url": ("jellyfin_api_key", "the Jellyfin/Emby API key")}
+                  "jellyfin_url": ("jellyfin_api_key", "the Jellyfin/Emby API key"),
+                  "seerr_url": ("seerr_api_key", "the Seerr API key"),
+                  "sonarr_url": ("sonarr_api_key", "the Sonarr API key")}
 
 
 def check_secrets(body):
@@ -407,6 +422,8 @@ def api_post(name, body):
             strm._strm_state["written"] = None
         if changed & {"watchlist_plex", "trakt_client_id", "trakt_list", "plex_token"}:
             state.WL.wake.set()
+        if any(k.startswith(("seerr_", "sonarr_")) for k in changed):
+            seerr.SEERR.check()
         if any(k.startswith("collection_") for k in changed) or changed & {"plex_url", "plex_token"}:
             colls.COL.wake.set()
         if "header_cache_gb" in changed:
@@ -467,6 +484,14 @@ def api_post(name, body):
                 state.S.dirty_state = True
         elif a == "watchlist":
             state.WL.wake.set()
+        elif a == "seerr":
+            seerr.SEERR.check()
+        elif a == "request_episode":
+            return seerr.SEERR.request_episode(str(body.get("key")), body.get("s"), body.get("e"))
+        elif a == "seerr_remove":
+            seerr.SEERR.remove(str(body.get("id")))
+        elif a == "seerr_restore":
+            seerr.SEERR.restore(str(body["id"]) if body.get("id") else None)
         elif a == "collections":
             colls.COL.wake.set()
         elif a == "retry_failed":

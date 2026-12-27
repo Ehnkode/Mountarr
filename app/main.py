@@ -39,6 +39,7 @@ import hcache
 import warmup
 import mediaserver
 import colls
+import seerr
 import workers
 import web
 
@@ -73,6 +74,7 @@ def main():
     threading.Thread(target=warmup.WARM.loop, daemon=True).start()
     threading.Thread(target=state.WL.loop, daemon=True).start()
     threading.Thread(target=colls.COL.loop, daemon=True).start()
+    threading.Thread(target=seerr.SEERR.loop, daemon=True).start()
     threading.Thread(target=workers.maintenance_loop, daemon=True).start()
     threading.Thread(target=workers.series_loop, daemon=True).start()
     threading.Thread(target=mediaserver.update_loop, daemon=True).start()

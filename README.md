@@ -98,6 +98,7 @@ Or turn on the **.strm export** (`STRM_ENABLED=true`, folder mapped to `/strm`).
 - **Fast scans:** a header cache keeps the start and end of every file, so a rescan needs no requests.
 - **Collections** for Plex, Jellyfin and Emby: from VOD categories, your own picks, watchlist, new arrivals, top rated. [Rotatarr](https://github.com/Ehnkode/rotatarr) can rotate them on the home screen.
 - **Watchlist mode:** titles on your Plex watchlist or a Trakt list show up by themselves.
+- **Requests:** titles from your watchlist that your source doesn't have, or no longer has, are requested in Seerr, Overseerr or Jellyseerr after some days, single missing or unreachable episodes in Sonarr, also with a button in the series window (off by default).
 - **Versions:** the same movie in several languages or 4K becomes one movie with versions.
 - **Web UI:** live activity, poster browser, pop-out player, category rules, logs.
 - **Catalog checks:** missing episodes, unreachable files and the reason why.
@@ -123,6 +124,13 @@ Most settings live in the web UI. Saved UI settings take precedence over environ
 | `COLLECTION_WATCHLIST`, `COLLECTION_WATCHLIST_TITLE` | `false`, `On my watchlist` | Collection of the titles on your watchlists |
 | `WATCHLIST_PLEX` | `false` | Include titles from your Plex watchlist in *Only what I pick* mode (uses `PLEX_TOKEN`) |
 | `TRAKT_LIST`, `TRAKT_CLIENT_ID` | | A public Trakt list (user name, `user/list` or a trakt.tv link) used the same way; the client ID comes from trakt.tv/oauth/applications |
+| `SEERR_ENABLED`, `SEERR_URL`, `SEERR_API_KEY` | `false` | Request missing titles in Seerr, Overseerr or Jellyseerr (API key: Settings › General there) |
+| `SEERR_DAYS`, `SEERR_PER_DAY` | `10`, `5` | Days a title must be missing before it is requested (`0` = at once), and the most requests in 24 hours |
+| `SEERR_RETRY_DAYS` | `7` | Days until a request nothing was found for is searched again (`0` = never) |
+| `SEERR_DROPPED_ALL` | `false` | Also request every title that leaves the library, not only watchlist titles, your picks and your own collections |
+| `SONARR_URL`, `SONARR_API_KEY` | | Request single episodes in Sonarr (API key: Settings › General there) |
+| `SONARR_AUTO` | `false` | Request missing and unreachable episodes of watchlist shows, your picks and your own collections by itself, with the wait and daily limit above |
+| `SONARR_PROFILE`, `SONARR_FOLDER` | Sonarr's first | Quality profile ID and root folder for shows that are new in Sonarr |
 | `CONNECTION_LIMIT` | `2` | Max parallel upstream connections (playback + probing) |
 | `PROBE_WORKERS` | `1` | Parallel size lookups (at most `CONNECTION_LIMIT - 1`) |
 | `PROBE_DELAY_SECONDS` | `0.5` | Pause between lookups per worker |
@@ -174,6 +182,9 @@ Plex / Jellyfin ──read──▶ rclone mount (in Mountarr) ──HTTP──�
 
 - **Connection limit:** set `CONNECTION_LIMIT` to the streams your source really has free for Mountarr. The cache warm-up uses one connection, and only while nothing else is read.
 - **Request volume:** each file's size is looked up once, paced over hours. If your source limits requests, keep the defaults.
+- **Seerr:** Mountarr requests movies and whole seasons that have been out and missing at your source for the set number of days. Seerr takes no single episodes and no season it already has a part of. Titles need a TMDB ID. What Seerr already knows or has is not requested, and requests made with the API key count as the admin's, so they are approved right away.
+- **Search again:** Seerr only lets Radarr and Sonarr search when a request is made, so Mountarr deletes its own request there and makes it again, unless something of it has arrived or is downloading. Seerr notifies you as for a new request. Overseerr doesn't search again for movies this way. Single episodes are searched in Sonarr directly.
+- **Sonarr:** the button waits for Sonarr's search and shows what it found. When Sonarr already has a file for the episode, its path is shown and nothing is searched until you press again. An episode nothing was found for stays monitored in Sonarr and is searched again after `SEERR_RETRY_DAYS`. A show that isn't monitored there is switched on for it, unless other episodes of it are monitored. A show is found by its TVDB id (from Seerr when connected), TMDB id or name. One that is new there is added without monitoring anything but the requested episode. Nothing is requested when Sonarr has fewer episodes in that season than your source, the two then number the show differently. New episodes of a running season are only noticed with Seerr connected too, it knows the air dates.
 - **Tested with Dispatcharr.** Other Xtream Codes servers should work too, if not please open an issue with the log.
 - **Patchy source data:** a broken entry in the source's lists is skipped instead of stopping the catalog, and missing episode numbers, odd ratings or dates are read as well as they can be.
 - **Web UI password:** set on the first visit or with `UI_PASSWORD`, changed in Settings › General. Open the port to the internet only behind a reverse proxy with HTTPS; set `AUTH_TOKEN` too, the file tree has no password.
@@ -203,6 +214,8 @@ python app/main.py                        # with XTREAM_* env vars and DATA_DIR=
 | `strm.py` | .strm / .nfo export |
 | `mediaserver.py` | Plex and Jellyfin / Emby: sign-in, scans, trash, update check |
 | `colls.py` | Collections in Plex and Jellyfin / Emby |
+| `seerr.py` | Requests for what the source doesn't deliver: titles to Seerr, episodes to Sonarr |
+| `sonarr.py` | Sonarr: find or add a show, request episodes |
 | `workers.py` | Background loops |
 | `api.py` | JSON API of the web UI |
 | `web.py` | HTTP server: file tree, streaming, sign-in |

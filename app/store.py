@@ -10,7 +10,7 @@ import threading
 from config import C, dlog, log, read_json
 
 # dicts saved entry by entry (sizes alone can be 100,000+ entries); everything else as one value
-SPLIT = ("sizes", "series_info", "failures", "fail_reason", "gone", "unused")
+SPLIT = ("sizes", "series_info", "failures", "fail_reason", "gone", "unused", "seerr")
 
 
 _NONE = object()

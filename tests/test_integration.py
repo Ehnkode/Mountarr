@@ -1,10 +1,12 @@
 """End-to-end tests: real app process against the fake Xtream server. Run: python -m unittest -v"""
+import contextlib
 import json
 import os
 import re
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -12,6 +14,7 @@ import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(__file__))
@@ -492,6 +495,77 @@ class TestWebUI(AppCase):
         self.api("settings", {"plex_token": "wrong"})
         self.wait_for(lambda: self.api("settings")["_readonly"]["watchlist"]["count"].get("plex") == "token not accepted")
         self.assertIn("Other%20Film", self.movies_listing())
+
+    def test_seerr(self):
+        """A watchlist title the source doesn't have is requested once, also across restarts."""
+        H = mock_xtream.MockHandler
+        H.seerr, H.seerr_requests = {"/movie/555": {"releaseDate": "2019-05-01"}}, []
+        self.wait_sizes(6)
+        mock = f"http://127.0.0.1:{self.mock.server_port}"
+        self.stop_app()
+        env = dict(WATCHLIST_PLEX_API=mock, PLEX_TOKEN="plextok", WATCHLIST_PLEX="true")
+        self.start_app(**env)
+
+        def info():
+            return self.api("settings")["_readonly"]["seerr"]
+        self.assertFalse(info()["on"])  # off unless switched on
+        self.wait_for(lambda: self.api("settings")["_readonly"]["watchlist"]["count"])
+        self.api("settings", {"seerr_enabled": True, "seerr_url": mock + "/", "seerr_api_key": "wrong"})
+        self.wait_for(lambda: info()["status"] == "API key not accepted")
+        self.api("settings", {"seerr_api_key": "seerrkey"})
+        self.wait_for(lambda: info()["status"] == "connected" and info()["items"])
+        self.assertEqual([(r["title"], r["state"]) for r in info()["items"]], [("Something Else (2019)", "missing")])
+        self.assertEqual(self.api("settings")["seerr_api_key"], "********")
+        with self.assertRaises(urllib.error.HTTPError):  # the key doesn't go to another address
+            self.api("settings", {"seerr_url": "http://evil.example"})
+        for _ in range(2):  # eleven days later, and once more
+            self.stop_app()
+            with contextlib.closing(sqlite3.connect(os.path.join(self.data, "state.db"))) as con, con:
+                e = json.loads(con.execute("SELECT value FROM entries WHERE key = 'movie:555'").fetchone()[0])
+                e["since"] -= 11 * 86400
+                con.execute("UPDATE entries SET value = ? WHERE key = 'movie:555'", (json.dumps(e),))
+            self.start_app(**env)
+            self.wait_for(lambda: self.api("settings")["_readonly"]["watchlist"]["count"])
+            self.api("action", {"action": "seerr"})
+            self.wait_for(lambda: info()["status"] == "connected")
+            self.assertEqual(info()["requested"], 1)
+            H.seerr["/movie/555"]["mediaInfo"] = {"status": 3, "requests": [{"status": 2}]}
+        self.assertEqual(self.api("seerr?limit=60")["items"][0]["id"], "movie:555")
+        H.seerr["/movie/555"].pop("mediaInfo")  # deleted in Seerr: off the list, not requested again
+        self.api("action", {"action": "seerr"})
+        self.wait_for(lambda: info()["ignored"] == 1 and not info()["requested"])
+        self.assertEqual(H.seerr_requests, [{"mediaType": "movie", "mediaId": 555}])
+        self.api("action", {"action": "seerr_restore"})
+        self.wait_for(lambda: len(H.seerr_requests) == 2)
+        self.api("action", {"action": "seerr_remove", "id": "movie:555"})
+        self.assertEqual(info()["ignored"], 1)
+
+    def test_request_an_episode_in_sonarr(self):
+        """The button next to an unreachable episode in the series window."""
+        H, key = mock_xtream.MockHandler, "s:my show (2018)"
+        self.stop_app()
+        shutil.rmtree(self.data)
+        os.mkdir(self.data)
+        H.broken_ids, H.sonarr = {101}, []
+        self.start_app()
+
+        def title():
+            return self.api("title?kind=series&key=" + urllib.parse.quote(key))
+        self.wait_for(lambda: any(s["series_info_loaded"] and s["files_failed"] for s in [self.status()]))
+        self.wait_for(lambda: "unreachable" in [x["state"] for x in title()["eps"]])
+        self.assertFalse(title()["sonarr"])
+        url = f"http://127.0.0.1:{self.mock.server_port}/sonarr"
+        self.api("settings", {"sonarr_url": url, "sonarr_api_key": "wrong"})
+        self.assertIn("key", self.api("action", {"action": "request_episode", "key": key, "s": 1, "e": 2})["note"])
+        self.api("settings", {"sonarr_api_key": "sonarrkey", "sonarr_profile": "4"})
+        self.assertEqual(self.api("sonarr")["folders"], ["/tv"])
+        self.assertEqual(self.api("settings")["sonarr_api_key"], "********")
+        self.assertEqual(self.api("action", {"action": "request_episode", "key": key, "s": 1, "e": 2})["note"], "sent to the download client")
+        self.assertEqual([(m, p) for m, p, _ in H.sonarr], [("POST", "/series"), ("PUT", "/episode/monitor"), ("POST", "/command")])
+        self.assertEqual((H.sonarr[0][2]["qualityProfileId"], H.sonarr[2][2]["episodeIds"]), (4, [2]))
+        self.assertEqual((title()["sonarr"], title()["requests"]), (True, {"1:2": {"state": "requested", "note": "sent to the download client"}}))
+        self.wait_for(lambda: self.api("seerr")["sonarr_status"] == "connected")
+        self.assertEqual(self.api("seerr")["items"][0]["what"], "Season 1, episode 2")
 
     def test_plex_signin(self):
         """Sign in with Plex: PIN, own servers only, a working address, the mount path from the libraries."""
