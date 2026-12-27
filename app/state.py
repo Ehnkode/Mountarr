@@ -66,7 +66,7 @@ class Watchlist:
     """Titles from the Plex watchlist and a Trakt list. In mode "selected" they are included
     like picked titles, matched by TMDB id or by title and year."""
     EVERY = 30 * 60
-    PLEX = os.environ.get("WATCHLIST_PLEX_API", "https://metadata.provider.plex.tv")  # changed in tests only
+    PLEX = os.environ.get("WATCHLIST_PLEX_API", "https://discover.provider.plex.tv")  # changed in tests only
     TRAKT = os.environ.get("TRAKT_API", "https://api.trakt.tv")
 
     def __init__(self):
@@ -104,9 +104,9 @@ class Watchlist:
         start, n = 0, 0
         while True:
             d = self._get(f"{self.PLEX}/library/sections/watchlist/all?includeGuids=1"
-                          f"&X-Plex-Container-Start={start}&X-Plex-Container-Size=100", hdr)
+                          f"&X-Plex-Container-Start={start}&X-Plex-Container-Size=20", hdr)  # plex.tv refuses 50
             mc = d.get("MediaContainer") or {}
-            items = mc.get("Metadata") or []
+            items = mc.get("Metadata") or mc.get("Video") or []
             for it in items:
                 kind = "series" if it.get("type") == "show" else "movie"
                 guids = [g.get("id", "") for g in it.get("Guid") or []]
@@ -115,12 +115,13 @@ class Watchlist:
                     if rk not in self._guids:  # the list has no ids: one lookup per title, kept
                         try:
                             md = self._get(f"{self.PLEX}/library/metadata/{rk}", hdr)
-                            meta = ((md.get("MediaContainer") or {}).get("Metadata") or [{}])[0]
+                            box = md.get("MediaContainer") or {}
+                            meta = (box.get("Metadata") or box.get("Video") or [{}])[0]
                             ids = [g.get("id", "") for g in meta.get("Guid") or []]
                             self._guids[rk] = next((g[7:] for g in ids if g.startswith("tmdb://")), "")
-                        except Exception:
-                            self._guids[rk] = ""
-                    guids = [f"tmdb://{self._guids[rk]}"] if self._guids[rk] else []
+                        except Exception as e:  # asked again next time
+                            dlog("Watchlist: ids of a title not read:", getattr(e, "code", None) or type(e).__name__)
+                    guids = [f"tmdb://{self._guids[rk]}"] if self._guids.get(rk) else []
                 out.append((kind, next((g[7:] for g in guids if g.startswith("tmdb://")), ""),
                             it.get("title"), it.get("year")))
                 n += 1

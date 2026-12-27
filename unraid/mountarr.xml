@@ -23,6 +23,7 @@ Mounts the tree itself: map /mnt/addons/mountarr into Plex as /mountarr (Read On
   <Changes>
 ### 1.10.0
 - Seerr, Overseerr and Jellyseerr (Settings › Seerr, off by default): movies, shows and new seasons from your Plex or Trakt watchlist that your source doesn't have after 10 days are requested there, and so are picked titles it dropped. Switch for everything that leaves the library, limit of 5 requests a day, both changeable
+- Plex watchlist works again: Plex moved it to another address, Mountarr showed "list not found"
 
 ### 1.9.0
 - Saved state in SQLite (state.db): each save writes only what changed instead of the whole catalog. state.json is taken over on the first start and left in place, so going back to an older version still works

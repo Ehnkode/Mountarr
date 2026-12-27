@@ -299,6 +299,8 @@ class MockHandler(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
+            if int(dict(urllib.parse.parse_qsl(u.query))["X-Plex-Container-Size"]) > 20:  # like plex.tv
+                return self._json({}, 400)
             return self._json({"MediaContainer": {"totalSize": 2, "Metadata": [
                 {"type": "movie", "title": "Something Else", "year": 2019, "ratingKey": "a1"},
                 {"type": "show", "title": "My Show", "year": 2018, "ratingKey": "b2",
