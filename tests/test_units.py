@@ -258,9 +258,10 @@ class TestSeerr(unittest.TestCase):
 
     def setUp(self):
         self.S = state.S
-        for obj, names_ in ((state.S, ("movies", "series", "series_info", "gone", "seerr", "hold")),
+        for obj, names_ in ((state.S, ("movies", "series", "series_info", "gone", "seerr", "hold", "sizes", "failures")),
                             (state.WL, ("items", "last", "failed")),
-                            (config.C, ("seerr_days", "seerr_per_day", "seerr_dropped_all", "included_titles",
+                            (config.C, ("seerr_enabled", "seerr_url", "seerr_api_key", "seerr_days", "seerr_per_day",
+                                        "seerr_dropped_all", "sonarr_url", "sonarr_api_key", "sonarr_auto", "sonarr_profile", "sonarr_folder", "included_titles",
                                         "collection_custom", "trakt_client_id", "trakt_list"))):
             for n in names_:
                 self.addCleanup(setattr, obj, n, getattr(obj, n))
@@ -269,6 +270,7 @@ class TestSeerr(unittest.TestCase):
         state.WL.items, state.WL.last, state.WL.failed = {}, self.NOW, False
         config.C.seerr_days, config.C.seerr_per_day, config.C.seerr_dropped_all = 10, 5, False
         config.C.trakt_client_id = config.C.trakt_list = "x"
+        config.C.seerr_enabled, config.C.seerr_url, config.C.seerr_api_key = True, "http://seerr", "k"
         self.posts, self.pages, self.answer = [], {}, (201, {})
         self.X = seerr.Seerr()
         self.X.call = self.call
@@ -354,6 +356,93 @@ class TestSeerr(unittest.TestCase):
         self.tick(5)
         self.assertEqual(self.S.seerr, {})
 
+    # ----- episodes, with a fake Sonarr -----
+    def sonarr(self, existing=True, auto=True):
+        """A show of which the source has s01e01 (fine), e02 (unreachable), e04 (fine) and not e03."""
+        config.C.sonarr_url, config.C.sonarr_api_key, config.C.sonarr_auto = "http://sonarr", "k", auto
+        config.C.seerr_enabled = False
+        state.WL.items, state.WL.tmdb = {("series", "9"): ("Show", 2018)}, {"movie": set(), "series": {"9"}}
+        self.addCleanup(setattr, state.WL, "tmdb", {"movie": set(), "series": set()})
+        self.S.series = [{"id": "7", "name": "Show (2018)", "tmdb": "9", "cat": "1", "mod": "1"}]
+        self.S.series_info = {"7": {"t": self.NOW, "eps": [{"id": str(n), "s": 1, "e": n} for n in (1, 2, 4)]}}
+        self.S.sizes, self.S.failures = {"e1": 1, "e4": 1}, {"e2": [self.NOW, 5]}
+        self.eps = [{"id": 100 + n, "seasonNumber": 1, "episodeNumber": n, "airDateUtc": "2018-01-01T00:00:00Z", "hasFile": False,
+                     "monitored": False} for n in range(1, 6)]
+        self.found, self.calls = [{"id": 5 if existing else 0, "title": "Show", "year": 2018, "tvdbId": 1,
+                                   "seasons": [{"seasonNumber": 1, "monitored": True}]}], []
+        self.X.sonarr.call = self.sonarr_call
+
+    def sonarr_call(self, method, path, body=None):
+        if method != "GET":
+            self.calls.append((method, path, body))
+            return (201, {"id": 5}) if path == "/series" else (202 if path == "/episode/monitor" else 201, {})
+        if path.startswith("/episode/"):
+            x = [x for x in self.eps if x["id"] == int(path[9:])]
+            return (200, x[0]) if x else (404, {})
+        return 200, {"/system/status": {"appName": "Sonarr"}, "/qualityprofile": [{"id": 1, "name": "Any"}, {"id": 4, "name": "HD"}],
+                     "/rootfolder": [{"path": "/tv"}], "/series/lookup?term=tmdb%3A9": self.found,
+                     "/episode?seriesId=5": self.eps}[path]
+
+    def etick(self, days, **kw):
+        self.X.tick_episodes(self.NOW + days * self.DAY, **kw)
+
+    def test_episodes_after_the_wait(self):
+        self.sonarr()
+        self.etick(0)
+        self.etick(9)
+        self.assertEqual(self.calls, [])
+        self.assertEqual([r["what"] for r in self.X.info()["items"]], ["Season 1, episode 2", "Season 1, episode 3"])
+        self.etick(10)
+        self.assertEqual(self.calls, [("PUT", "/episode/monitor", {"episodeIds": [102, 103], "monitored": True}),
+                                      ("POST", "/command", {"name": "EpisodeSearch", "episodeIds": [102, 103]})])
+        for x in self.eps:
+            x["monitored"] = True
+        self.eps[1]["hasFile"] = True  # downloaded
+        self.eps[2]["monitored"] = False  # not wanted any more
+        self.etick(11, again=True)
+        self.assertEqual((self.X.info()["total"], len(self.calls)), (0, 2))
+        self.assertEqual(sorted(e["state"] for e in self.S.seerr.values()), ["done", "ignored"])
+        self.S.sizes["e2"] = 1  # the source delivers it again
+        self.etick(12)
+        self.assertEqual(list(self.S.seerr), ["ep:s:show (2018):1:3"])
+
+    def test_episodes_share_the_daily_limit(self):
+        self.sonarr()
+        config.C.seerr_per_day = 1
+        self.etick(0)
+        self.etick(10)
+        self.assertEqual(self.X.info()["requested"], 1)
+        for x in self.eps:
+            x["monitored"] = True
+        self.etick(11.1)
+        self.assertEqual(self.X.info()["requested"], 2)
+
+    def test_episode_button(self):
+        self.sonarr(existing=False, auto=False)
+        config.C.sonarr_profile = "4"
+        self.etick(0)
+        self.assertEqual(self.S.seerr, {})  # nothing by itself
+        r = self.X.request_episode("s:show (2018)", 1, 3)
+        self.assertEqual(r["state"], "requested")
+        add = self.calls[0][2]  # a new show: nothing of it is monitored or searched but the episode
+        self.assertEqual((add["qualityProfileId"], add["rootFolderPath"], add["seasons"][0]["monitored"],
+                          add["addOptions"]["monitor"]), (4, "/tv", False, "none"))
+        self.assertEqual(self.X.left(time.time()), 5)  # outside the daily limit
+        self.assertEqual(self.calls[-1][2]["episodeIds"], [103])
+        self.eps = self.eps[:3]  # Sonarr has fewer episodes than the source: numbered differently
+        self.assertIn("numbered", self.X.request_episode("s:show (2018)", 1, 2)["note"])
+        self.assertEqual(list(self.S.seerr), ["ep:s:show (2018):1:3"])
+
+    def test_new_episode_of_a_running_season(self):
+        self.sonarr()
+        config.C.seerr_enabled = True
+        self.S.series_info["7"]["eps"] = [{"id": "1", "s": 1, "e": 1}]
+        self.pages = {"/tv/9": self.show((1, 5, "2027-01-01")), "/tv/9/season/1": {"episodes": [
+            {"episodeNumber": n, "airDate": d} for n, d in ((1, "2027-01-01"), (2, "2027-01-04"), (3, "2027-01-12"))]}}
+        self.tick(0)
+        self.etick(0)
+        self.assertEqual([c[2]["episodeIds"] for c in self.calls], [[102], [102]])
+
     def test_long_list_comes_in_parts(self):
         state.WL.items = {("movie", str(t)): (str(t), 2000) for t in range(2, 700)}
         self.tick(0)
@@ -368,7 +457,7 @@ class TestSeerr(unittest.TestCase):
         self.tick(0)
         self.pages["/tv/9"]["mediaInfo"] = {"status": 4, "requests": [{"status": 2}]}
         self.tick(1.1)
-        self.assertEqual([r["seasons"] for r in self.X.info()["items"]], [[2]])
+        self.assertEqual([r["what"] for r in self.X.info()["items"]], ["Season 2"])
         self.S.series_info["7"]["eps"].append({"id": "2", "s": 2, "e": 1})
         self.tick(2.2)
         self.assertEqual((self.X.info()["items"], len(self.posts)), ([], 1))

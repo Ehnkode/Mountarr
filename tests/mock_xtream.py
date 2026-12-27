@@ -38,6 +38,7 @@ class MockHandler(BaseHTTPRequestHandler):
     sizes = {}
     stalled_until = 0.0
     requests = []
+    sonarr = []  # fake Sonarr: (method, path, body) of what it was told
     seerr, seerr_requests = {}, []  # fake Seerr: path -> answer, bodies of the requests made
     posts = []  # (path, X-Emby-Token, json body) - fake Jellyfin/Emby API
     colls = {}  # fake Plex collections: ratingKey -> {"title", "items", "section"}
@@ -57,6 +58,22 @@ class MockHandler(BaseHTTPRequestHandler):
 
     def log_message(self, *a):
         pass
+
+    def _sonarr(self, u, body):
+        """Fake Sonarr that doesn't know any show yet."""
+        if self.headers.get("X-Api-Key") != "sonarrkey":
+            return self._json({}, 401)
+        p, S = u.path[14:], MockHandler.sonarr
+        if body is not None:
+            S.append((self.command, p, body))
+            return self._json({"id": 5}, 201)
+        eps = [{"id": n, "seasonNumber": 1 + n // 100, "episodeNumber": n % 100, "airDateUtc": "2018-01-01T00:00:00Z", "hasFile": False,
+                "monitored": True} for n in (*range(1, 11), *range(101, 111))]
+        if p.startswith("/episode/"):
+            return self._json(eps[0])
+        return self._json({"/system/status": {"appName": "Sonarr"}, "/qualityprofile": [{"id": 1, "name": "Any"}, {"id": 4, "name": "HD-1080p"}],
+                           "/rootfolder": [{"path": "/tv"}], "/series/lookup": [{"title": "My Show", "year": 2018, "tvdbId": 1, "seasons": []}],
+                           "/episode": eps}[p])
 
     def _json(self, obj, code=200):
         b = json.dumps(obj).encode()
@@ -253,7 +270,10 @@ class MockHandler(BaseHTTPRequestHandler):
         return False
 
     def do_PUT(self):
-        self._plex("PUT", urllib.parse.urlsplit(self.path))
+        u = urllib.parse.urlsplit(self.path)
+        if u.path.startswith("/sonarr/"):
+            return self._sonarr(u, json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+        self._plex("PUT", u)
 
     def do_DELETE(self):
         u = urllib.parse.urlsplit(self.path)
@@ -264,6 +284,8 @@ class MockHandler(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(n) if n else b""
         body = json.loads(raw) if raw else None
+        if u.path.startswith("/sonarr/"):
+            return self._sonarr(u, body)
         if self._plex_tv("POST", u) or self._plex("POST", u) or self._jf("POST", u, body):
             return
         if u.path == "/api/v1/request" and self.headers.get("X-Api-Key") == "seerrkey":
@@ -307,6 +329,8 @@ class MockHandler(BaseHTTPRequestHandler):
                  "Guid": [{"id": "imdb://tt1"}, {"id": "tmdb://999"}]}]}})
         if u.path == "/library/metadata/a1":
             return self._json({"MediaContainer": {"Metadata": [{"Guid": [{"id": "tmdb://555"}]}]}})
+        if u.path.startswith("/sonarr/api/v3/"):
+            return self._sonarr(u, None)
         if u.path.startswith("/api/v1/"):  # fake Seerr
             if self.headers.get("X-Api-Key") != "seerrkey":
                 return self._json({"message": "forbidden"}, 403)

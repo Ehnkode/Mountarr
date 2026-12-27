@@ -14,6 +14,7 @@ import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(__file__))
@@ -538,6 +539,33 @@ class TestWebUI(AppCase):
         self.wait_for(lambda: len(H.seerr_requests) == 2)
         self.api("action", {"action": "seerr_remove", "id": "movie:555"})
         self.assertEqual(info()["ignored"], 1)
+
+    def test_request_an_episode_in_sonarr(self):
+        """The button next to an unreachable episode in the series window."""
+        H, key = mock_xtream.MockHandler, "s:my show (2018)"
+        self.stop_app()
+        shutil.rmtree(self.data)
+        os.mkdir(self.data)
+        H.broken_ids, H.sonarr = {101}, []
+        self.start_app()
+
+        def title():
+            return self.api("title?kind=series&key=" + urllib.parse.quote(key))
+        self.wait_for(lambda: any(s["series_info_loaded"] and s["files_failed"] for s in [self.status()]))
+        self.wait_for(lambda: "unreachable" in [x["state"] for x in title()["eps"]])
+        self.assertFalse(title()["sonarr"])
+        url = f"http://127.0.0.1:{self.mock.server_port}/sonarr"
+        self.api("settings", {"sonarr_url": url, "sonarr_api_key": "wrong"})
+        self.assertIn("key", self.api("action", {"action": "request_episode", "key": key, "s": 1, "e": 2})["note"])
+        self.api("settings", {"sonarr_api_key": "sonarrkey", "sonarr_profile": "4"})
+        self.assertEqual(self.api("sonarr")["folders"], ["/tv"])
+        self.assertEqual(self.api("settings")["sonarr_api_key"], "********")
+        self.assertEqual(self.api("action", {"action": "request_episode", "key": key, "s": 1, "e": 2})["state"], "requested")
+        self.assertEqual([(m, p) for m, p, _ in H.sonarr], [("POST", "/series"), ("PUT", "/episode/monitor"), ("POST", "/command")])
+        self.assertEqual((H.sonarr[0][2]["qualityProfileId"], H.sonarr[2][2]["episodeIds"]), (4, [2]))
+        self.assertEqual((title()["sonarr"], title()["requests"]), (True, {"1:2": "requested"}))
+        self.wait_for(lambda: self.api("seerr")["sonarr_status"] == "connected")
+        self.assertEqual(self.api("seerr")["items"][0]["what"], "Season 1, episode 2")
 
     def test_plex_signin(self):
         """Sign in with Plex: PIN, own servers only, a working address, the mount path from the libraries."""

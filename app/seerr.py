@@ -1,12 +1,12 @@
-"""Requests to Seerr (Overseerr / Jellyseerr) for titles the source doesn't deliver."""
-import json
+"""Requests for what the source doesn't deliver: titles and seasons to Seerr (Overseerr / Jellyseerr),
+single episodes to Sonarr."""
 import threading
 import time
-import urllib.error
-import urllib.request
 
-from config import C, log, USER_AGENT
+from config import C, log
 from names import base_name, title_year
+from sonarr import arr_call, Sonarr, Stop
+import api
 import state
 
 DAY = 86400
@@ -21,19 +21,17 @@ def out_since(date, days, now):
     return bool(date) and str(date)[:10] <= time.strftime("%Y-%m-%d", time.gmtime(now - days * DAY))
 
 
-class Stop(Exception):
-    """Seerr as a whole doesn't work right now: end this round, with the reason for the UI."""
-
-
 class Seerr:
     """Looks once an hour for titles on the watchlist, and for titles the source dropped, that have
     been missing for C.seerr_days, and asks Seerr for them. state.S.seerr remembers since when a
-    title is missing and what was requested. Its entries are replaced, never changed in place:
+    title is missing and what was requested, single episodes ("ep:<title key>:<season>:<episode>")
+    included: both share the wait, the daily limit and the list. Its entries are replaced, never changed in place:
     another thread may be saving them."""
     EVERY = 3600
 
     def __init__(self):
         self.status, self.last = "", 0.0
+        self.sonarr, self.sonarr_status = Sonarr(), ""
         self.wake = threading.Event()
         self.again = False  # look titles up now that were already looked up today
 
@@ -48,26 +46,7 @@ class Seerr:
     # ----- Seerr's API -----
     @staticmethod
     def call(method, path, body=None):
-        """(HTTP status, answer). Raises Stop when Seerr can't be reached or refuses the key."""
-        req = urllib.request.Request(f"{C.seerr_url}/api/v1{path}", method=method,
-                                     data=json.dumps(body).encode() if body is not None else None,
-                                     headers={"X-Api-Key": C.seerr_api_key, "User-Agent": USER_AGENT,
-                                              "Accept": "application/json", "Content-Type": "application/json"})
-        try:
-            with urllib.request.urlopen(req, timeout=30) as r:
-                code, raw = r.status, r.read()
-        except urllib.error.HTTPError as e:
-            if e.code == 401 or e.code == 403 and method == "GET":
-                raise Stop("API key not accepted") from e
-            code, raw = e.code, e.read()
-        except (OSError, ValueError) as e:  # ValueError: not a URL
-            raise Stop(f"not reachable ({type(e).__name__})") from e
-        try:
-            d = json.loads(raw) if raw.strip() else {}
-        except ValueError as e:
-            if code >= 400:
-                return code, {}
-            raise Stop("no Seerr at this address") from e
+        code, d = arr_call("Seerr", C.seerr_url, C.seerr_api_key, method, "/api/v1" + path, body)
         return code, d if isinstance(d, dict) else {}
 
     # ----- what is missing -----
@@ -89,7 +68,7 @@ class Seerr:
 
     def wanted(self, now):
         """id ("movie:603") -> entry of every title to look after, without what the source has."""
-        old, out = state.S.seerr, {}
+        old, out = {k: e for k, e in state.S.seerr.items() if e["kind"] != "episode"}, {}
         for (kind, tmdb), (title, year) in list(state.WL.items.items()):
             out[f"{kind}:{tmdb}"] = {"kind": kind, "tmdb": tmdb, "title": title, "year": year, "why": "watchlist"}
         if state.WL.enabled() and (not state.WL.last or state.WL.failed):  # list not read: keep what we know
@@ -108,12 +87,12 @@ class Seerr:
 
     def track(self, now, again=False):
         """Bring state.S.seerr up to date: returns the ids to ask Seerr about now, longest missing
-        first, and for shows the source has their highest season, number of episodes and the time
-        that is known from."""
+        first, and for shows the source has their highest season, number of episodes, the time that
+        is known from and the last episode of that season."""
         with state.S.lock:
             cats = {"movie": self.catalog("movie") if C.enable_movies else None,
                     "series": self.catalog("series") if C.enable_series else None}
-            entries, have, due = {}, {}, []
+            entries, have, due = {k: e for k, e in state.S.seerr.items() if e["kind"] == "episode"}, {}, []
             for k, e in self.wanted(now).items():
                 if not cats[e["kind"]]:
                     continue
@@ -133,7 +112,7 @@ class Seerr:
                     if e.get("state") == "requested" and max(e.get("asked") or [0]) <= top:
                         e["state"] = "done"  # the source has the requested seasons now
                     have[k] = (top, len(eps),
-                               min(now if it.get("mod") else i["t"] for it, i in infos))
+                               min(now if it.get("mod") else i["t"] for it, i in infos), max(n for s, n in eps if s == top))
                 else:
                     e.setdefault("since", now)
                 entries[k] = e
@@ -151,7 +130,7 @@ class Seerr:
         """Season numbers to request: aired long enough ago and not at the source. Of a show the
         source has only seasons after its newest one, and none when it numbers the show
         differently (more episodes than TMDB has up to there, common with anime)."""
-        top, count, seen = have or (0, 0, now)
+        top, count, seen = have[:3] if have else (0, 0, now)
         done = {s.get("seasonNumber") for s in (d.get("mediaInfo") or {}).get("seasons") or [] if s.get("status") in KNOWN}
         done.update(e.get("asked") or [])
         out, before = [], 0
@@ -166,6 +145,16 @@ class Seerr:
             before += s.get("episodeCount") or 0
         return out
 
+    def late(self, e, d, have):
+        """Episodes of the source's newest season that are out long enough but not there yet."""
+        top, count, seen, last = have
+        if not (C.sonarr_auto and self.sonarr.enabled()) or count > sum(
+                s.get("episodeCount") or 0 for s in d.get("seasons") or [] if 0 < (s.get("seasonNumber") or 0) <= top):
+            return []
+        _, season = self.call("GET", f"/tv/{e['tmdb']}/season/{top}")
+        return [[top, x["episodeNumber"]] for x in season.get("episodes") or []
+                if x.get("episodeNumber", 0) > last and out_since(x.get("airDate"), C.seerr_days, seen)]
+
     def ask(self, e, have, now):
         """Look one title up in Seerr and request it. Returns what to remember about it."""
         movie = e["kind"] == "movie"
@@ -179,10 +168,11 @@ class Seerr:
             if not out_since(d.get("releaseDate"), C.seerr_days, now):
                 return {"state": "unreleased"}
         else:
+            late = {"late": self.late(e, d, have)} if have else {}
             body["seasons"] = self.seasons(e, d, have, now)
             if not body["seasons"]:
                 aired = any(s.get("seasonNumber") and out_since(s.get("airDate"), 0, now) for s in d.get("seasons") or [])
-                return {"state": e.get("state", "known") if e.get("asked") else "known" if aired else "unreleased"}
+                return {**late, "state": e.get("state", "known") if e.get("asked") else "known" if aired else "unreleased"}
         code, d = self.call("POST", "/request", body)
         if code in (202, 409):  # nothing left to request, or requested by someone else meanwhile
             return {"state": "known"}
@@ -191,7 +181,7 @@ class Seerr:
         log(f"Seerr: requested {base_name(e['title'], e['year'])}"
             + ("" if movie else f", season {', '.join(map(str, body['seasons']))}")
             + (" (gone from the source)" if e["why"] == "dropped" else ""))
-        return {"state": "requested", "at": now, "asked": sorted({*(e.get("asked") or []), *body.get("seasons", [])})}
+        return {**(late if not movie else {}), "state": "requested", "at": now, "asked": sorted({*(e.get("asked") or []), *body.get("seasons", [])})}
 
     def follow(self, e, now):
         """What became of a request: {} while it is open. One deleted or declined in Seerr is not
@@ -221,6 +211,119 @@ class Seerr:
             state.S.dirty_state = True
         self.check()
 
+    # ----- single episodes -----
+    def shows(self):
+        """title key -> what the source has of a show: {"e": entry fields, "auto": look after it by
+        itself, "eps": (season, episode) -> ok / waiting / unreachable, "gaps": missing numbers}."""
+        out, picks = {}, self.picks()
+        used = {e["key"] for e in state.S.seerr.values() if e["kind"] == "episode"}
+        for it in state.S.series if C.enable_series else []:
+            key = state.S.title_key("series", it)
+            auto = C.sonarr_auto and state.S.selected("series", it) and (key in picks or state.WL.has("series", it, key))
+            if not auto and key not in used:
+                continue
+            info = state.S.series_info.get(str(it["id"]))
+            title, year = title_year(it["name"], it.get("year"), state.S.strip_re)
+            t = str(it.get("tmdb") or "").strip()
+            s = out.setdefault(key, {"e": {"title": title, "year": year, "tmdb": ""}, "auto": False, "eps": {}, "loaded": True})
+            s["auto"], s["loaded"] = s["auto"] or auto, s["loaded"] and bool(info)
+            if t.isdigit() and t != "0":
+                s["e"]["tmdb"] = t
+            for x in (info or {}).get("eps", []):
+                k = f"e{x['id']}"  # three failed lookups: not just a hiccup
+                now = "ok" if k in state.S.sizes else "unreachable" if state.S.failures.get(k, [0, 0])[1] >= 3 else "waiting"
+                was = s["eps"].get((x["s"], x["e"]))
+                s["eps"][(x["s"], x["e"])] = now if was is None else min(was, now, key=("ok", "waiting", "unreachable").index)
+        for s in out.values():
+            s["gaps"] = {(n, m) for n, ms in api.gaps([{"s": a, "e": b} for a, b in s["eps"]]).items() for m in ms}
+        return out
+
+    def track_episodes(self, now, again=False):
+        """Bring the episodes in state.S.seerr up to date: returns the ids to ask Sonarr about and the shows."""
+        with state.S.lock:
+            shows = self.shows()
+            late = {(e["tmdb"], *x) for e in state.S.seerr.values() for x in e.get("late") or []}
+            entries, due = {}, []
+            for k, e in state.S.seerr.items():
+                s = shows.get(e["key"]) if e["kind"] == "episode" else None
+                if e["kind"] != "episode" or s and not s["loaded"]:
+                    entries[k] = e
+                elif s and s["eps"].get((e["s"], e["e"])) != "ok" and (s["auto"] or e.get("state") in ("requested", *OVER)):
+                    entries[k] = {**e, **s["e"]}  # else: there now, or not looked after any more
+            for key, s in shows.items():
+                if not s["auto"] or not s["loaded"]:
+                    continue
+                bad = {**{x: now for x, st in s["eps"].items() if st == "unreachable" and x[0]}, **{x: now for x in s["gaps"]},
+                       **{x[1:]: 0 for x in late if x[0] == s["e"]["tmdb"] and x[1:] not in s["eps"]}}  # these waited already
+                for (n, m), since in bad.items():
+                    entries.setdefault(f"ep:{key}:{n}:{m}", {"kind": "episode", "key": key, "s": n, "e": m, "why": "episode",
+                                                             "since": since, **s["e"]})
+            if entries != state.S.seerr:
+                state.S.seerr, state.S.dirty_state = entries, True
+            for k, e in entries.items():
+                if e["kind"] == "episode" and shows.get(e["key"], {}).get("auto") and not e.get("at") and e.get("state") not in OVER \
+                        and (again or e.get("next", 0) <= now) and e["since"] + C.seerr_days * DAY <= now:
+                    due.append(k)
+        return sorted(due, key=lambda k: (entries[k]["since"], entries[k]["key"], entries[k]["s"], entries[k]["e"])), shows
+
+    def ask_episodes(self, ids, shows, now):
+        """Request episodes of one show in Sonarr."""
+        es = {(state.S.seerr[k]["s"], state.S.seerr[k]["e"]): k for k in ids}
+        e, last = state.S.seerr[ids[0]], {}
+        for (s, n), st in shows[e["key"]]["eps"].items():
+            last[s] = max(last.get(s, 0), n)
+        res = self.sonarr.request(e, list(es), last, now)
+        for w, new in res.items():
+            self._put(es[w], {"next": now + DAY, **new})
+        got = [f"s{s:02d}e{n:02d}" for (s, n), r in sorted(res.items()) if r["state"] == "requested"]
+        if got:
+            log(f"Sonarr: requested {base_name(e['title'], e['year'])} {', '.join(got)}")
+        return res
+
+    def request_episode(self, key, s, n):
+        """The button in the series window: request an episode now, outside the daily limit."""
+        now, k = time.time(), f"ep:{key}:{int(s)}:{int(n)}"
+        with state.S.lock:
+            old = state.S.seerr.get(k)
+            state.S.seerr[k] = {"kind": "episode", "key": key, "s": int(s), "e": int(n), "why": "episode", "since": now,
+                                "manual": True, "title": "", "year": None, "tmdb": ""}
+            show = self.shows().get(key)
+            if not show:
+                del state.S.seerr[k]
+                raise KeyError(key)
+            state.S.seerr[k].update(show["e"])
+        try:
+            r = next(iter(self.ask_episodes([k], {key: show}, now).values()))
+        except Stop as e:
+            r = {"state": "failed", "note": f"Sonarr {e}"}
+        if r["state"] == "failed":
+            with state.S.lock:  # the answer is on the screen, nothing to keep
+                state.S.seerr.pop(k, None)
+                if old:
+                    state.S.seerr[k] = old
+        return r
+
+    def tick_episodes(self, now=None, again=False):
+        now = now or time.time()
+        self.sonarr.check()
+        if state.S.hold or not state.S.series:
+            return
+        for k, e in list(state.S.seerr.items()):
+            if e["kind"] == "episode" and e.get("state") == "requested":
+                st = self.sonarr.follow(e["eid"])
+                self._put(k, {"state": st, "end": now} if st else {})
+        due, shows = self.track_episodes(now, again)
+        while due and self.left(now) > 0:
+            key = state.S.seerr[due[0]]["key"]
+            now_ids = [k for k in due if state.S.seerr[k]["key"] == key][:self.left(now)]
+            due = [k for k in due if k not in now_ids]
+            self.ask_episodes(now_ids, shows, now)
+
+    @staticmethod
+    def left(now):
+        """Requests that may still be made today."""
+        return C.seerr_per_day - sum(1 for e in list(state.S.seerr.values()) if e.get("at", 0) > now - DAY and not e.get("manual"))
+
     def _put(self, k, new):
         """Add `new` to an entry, unless it was taken off the list meanwhile."""
         with state.S.lock:
@@ -238,50 +341,52 @@ class Seerr:
             raise Stop("no Seerr at this address")
         due, have = self.track(now, again)
         for k, e in list(state.S.seerr.items()):
-            if e.get("state") == "requested":
+            if e["kind"] != "episode" and e.get("state") == "requested":
                 self._put(k, self.follow(e, now))
-        left = C.seerr_per_day - sum(1 for e in state.S.seerr.values() if e.get("at", 0) > now - DAY)
         for k in due:
-            if left <= 0:
+            if self.left(now) <= 0:
                 break
             e = state.S.seerr[k]
             if e.get("state") == "ignored":
                 continue
-            new = self.ask(e, have.get(k), now)
-            left -= "at" in new
-            self._put(k, {**new, "next": now + DAY})
+            self._put(k, {**self.ask(e, have.get(k), now), "next": now + DAY})
         self.status = "connected"
 
     def loop(self):
         self.wake.wait(90)  # let the catalog and the watchlist load first
         while True:
             self.wake.clear()
-            if self.enabled():
-                before, again, self.again = self.status, self.again, False
+            again, self.again = self.again, False
+            for name, attr, on, run in (("Seerr", "status", self.enabled(), self.tick),
+                                        ("Sonarr", "sonarr_status", self.sonarr.enabled(), self.tick_episodes)):
+                before = getattr(self, attr)
                 try:
-                    self.tick(again=again)
+                    if on:
+                        run(again=again)
+                    st = "" if not on else "connected" if name == "Sonarr" else self.status
                 except Stop as e:
-                    self.status = str(e)
+                    st = str(e)
                 except Exception as e:
-                    self.status = f"failed ({type(e).__name__})"
-                self.last = time.time()
-                if self.status != before:
-                    log("Seerr:", self.status)
-            else:
-                self.status = ""
+                    st = f"failed ({type(e).__name__})"
+                setattr(self, attr, st)
+                if st and st != before:
+                    log(f"{name}: {st}")
+            self.last = time.time()
             self.wake.wait(self.EVERY)
 
     def info(self, limit=10):
         """For the settings page, `limit` titles of the list: requested titles first, newest on top, then the missing ones."""
-        rows = []
+        rows, on = [], self.enabled()
         for k, e in list(state.S.seerr.items()):
-            if e.get("state") in OVER or not e.get("at") and "since" not in e:
-                continue  # the latter: a show the source has
-            rows.append({"id": k, "title": base_name(e["title"], e["year"]), "seasons": e.get("asked") or [], "note": e.get("note", ""),
+            ep = e["kind"] == "episode"
+            if e.get("state") in OVER or not e.get("at") and "since" not in e or not (self.sonarr.enabled() if ep else on):
+                continue  # the second: a show the source has
+            what = f"Season {e['s']}, episode {e['e']}" if ep else f"Season {', '.join(map(str, e['asked']))}" if e.get("asked") else ""
+            rows.append({"id": k, "title": base_name(e["title"], e["year"]), "what": what, "note": e.get("note", ""),
                          "state": "requested" if e.get("at") else e.get("state") or "missing", "at": e.get("at"),
                          "due": e["since"] + C.seerr_days * DAY if "since" in e else None})
         rows.sort(key=lambda r: (not r["at"], -(r["at"] or 0), r["due"] or 0, r["title"].lower()))
-        return {"on": self.enabled(), "status": self.status, "last": self.last, "total": len(rows),
+        return {"on": on, "status": self.status, "sonarr_on": self.sonarr.enabled(), "sonarr_status": self.sonarr_status, "last": self.last, "total": len(rows),
                 "ignored": sum(1 for e in list(state.S.seerr.values()) if e.get("state") == "ignored"),
                 "requested": sum(1 for r in rows if r["at"]), "items": rows[:limit]}
 
