@@ -348,8 +348,10 @@ class TestSeerr(unittest.TestCase):
         self.X.remove("movie:5")
         self.tick(3, again=True)
         self.assertEqual((len(self.posts), self.X.info()["total"], self.X.info()["ignored"]), (4, 1, 2))
+        self.assertEqual(sorted(r["id"] for r in self.X.info(removed=9)["removed"]), ["movie:3", "movie:5"])
         self.pages["/movie/3"] = page
-        self.X.restore()
+        self.X.restore("movie:3")
+        self.assertEqual([r["id"] for r in self.X.info(removed=9)["removed"]], ["movie:5"])
         self.tick(4)
         self.assertEqual([p["mediaId"] for p in self.posts[4:]], [3])
         state.WL.items = {}

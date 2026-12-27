@@ -1595,10 +1595,10 @@ async function sonarrOptions(d) {
     el.replaceChildren(new Option('First in Sonarr', ''), ...rows.map(r => new Option(r[1], r[0]))); el.value = v; if (el.selectedIndex < 0) el.value = ''; };
   fill('sonarr_profile', o.profiles.map(p => [p.id, p.name])); fill('sonarr_folder', o.folders.map(f => [f, f]));
 }
-let seShown = 10;  // titles listed, more with "Show more"
+let seShown = 10, seOff = 0;  // titles listed and removed titles listed, more with "Show" / "Show more"
 async function seLoad() {
   const d = await api('settings');
-  if (seShown > 10) d._readonly.seerr = await api('seerr?limit=' + seShown);
+  if (seShown > 10 || seOff) d._readonly.seerr = await api(`seerr?limit=${seShown}&removed=${seOff}`);
   seState(d);
 }
 function seState(d) {
@@ -1613,12 +1613,16 @@ function seState(d) {
   $('#se-list').innerHTML = !any ? '' : (s.items || []).map(r => `<div class="sr ro"><span class="l"><b>${esc(r.title)}</b>${
     r.what ? `<small>${esc(r.what)}</small>` : ''}</span><span class="v dim">${what(r)}<button type="button" class="se-x" data-id="${esc(r.id)}" title="Remove, don't request">×</button></span></div>`).join('')
     + (s.total > s.items.length ? `<div class="sr ro"><span class="l"><small>${fmt(s.total - s.items.length)} more</small></span><button type="button" class="btn sm" id="se-more">Show more</button></div>` : '')
-    + (s.ignored ? `<div class="sr ro"><span class="l"><small>${fmt(s.ignored)} removed, not requested</small></span><button type="button" class="btn sm" id="se-back">Restore</button></div>` : '');
+    + (s.ignored ? `<div class="sr ro"><span class="l"><small>${fmt(s.ignored)} removed, not requested</small></span>${seOff && s.ignored > 1 ? '<button type="button" class="btn sm" data-back="">Restore all</button>' : ''}<button type="button" class="btn sm" id="se-off">${seOff ? 'Hide' : 'Show'}</button></div>` : '')
+    + (s.removed || []).map(r => `<div class="sr ro"><span class="l"><b>${esc(r.title)}</b><small>${esc([r.what, r.at ? 'removed ' + day(r.at) : ''].filter(Boolean).join(' · '))}</small></span><button type="button" class="btn sm" data-back="${esc(r.id)}">Restore</button></div>`).join('')
+    + (seOff && s.ignored > s.removed.length ? `<div class="sr ro"><span class="l"><small>${fmt(s.ignored - s.removed.length)} more</small></span><button type="button" class="btn sm" id="se-offmore">Show more</button></div>` : '');
 }
 $('#se-list').addEventListener('click', async e => {
   if (e.target.closest('#se-more')) { seShown += 50; return seLoad(); }
-  const x = e.target.closest('.se-x'), back = e.target.closest('#se-back'); if (!x && !back) return;
-  try { await api('action', x ? {action: 'seerr_remove', id: x.dataset.id} : {action: 'seerr_restore'}); } catch (err) { toast('Error: ' + err.message); }
+  if (e.target.closest('#se-off')) { seOff = seOff ? 0 : 50; return seLoad(); }
+  if (e.target.closest('#se-offmore')) { seOff += 50; return seLoad(); }
+  const x = e.target.closest('.se-x'), back = e.target.closest('[data-back]'); if (!x && !back) return;
+  try { await api('action', x ? {action: 'seerr_remove', id: x.dataset.id} : {action: 'seerr_restore', id: back.dataset.back}); } catch (err) { toast('Error: ' + err.message); }
   seLoad();
 });
 $('#se-now').addEventListener('click', async () => {
@@ -1630,7 +1634,7 @@ async function loadSettings() {
   const r = d._readonly;
 
   wlState(d);
-  seShown = 10;
+  seShown = 10; seOff = 0;
   seState(d);
   sonarrOptions(d);
   const ac = r.account || {};

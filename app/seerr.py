@@ -203,11 +203,11 @@ class Seerr:
             state.S.seerr[k] = {**state.S.seerr[k], "state": "ignored", "end": time.time()}
             state.S.dirty_state = True
 
-    def restore(self):
-        """Every title taken off the list, or deleted in Seerr, counts as missing again."""
+    def restore(self, only=None):
+        """A title taken off the list, or deleted in Seerr, counts as missing again. Without `only` all of them."""
         with state.S.lock:
             state.S.seerr = {k: {x: v for x, v in e.items() if x not in ("state", "at", "end", "next", "asked", "note")}
-                             if e.get("state") == "ignored" else e for k, e in state.S.seerr.items()}
+                             if e.get("state") == "ignored" and only in (None, k) else e for k, e in state.S.seerr.items()}
             state.S.dirty_state = True
         self.check()
 
@@ -248,7 +248,7 @@ class Seerr:
                 s = shows.get(e["key"]) if e["kind"] == "episode" else None
                 if e["kind"] != "episode" or s and not s["loaded"]:
                     entries[k] = e
-                elif s and s["eps"].get((e["s"], e["e"])) != "ok" and (s["auto"] or e.get("state") in ("requested", *OVER)):
+                elif s and s["eps"].get((e["s"], e["e"])) != "ok" and (s["auto"] or e.get("state") in ("requested", "done")):
                     entries[k] = {**e, **s["e"]}  # else: there now, or not looked after any more
             for key, s in shows.items():
                 if not s["auto"] or not s["loaded"]:
@@ -374,20 +374,25 @@ class Seerr:
             self.last = time.time()
             self.wake.wait(self.EVERY)
 
-    def info(self, limit=10):
-        """For the settings page, `limit` titles of the list: requested titles first, newest on top, then the missing ones."""
-        rows, on = [], self.enabled()
+    def info(self, limit=10, removed=0):
+        """For the settings page, `limit` titles of the list: requested titles first, newest on top, then
+        the missing ones. And `removed` of those taken off it, newest first."""
+        rows, off, on = [], [], self.enabled()
         for k, e in list(state.S.seerr.items()):
             ep = e["kind"] == "episode"
-            if e.get("state") in OVER or not e.get("at") and "since" not in e or not (self.sonarr.enabled() if ep else on):
+            if e.get("state") == "done" or not e.get("at") and "since" not in e or not (self.sonarr.enabled() if ep else on):
                 continue  # the second: a show the source has
             what = f"Season {e['s']}, episode {e['e']}" if ep else f"Season {', '.join(map(str, e['asked']))}" if e.get("asked") else ""
+            if e.get("state") == "ignored":
+                off.append({"id": k, "title": base_name(e["title"], e["year"]), "what": what, "at": e.get("end", 0)})
+                continue
             rows.append({"id": k, "title": base_name(e["title"], e["year"]), "what": what, "note": e.get("note", ""),
                          "state": "requested" if e.get("at") else e.get("state") or "missing", "at": e.get("at"),
                          "due": e["since"] + C.seerr_days * DAY if "since" in e else None})
         rows.sort(key=lambda r: (not r["at"], -(r["at"] or 0), r["due"] or 0, r["title"].lower()))
-        return {"on": on, "status": self.status, "sonarr_on": self.sonarr.enabled(), "sonarr_status": self.sonarr_status, "last": self.last, "total": len(rows),
-                "ignored": sum(1 for e in list(state.S.seerr.values()) if e.get("state") == "ignored"),
+        off.sort(key=lambda r: (-r["at"], r["title"].lower()))
+        return {"on": on, "status": self.status, "sonarr_on": self.sonarr.enabled(), "sonarr_status": self.sonarr_status,
+                "last": self.last, "total": len(rows), "ignored": len(off), "removed": off[:removed],
                 "requested": sum(1 for r in rows if r["at"]), "items": rows[:limit]}
 
 

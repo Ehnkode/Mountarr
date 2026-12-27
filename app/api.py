@@ -289,7 +289,7 @@ def api_get(name, q):
             lines = [{"n": n, "t": t} for n, t in LOG_BUFFER if n > after]
         return {"lines": lines}
     if name == "seerr":
-        return seerr.SEERR.info(max(1, int(q.get("limit", 10))))
+        return seerr.SEERR.info(max(1, int(q.get("limit", 10))), max(0, int(q.get("removed", 0))))
     if name == "sonarr":  # what the settings page offers for new shows
         try:
             return seerr.SEERR.sonarr.options()
@@ -491,7 +491,7 @@ def api_post(name, body):
         elif a == "seerr_remove":
             seerr.SEERR.remove(str(body.get("id")))
         elif a == "seerr_restore":
-            seerr.SEERR.restore()
+            seerr.SEERR.restore(str(body["id"]) if body.get("id") else None)
         elif a == "collections":
             colls.COL.wake.set()
         elif a == "retry_failed":
