@@ -2,8 +2,7 @@ name: Docker image
 
 on:
   push:
-    branches: [main, dev]  # dev builds only the :dev test image, never :latest
-    tags: ["v*"]
+    branches: [main, dev]  # main builds :latest and the version tags in one go, dev only the :dev test image
     paths-ignore: ["**.md", "docs/**", "unraid/**", "ca_profile.xml"]
   pull_request:
 
@@ -38,6 +37,13 @@ jobs:
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - id: version  # of app/config.py, empty on dev and once it is released: a released tag stays as it is
+        if: github.ref == 'refs/heads/main'
+        run: |
+          v=$(sed -n 's/^VERSION = "\([0-9.]*\)"$/\1/p' app/config.py)
+          test -n "$v"
+          tag=$(git ls-remote origin "refs/tags/v$v")
+          if [ -z "$tag" ]; then echo "full=$v" >> "$GITHUB_OUTPUT"; echo "minor=${v%.*}" >> "$GITHUB_OUTPUT"; fi
       - id: meta
         uses: docker/metadata-action@v5
         with:
@@ -47,8 +53,8 @@ jobs:
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=raw,value=dev,enable=${{ github.ref == 'refs/heads/dev' }}
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=${{ steps.version.outputs.full }},enable=${{ steps.version.outputs.full != '' }}
+            type=raw,value=${{ steps.version.outputs.minor }},enable=${{ steps.version.outputs.minor != '' }}
             type=sha,format=short
       - uses: docker/build-push-action@v6
         env:
