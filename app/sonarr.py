@@ -10,6 +10,7 @@ from config import C, log, USER_AGENT
 from names import base_name, title_year
 
 NOTHING = "no release found"
+OFF = NOTHING + ", the show isn't monitored in Sonarr"
 
 
 def plain(title):
@@ -114,9 +115,11 @@ class Sonarr:
         profile = C.sonarr_profile if C.sonarr_profile in profiles else profiles[0]
         code, d = self.call("POST", "/series", {
             **s, "qualityProfileId": int(profile), "rootFolderPath": C.sonarr_folder if C.sonarr_folder in folders else folders[0],
+            # "skip" keeps the seasons as given here. "none" would switch the show off, and the episode
+            # again too when Sonarr has scanned the new folder
             "monitored": True, "monitorNewItems": "none", "seasonFolder": True,
             "seasons": [{**x, "monitored": False} for x in s.get("seasons") or []],
-            "addOptions": {"monitor": "none", "searchForMissingEpisodes": False, "searchForCutoffUnmetEpisodes": False}})
+            "addOptions": {"monitor": "skip", "searchForMissingEpisodes": False, "searchForCutoffUnmetEpisodes": False}})
         if code != 201 or not d.get("id"):
             raise Failed(f"Sonarr could not add the show (HTTP {code})")
         return d["id"], True
@@ -130,9 +133,10 @@ class Sonarr:
                 return eps
             time.sleep(2)
 
-    def request(self, e, wanted, last, now, force=False):
+    def request(self, e, wanted, last, now, force=False, own=()):
         """Ask for episodes of one show: `wanted` are (season, episode) pairs, `last` the highest
-        episode number the source has per season. `force` searches even when Sonarr has a file.
+        episode number the source has per season. `force` searches even when Sonarr has a file,
+        `own` are the Sonarr ids of episodes requested before.
         Returns pair -> what to remember about it."""
         try:
             eps = self.episodes(e)
@@ -158,15 +162,35 @@ class Sonarr:
                 ids.append(x["id"])
                 out[w] = {"state": "requested", "at": now, "eid": x["id"], "had": x.get("episodeFileId") or 0}
         if ids:
+            off = not self.monitor_show(eps, {*ids, *own})
             for method, path, body in (("PUT", "/episode/monitor", {"episodeIds": ids, "monitored": True}),
                                        ("POST", "/command", {"name": "EpisodeSearch", "episodeIds": ids})):
                 code, d = self.call(method, path, body)
                 if code >= 300:
                     return {w: {"state": "failed", "note": f"Sonarr answered HTTP {code}"} if "eid" in r else r
                             for w, r in out.items()}
-            search = {"cmd": d.get("id"), "queued": str(d.get("queued") or "")[:19]}
-            out = {w: {**r, **search} if "eid" in r else r for w, r in out.items()}
+            out = {w: {**r, **self.search_info(d, now), "off": off} if "eid" in r else r for w, r in out.items()}
         return out
+
+    def monitor_show(self, eps, ours):
+        """Sonarr only looks for an episode later on when its show is monitored too. False when it isn't
+        and stays that way, because Sonarr would then fetch other episodes nobody asked for here."""
+        path = f"/series/{eps[0]['seriesId']}"
+        code, s = self.call("GET", path)
+        if code != 200 or s.get("monitored"):
+            return True
+        if any(x.get("monitored") and x["id"] not in ours for x in eps):
+            return False
+        return self.call("PUT", path, {**s, "monitored": True, "monitorNewItems": "none"})[0] < 300
+
+    @staticmethod
+    def search_info(d, now):
+        return {"cmd": d.get("id"), "queued": str(d.get("queued") or "")[:19], "searched": now}
+
+    def again(self, r, now):
+        """Search once more for an episode Sonarr found nothing for. Returns what to change about it."""
+        code, d = self.call("POST", "/command", {"name": "EpisodeSearch", "episodeIds": [r["eid"]]})
+        return {**self.search_info(d, now), "note": r["note"]} if code < 300 else {}
 
     def result(self, r, wait=0):
         """What the search for a requested episode found, waiting up to `wait` seconds for it to end."""
@@ -201,4 +225,5 @@ class Sonarr:
             return {}
         if r.get("had") and note == NOTHING:
             return {"state": "done", "note": "nothing better found"}
+        note = OFF if r.get("off") and note == NOTHING else note
         return {"note": note} if note != r.get("note") else {}

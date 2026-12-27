@@ -68,7 +68,7 @@ class MockHandler(BaseHTTPRequestHandler):
         if body is not None:
             S.append((self.command, p, body))
             return self._json({"id": 5, "queued": "2027-01-01T00:00:00Z"}, 201)
-        eps = [{"id": n, "seasonNumber": 1 + n // 100, "episodeNumber": n % 100, "airDateUtc": "2018-01-01T00:00:00Z", "hasFile": False,
+        eps = [{"id": n, "seriesId": 5, "seasonNumber": 1 + n // 100, "episodeNumber": n % 100, "airDateUtc": "2018-01-01T00:00:00Z", "hasFile": False,
                 "monitored": True} for n in (*range(1, 11), *range(101, 111))]
         if p.startswith("/command/"):
             return self._json({"status": "completed"})
@@ -76,7 +76,7 @@ class MockHandler(BaseHTTPRequestHandler):
             return self._json(eps[0])
         return self._json({"/system/status": {"appName": "Sonarr"}, "/qualityprofile": [{"id": 1, "name": "Any"}, {"id": 4, "name": "HD-1080p"}],
                            "/rootfolder": [{"path": "/tv"}], "/series/lookup": [{"title": "My Show", "year": 2018, "tvdbId": 1, "seasons": []}],
-                           "/episode": eps, "/series": [], "/queue/details": [],
+                           "/episode": eps, "/series": [], "/series/5": {"id": 5, "monitored": True}, "/queue/details": [],
                            "/history": {"records": MockHandler.grabs}}[p])
 
     def _json(self, obj, code=200):

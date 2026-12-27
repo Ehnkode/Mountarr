@@ -6,7 +6,7 @@ import urllib.parse
 
 from config import C, log
 from names import base_name, title_year
-from sonarr import arr_call, plain, Sonarr, Stop
+from sonarr import arr_call, NOTHING, plain, Sonarr, Stop
 import api
 import state
 
@@ -290,7 +290,8 @@ class Seerr:
         e, last = state.S.seerr[ids[0]], {}
         for (s, n), st in shows[e["key"]]["eps"].items():
             last[s] = max(last.get(s, 0), n)
-        res = self.sonarr.request({**e, "tvdb": self.tvdb(e)}, list(es), last, now, force)
+        own = {x["eid"] for x in list(state.S.seerr.values()) if x.get("key") == e["key"] and x.get("eid")}
+        res = self.sonarr.request({**e, "tvdb": self.tvdb(e)}, list(es), last, now, force, own)
         for w, new in res.items():
             self._put(es[w], {"next": now + DAY, **new})
         got = [f"s{s:02d}e{n:02d}" for (s, n), r in sorted(res.items()) if r["state"] == "requested"]
@@ -339,6 +340,11 @@ class Seerr:
         for k, e in list(state.S.seerr.items()):
             if e["kind"] == "episode" and e.get("state") == "requested":
                 self._put(k, self.sonarr.follow(e))
+        old = [(e.get("searched") or e["at"], k) for k, e in list(state.S.seerr.items()) if e["kind"] == "episode"
+               and e.get("state") == "requested" and str(e.get("note")).startswith(NOTHING)]
+        for t, k in sorted(old)[:5] if C.sonarr_retry_days else []:  # a few an hour
+            if t + C.sonarr_retry_days * DAY <= now:
+                self._put(k, self.sonarr.again(state.S.seerr[k], now))
         due, shows = self.track_episodes(now, again)
         while due and self.left(now) > 0:
             key = state.S.seerr[due[0]]["key"]
