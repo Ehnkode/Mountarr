@@ -261,8 +261,8 @@ class TestSeerr(unittest.TestCase):
         self.S = state.S
         for obj, names_ in ((state.S, ("movies", "series", "series_info", "gone", "seerr", "hold", "sizes", "failures")),
                             (state.WL, ("items", "last", "failed")),
-                            (config.C, ("seerr_enabled", "seerr_url", "seerr_api_key", "seerr_days", "seerr_per_day",
-                                        "seerr_dropped_all", "sonarr_url", "sonarr_api_key", "sonarr_auto", "sonarr_retry_days", "sonarr_profile", "sonarr_folder", "included_titles",
+                            (config.C, ("seerr_enabled", "seerr_url", "seerr_api_key", "seerr_days", "seerr_per_day", "seerr_retry_days",
+                                        "seerr_dropped_all", "sonarr_url", "sonarr_api_key", "sonarr_auto", "sonarr_profile", "sonarr_folder", "included_titles",
                                         "collection_custom", "trakt_client_id", "trakt_list"))):
             for n in names_:
                 self.addCleanup(setattr, obj, n, getattr(obj, n))
@@ -272,14 +272,17 @@ class TestSeerr(unittest.TestCase):
         config.C.seerr_days, config.C.seerr_per_day, config.C.seerr_dropped_all = 10, 5, False
         config.C.trakt_client_id = config.C.trakt_list = "x"
         config.C.seerr_enabled, config.C.seerr_url, config.C.seerr_api_key = True, "http://seerr", "k"
-        self.posts, self.pages, self.answer = [], {}, (201, {})
+        self.posts, self.deleted, self.pages, self.answer = [], [], {}, (201, {})
         self.X = seerr.Seerr()
         self.X.call = self.call
 
     def call(self, method, path, body=None):
+        if method == "DELETE":
+            self.deleted.append(int(path.split("/")[-1]))
+            return 204, {}
         if method == "POST":
             self.posts.append(body)
-            return self.answer
+            return self.answer[0], {"id": 100 + len(self.posts), **self.answer[1]}
         return (200, {}) if path == "/auth/me" else (200, self.pages[path]) if path in self.pages else (404, {})
 
     def tick(self, days, **kw):
@@ -323,6 +326,40 @@ class TestSeerr(unittest.TestCase):
         self.tick(29)
         self.assertEqual(self.S.seerr["movie:2"]["state"], "requested")
         self.assertNotIn("note", self.S.seerr["movie:2"])
+
+    def test_searched_again_when_nothing_was_found(self):
+        state.WL.items = {("movie", "2"): ("Old", 1964), ("series", "9"): ("Show", 2018)}
+        config.C.seerr_days = 0
+        self.pages = {"/movie/2": {"releaseDate": "1964-12-25"}, "/tv/9": self.show((1, 8, "2018-01-01"), (2, 8, "2020-01-01"))}
+        self.tick(0)
+        self.assertEqual(len(self.posts), 2)
+        own = {k: e["reqs"][0][0] for k, e in self.S.seerr.items()}
+
+        def pages(movie, show, **more):
+            self.pages["/movie/2"]["mediaInfo"] = {"status": 3, "requests": [{"id": 1, "status": 2}, {"id": movie, "status": 2}], **more}
+            self.pages["/tv/9"]["mediaInfo"] = {"status": 4, "requests": [{"id": show, "status": 2}], "seasons": [{"seasonNumber": 1, "status": 4}]}
+        pages(own["movie:2"], own["series:9"])
+        self.tick(6)
+        self.assertEqual(self.deleted, [])
+        pages(own["movie:2"], own["series:9"], downloadStatus=[{}])
+        self.tick(7)
+        self.assertEqual(self.deleted, [])  # downloading, and of the show something is there
+        pages(own["movie:2"], own["series:9"])
+        self.tick(8)
+        self.assertEqual((self.deleted, self.posts[2:]), ([own["movie:2"]], [{"mediaType": "movie", "mediaId": 2}]))  # not request 1
+        pages(103, own["series:9"])
+        self.pages["/tv/9"]["mediaInfo"]["seasons"] = []
+        self.answer = (403, {"message": "Quota"})
+        self.tick(14)  # the movie isn't due yet, the show can't be requested again now
+        self.assertEqual((self.deleted[1:], self.S.seerr["series:9"]["state"]), ([own["series:9"]], "failed"))
+        self.pages["/tv/9"].pop("mediaInfo")
+        self.answer = (201, {})
+        self.tick(14.9)
+        self.tick(15.1)
+        self.assertEqual((self.S.seerr["series:9"]["state"], self.posts[-1]["seasons"]), ("requested", [1, 2]))
+        config.C.seerr_retry_days, n = 0, len(self.deleted)
+        self.tick(40)
+        self.assertEqual(len(self.deleted), n)
 
     def test_daily_limit(self):
         config.C.seerr_per_day = 2
@@ -491,10 +528,10 @@ class TestSeerr(unittest.TestCase):
         for days, searches in ((6, 0), (8, 1), (9, 1), (16, 2)):
             self.X.tick_episodes(now + days * self.DAY)
             self.assertEqual(len(self.calls) - n, searches)
-        config.C.sonarr_retry_days = 0  # never
+        config.C.seerr_retry_days = 0  # never
         self.X.tick_episodes(now + 28 * self.DAY)
         self.assertEqual(len(self.calls) - n, 2)
-        config.C.sonarr_retry_days = 7
+        config.C.seerr_retry_days = 7
         self.grabs = [{"eventType": "grabbed", "date": "2027-01-01T00:00:03Z"}]
         self.X.tick_episodes(now + 30 * self.DAY)
         self.assertEqual(len(self.calls) - n, 2)

@@ -82,7 +82,7 @@ class Seerr:
                     "kind": g["kind"], "tmdb": g["tmdb"], "title": g["title"], "year": g["year"], "why": "dropped",
                     "key": key, "since": g["at"], "seasons": g.get("seasons") or []})
         for k, e in old.items():  # state.S.gone forgets after a week, this doesn't
-            if e["why"] == "dropped" and now - e.get("end", e.get("at", now)) < 30 * DAY:
+            if e["why"] == "dropped" and now - (e.get("end") or e.get("searched") or e.get("at") or now) < 30 * DAY:
                 out.setdefault(k, e)
         return {k: {**e, **{x: v for x, v in old.get(k, {}).items() if x not in e or x == "since"}}
                 for k, e in out.items() if e["why"] == "watchlist" or C.seerr_dropped_all or e["key"] in picks}
@@ -183,11 +183,13 @@ class Seerr:
         log(f"Seerr: requested {base_name(e['title'], e['year'])}"
             + ("" if movie else f", season {', '.join(map(str, body['seasons']))}")
             + (" (gone from the source)" if e["why"] == "dropped" else ""))
-        return {**(late if not movie else {}), "state": "requested", "at": now, "asked": sorted({*(e.get("asked") or []), *body.get("seasons", [])})}
+        reqs = [*(e.get("reqs") or []), [d["id"], body.get("seasons", [])]] if d.get("id") else e.get("reqs") or []
+        return {**(late if not movie else {}), "state": "requested", "at": now, "reqs": reqs, "asked": sorted({*(e.get("asked") or []), *body.get("seasons", [])})}
 
-    def follow(self, e, now):
+    def follow(self, e, now, renew=True):
         """What became of a request: {} while it is open. One deleted or declined in Seerr is not
-        made again as long as the title stays on the watchlist."""
+        made again as long as the title stays on the watchlist. With `renew` one that brought
+        nothing for C.seerr_retry_days is searched again."""
         code, d = self.call("GET", f"/{'movie' if e['kind'] == 'movie' else 'tv'}/{e['tmdb']}")
         info = d.get("mediaInfo") or {}
         if code != 200:
@@ -197,7 +199,37 @@ class Seerr:
         if not any(r.get("status") != 3 for r in info.get("requests") or []):  # 3 = declined
             log(f"Seerr: the request for {base_name(e['title'], e['year'])} was deleted or declined there, not requested again")
             return {"state": "ignored", "end": now}
+        if renew and C.seerr_retry_days and max(e["at"], e.get("searched") or 0) + C.seerr_retry_days * DAY <= now \
+                and not info.get("downloadStatus"):
+            return self.renew(e, info, now)
         return {}
+
+    def renew(self, e, info, now):
+        """Have Radarr or Sonarr search again. Seerr only makes them search for a new request, so
+        Mountarr's own requests are deleted there and made again, unless something of them has arrived."""
+        there = {s.get("seasonNumber") for s in info.get("seasons") or [] if s.get("status") in (4, 5)}
+        open_ = {r.get("id") for r in info.get("requests") or [] if r.get("status") in (2, 4)}  # approved, failed
+        keep, lost, new, note = [], set(), 0, ""
+        for rid, seasons in e.get("reqs") or []:
+            if rid not in open_ or there & set(seasons) or self.call("DELETE", f"/request/{rid}")[0] not in (200, 204):
+                keep.append([rid, seasons])
+                continue
+            movie = e["kind"] == "movie"
+            try:
+                code, d = self.call("POST", "/request", {"mediaType": "movie" if movie else "tv", "mediaId": int(e["tmdb"]),
+                                                         **({} if movie else {"seasons": seasons})})
+            except Stop as err:
+                code, d = 0, {"message": str(err)}
+            if code == 201 and d.get("id"):
+                keep.append([d["id"], seasons])
+                new += 1
+            else:  # missing again: requested anew the usual way
+                lost.update(seasons)
+                note = str(d.get("message") or f"HTTP {code}")[:120]
+        if new:
+            log(f"Seerr: requested {base_name(e['title'], e['year'])} again, nothing was found so far")
+        out = {"searched": now, "reqs": keep, "asked": [s for s in e.get("asked") or [] if s not in lost]}
+        return out if keep or not note else {**out, "state": "failed", "note": note, "at": 0, "next": now + DAY}
 
     def remove(self, k):
         """Take a title off the list: it isn't requested (again). Seerr keeps what it has."""
@@ -208,7 +240,7 @@ class Seerr:
     def restore(self, only=None):
         """A title taken off the list, or deleted in Seerr, counts as missing again. Without `only` all of them."""
         with state.S.lock:
-            state.S.seerr = {k: {x: v for x, v in e.items() if x not in ("state", "at", "end", "next", "asked", "note")}
+            state.S.seerr = {k: {x: v for x, v in e.items() if x not in ("state", "at", "end", "next", "asked", "note", "reqs", "searched")}
                              if e.get("state") == "ignored" and only in (None, k) else e for k, e in state.S.seerr.items()}
             state.S.dirty_state = True
         self.check()
@@ -342,8 +374,8 @@ class Seerr:
                 self._put(k, self.sonarr.follow(e))
         old = [(e.get("searched") or e["at"], k) for k, e in list(state.S.seerr.items()) if e["kind"] == "episode"
                and e.get("state") == "requested" and str(e.get("note")).startswith(NOTHING)]
-        for t, k in sorted(old)[:5] if C.sonarr_retry_days else []:  # a few an hour
-            if t + C.sonarr_retry_days * DAY <= now:
+        for t, k in sorted(old)[:5] if C.seerr_retry_days else []:  # a few an hour
+            if t + C.seerr_retry_days * DAY <= now:
                 self._put(k, self.sonarr.again(state.S.seerr[k], now))
         due, shows = self.track_episodes(now, again)
         while due and self.left(now) > 0:
@@ -373,9 +405,12 @@ class Seerr:
         if self.call("GET", "/auth/me")[0] != 200:  # a wrong address or key shows right away, not in ten days
             raise Stop("no Seerr at this address")
         due, have = self.track(now, again)
+        renewed = 0
         for k, e in list(state.S.seerr.items()):
             if e["kind"] != "episode" and e.get("state") == "requested":
-                self._put(k, self.follow(e, now))
+                new = self.follow(e, now, renewed < 5)  # a few an hour
+                renewed += "searched" in new
+                self._put(k, new)
         for k in due:
             if self.left(now) <= 0:
                 break

@@ -73,12 +73,12 @@ class Config:
         self.seerr_api_key = _env("SEERR_API_KEY", "")
         self.seerr_days = max(0, int(_env("SEERR_DAYS", "10")))  # missing this long before it is requested, 0 = at once
         self.seerr_per_day = max(1, int(_env("SEERR_PER_DAY", "5")))  # most requests in 24 hours
+        self.seerr_retry_days = max(0, int(_env("SEERR_RETRY_DAYS", "7")))  # nothing found: search again, 0 = never
         self.seerr_dropped_all = _env_bool("SEERR_DROPPED_ALL", False)  # else only picked and watchlist titles
         # single episodes from Sonarr; wait and daily limit are the ones above
         self.sonarr_url = _env("SONARR_URL", "").rstrip("/")
         self.sonarr_api_key = _env("SONARR_API_KEY", "")
         self.sonarr_auto = _env_bool("SONARR_AUTO", False)  # else only with the button in the series window
-        self.sonarr_retry_days = max(0, int(_env("SONARR_RETRY_DAYS", "7")))  # nothing found: search again, 0 = never
         self.sonarr_profile = _env("SONARR_PROFILE", "")  # quality profile id for new shows, empty = Sonarr's first
         self.sonarr_folder = _env("SONARR_FOLDER", "")  # root folder for new shows, empty = Sonarr's first
         # Plex collections made by Mountarr
@@ -162,7 +162,7 @@ class Config:
         "seerr_api_key": ("seerr_api_key", str, None), "seerr_days": ("seerr_days", int, None),
         "seerr_per_day": ("seerr_per_day", int, None), "seerr_dropped_all": ("seerr_dropped_all", bool, None),
         "sonarr_url": ("sonarr_url", str, None), "sonarr_api_key": ("sonarr_api_key", str, None),
-        "sonarr_auto": ("sonarr_auto", bool, None), "sonarr_retry_days": ("sonarr_retry_days", int, None), "sonarr_profile": ("sonarr_profile", str, None),
+        "sonarr_auto": ("sonarr_auto", bool, None), "seerr_retry_days": ("seerr_retry_days", int, None), "sonarr_profile": ("sonarr_profile", str, None),
         "sonarr_folder": ("sonarr_folder", str, None),
         "collection_categories": ("collection_categories", dict, None),
         "collection_watchlist": ("collection_watchlist", bool, None),
@@ -228,7 +228,7 @@ class Config:
         self.connection_limit = max(1, int(self.connection_limit))
         self.probe_workers = max(1, int(self.probe_workers))
         self.seerr_days, self.seerr_per_day = max(0, self.seerr_days), max(1, self.seerr_per_day)
-        self.sonarr_retry_days = max(0, self.sonarr_retry_days)
+        self.seerr_retry_days = max(0, self.seerr_retry_days)
         if self.connection_limit > 1:
             self.probe_workers = min(self.probe_workers, self.connection_limit - 1)
         return changed
