@@ -422,7 +422,7 @@ class TestSeerr(unittest.TestCase):
             self.S.seerr = {}
             self.posts.clear()
             self.tick(0)
-            self.assertEqual(set(self.S.seerr), {"movie:2", "movie:6", "movie:7"})
+            self.assertEqual(set(self.S.seerr), {"movie:2", "movie:6", "movie:7", "movie:no id (2026)"})
             self.tick(9)
             self.assertEqual(self.posts, [])
             self.tick(10)
@@ -437,6 +437,38 @@ class TestSeerr(unittest.TestCase):
         self.pages["/movie/8"] = {"releaseDate": "2026-12-01", **rel(3, "2026-12-01T00:00:00.000Z")}
         self.tick(12)
         self.assertEqual(self.S.seerr["movie:8"]["title"], "By Category")
+
+    def test_cam_movies_without_a_tmdb_id(self):
+        """Found by title and year in Seerr, in the source's language too, and never a similar one."""
+        config.C.mode, config.C.disabled_categories = "all", {"movie": [], "series": []}
+        config.C.seerr_cam, config.C.marked_categories = True, {"3": "CAM"}
+        self.S.movies = [{"id": str(i), "name": n, "tmdb": t, "cat": c} for i, (n, t, c) in enumerate((
+            ("Runner: Eins (2026)", None, "3"), ("Wie verhext (2026)", "", "3"), ("Similar (2026)", "", "3"), ("Twice (2026)", "0", "3"),
+            ("No Year", "", "3"), ("Anders (2026)", "", "3"), ("Other Name (2026)", "15", "1"), ("Cinema (2026)", "", "3")))]
+        hit = lambda i, title, year=2026, orig="", typ="movie": {"id": i, "mediaType": typ, "title": title, "originalTitle": orig, "releaseDate": f"{year}-02-01"}
+        search = {"Runner%20Eins": [hit(10, "Runner Eins", 2025), hit(11, "Runner - eins"), hit(9, "Runner Eins", typ="tv")],
+                  "Wie%20verhext": [hit(12, "Bewitched")], "Similar": [hit(13, "Similar Things")], "Twice": [hit(14, "Twice"), hit(16, "Twice")],
+                  "Anders": [hit(15, "Anders")], "Cinema": [hit(17, "x", orig="Cinema")]}
+        for q, r in search.items():
+            for lang in ("", *(f"&language={x}" for x in ("en", "de", "fr", "es", "it"))):
+                self.pages[f"/search?query={q}&page=1{lang}"] = {"results": r}
+        self.pages["/search?query=Wie%20verhext&page=1&language=de"] = {"results": [hit(12, "Wie verhext")]}
+        for i in (11, 12, 13, 14, 15, 16):
+            self.pages[f"/movie/{i}"] = {"releaseDate": "2026-02-01"}
+        self.pages["/movie/17"] = {"releaseDate": "2026-12-30"}
+        self.tick(0)
+        self.assertEqual((len(self.S.seerr), self.posts), (6, []))
+        self.tick(10)
+        self.assertEqual(sorted(p["mediaId"] for p in self.posts), [11, 12])
+        st = {e["title"]: (e["state"], e.get("note")) for e in self.S.seerr.values()}
+        self.assertEqual((st["Similar"], st["Twice"]), ((("failed", "not found in Seerr"),) * 2))
+        self.assertEqual(st["Cinema"][0], "unreleased")
+        self.assertEqual(self.X.info()["requested"], 2)
+        self.pages["/movie/11"]["mediaInfo"] = self.pages["/movie/12"]["mediaInfo"] = {"status": 3, "requests": [{"status": 2}]}
+        self.tick(12, again=True)
+        self.assertEqual(len(self.posts), 2)  # the id is remembered, nothing twice
+        self.assertNotIn("movie:anders (2026)", self.S.seerr)  # the source has it under another title
+        self.assertEqual(self.S.seerr["movie:runner eins (2026)"]["tmdb"], "11")
 
     def test_watchlist_movie_after_the_wait_and_only_once(self):
         state.WL.items = {("movie", "1"): ("Here", 2020), ("movie", "2"): ("Old", 1964)}

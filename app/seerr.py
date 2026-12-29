@@ -82,15 +82,20 @@ class Seerr:
 
     @staticmethod
     def cams():
-        """tmdb id -> (title, year) of the movies in the library rules that are cam copies."""
+        """id -> entry of the movies in the library rules that are cam copies. Without a TMDB id from
+        the source, find() looks it up once the wait is over."""
         out, S = {}, state.S
         if not (C.seerr_cam and C.enable_movies):
             return out
         for it in S.movies:
             t = str(it.get("tmdb") or "").strip()
-            if t.isdigit() and t != "0" and S.matched("movie", it) and S.by_rules("movie", it):
+            if S.matched("movie", it) and S.by_rules("movie", it):
                 name = without_match(S.exclude_re, it["name"]) if S.exclude_re else ""
-                out.setdefault(t, title_year(name or it["name"], it.get("year"), S.strip_re))
+                title, year = title_year(name or it["name"], it.get("year"), S.strip_re)
+                known = {"tmdb": t} if t.isdigit() and t != "0" else {}
+                if known or year:
+                    out.setdefault(f"movie:{t if known else base_name(title, year).lower()}",
+                                   {"kind": "movie", **known, "title": title, "year": year, "why": "cam"})
         return out
 
     def wanted(self, now):
@@ -100,8 +105,7 @@ class Seerr:
             out[f"{kind}:{tmdb}"] = {"kind": kind, "tmdb": tmdb, "title": title, "year": year, "why": "watchlist"}
         if state.WL.enabled() and (not state.WL.last or state.WL.failed):  # list not read: keep what we know
             out.update({k: e for k, e in old.items() if e["why"] == "watchlist" and k not in out})
-        for tmdb, (title, year) in self.cams().items():  # track() leaves out those with a normal copy
-            out.setdefault(f"movie:{tmdb}", {"kind": "movie", "tmdb": tmdb, "title": title, "year": year, "why": "cam"})
+        out = {**self.cams(), **out}  # track() leaves out those with a normal copy
         picks = self.picks()
         for key, g in list(state.S.gone.items()):
             if g.get("lib") and g.get("tmdb"):
@@ -128,7 +132,7 @@ class Seerr:
                     continue
                 by_tmdb, by_key = cats[e["kind"]]
                 title, year = title_year(e["title"], e["year"], None)
-                items = by_tmdb.get(e["tmdb"]) or by_key.get(e.get("key") or
+                items = by_tmdb.get(e.get("tmdb")) or by_key.get(e.get("key") or
                                                              f"{e['kind'][0]}:{base_name(title, year).lower()}")
                 if items:
                     if e["kind"] == "movie" or e["why"] == "dropped":
@@ -185,9 +189,31 @@ class Seerr:
         return [[top, x["episodeNumber"]] for x in season.get("episodes") or []
                 if x.get("episodeNumber", 0) > last and out_since(x.get("airDate"), C.seerr_days, seen)]
 
+    def find(self, e):
+        """(TMDB id, "") of a movie the source has none for, by its exact title and year, or ("", why not). The source's title may
+        be in another language than Seerr's: then the ones of that year are compared in a few more."""
+        for lang in ("", "en", "de", "fr", "es", "it"):
+            code, d = self.call("GET", f"/search?query={urllib.parse.quote(e['title'], safe='')}&page=1" + (lang and f"&language={lang}"))
+            if code != 200:
+                return "", f"search failed (HTTP {code})"
+            hits = [r for r in d.get("results") or [] if r.get("mediaType") == "movie"
+                    and str(r.get("releaseDate") or "")[:4] == str(e["year"])]
+            same = {str(r["id"]) for r in hits if plain(e["title"]) in (plain(r.get("title")), plain(r.get("originalTitle")))}
+            if same or not hits:
+                return (same.pop(), "") if len(same) == 1 else ("", "not found in Seerr")  # two alike: neither
+        return "", "not found in Seerr"
+
     def ask(self, e, have, now):
         """Look one title up in Seerr and request it. Returns what to remember about it."""
         movie = e["kind"] == "movie"
+        if not e.get("tmdb"):
+            t, note = self.find(e)
+            if not t:
+                return {"state": "failed", "note": note}
+            with state.S.lock:
+                if t in self.catalog("movie")[0]:  # a normal copy under another title
+                    return {"tmdb": t, "state": "known"}
+            return {"tmdb": t, **self.ask({**e, "tmdb": t}, have, now)}
         code, d = self.call("GET", f"/{'movie' if movie else 'tv'}/{e['tmdb']}")
         if code != 200:
             return {"state": "failed", "note": "not found on TMDB" if code == 404 else f"HTTP {code}"}
