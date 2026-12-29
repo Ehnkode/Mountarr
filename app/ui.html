@@ -531,7 +531,7 @@
       <div class="seg" id="mode"><button type="button" data-mode="all">Everything</button><button type="button" data-mode="selected">Only what I pick</button></div></div>
     <p class="lr-sub" id="mode-hint"></p>
     <div class="sc" id="nr">
-      <label class="sr"><span class="l"><b>Leave out by name</b><small>Regex on the name the source uses</small></span><button type="button" class="btn sm" id="nr-cam">Cam releases</button><input type="text" class="mono" id="nr-re" spellcheck="false" autocomplete="off" placeholder="e.g. \[(?:HDTS|HDCAM|CAM)\]"></label>
+      <label class="sr" for="nr-re"><span class="l"><b>Leave out by name</b><small>Regex on the name the source uses</small></span><button type="button" class="btn sm" id="nr-cam">Cam releases</button><input type="text" class="mono" id="nr-re" spellcheck="false" autocomplete="off" placeholder="e.g. \[(?:HDTS|HDCAM|CAM)\]"></label>
       <div class="sr" id="nr-info" hidden><button type="button" class="linkbtn" id="nr-n"></button>
         <button type="button" class="btn sm primary" id="nr-save">Save</button>
         <div class="seg" id="nr-mark"><button type="button" data-mark="">Leave out</button><button type="button" data-mark="1" title="An edition of its own in Plex (needs Plex Pass)">Keep, marked</button></div></div>
@@ -1409,8 +1409,8 @@ function drawCats() {
     const n = g.rows.filter(c => c.on).length, open = f || catShow || openGrp.has(k);
     return `<div class="lr-grp ${open ? '' : 'closed'}" data-grp="${esc(k)}"><div class="grp-h">${CHEV}<b>${esc(g.name)}</b><span class="n">${g.rows.length} ${g.rows.length === 1 ? 'category' : 'categories'}</span>
       <span class="r">${n} of ${g.rows.length} on<label class="switch sw-s"><input type="checkbox" data-grpsw="${esc(k)}" ${n === g.rows.length ? 'checked' : ''}><i></i></label></span></div>
-      <div class="grp-b"><div class="lr-list">${rows.map(c => `<label class="lr-row ${c.on ? '' : 'off'}"><span class="nm">${esc(c.name)}</span>${cKind === 'movie' ? `<button type="button" class="mk${c.mark ? ' on' : ''}" data-mk="${esc(c.id)}" title="${c.mark ? 'Change or remove the mark' : 'Mark these movies as an edition of their own in Plex (needs Plex Pass)'}">${esc(c.mark || 'Mark')}</button>` : ''}<button type="button" class="c" data-cattitles="${esc(c.id)}" title="Show these titles">${fmt(c.count)}</button>
-      <span class="switch sw-s"><input type="checkbox" data-cat="${esc(c.id)}" ${c.on ? 'checked' : ''}><i></i></span></label>`).join('')}</div></div></div>`;
+      <div class="grp-b"><div class="lr-list">${rows.map(c => `<label class="lr-row ${c.on ? '' : 'off'}" for="sw-${esc(c.id)}"><span class="nm">${esc(c.name)}</span>${cKind === 'movie' ? `<button type="button" class="mk${c.mark ? ' on' : ''}" data-mk="${esc(c.id)}" title="${c.mark ? 'Change or remove the mark' : 'Mark these movies as an edition of their own in Plex (needs Plex Pass)'}">${esc(c.mark || 'Mark')}</button>` : ''}<button type="button" class="c" data-cattitles="${esc(c.id)}" title="Show these titles">${fmt(c.count)}</button>
+      <span class="switch sw-s"><input type="checkbox" id="sw-${esc(c.id)}" data-cat="${esc(c.id)}" ${c.on ? 'checked' : ''}><i></i></span></label>`).join('')}</div></div></div>`;
   }).join('');
   $('#catlist').innerHTML = html || `<div class="empty">${all.length ? 'No category matches.' : 'No categories yet – the catalog is still loading.'}</div>`;
 }

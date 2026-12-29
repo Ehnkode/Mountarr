@@ -377,6 +377,9 @@ class TestWebUI(AppCase):
         code, h, body = get(self.url("ui"))
         self.assertEqual(code, 200)
         self.assertIn(b"Mountarr", body)
+        for tag, inner in re.findall(r"<label([^>]*)>(.*?)</label>", body.decode(), re.S):
+            if "<button" in inner:  # without for= a click on the label goes to the button, not to the switch
+                self.assertIn("for=", tag)
         self.assertIn("svg", get(self.url("ui/logo.svg"))[1]["Content-Type"])
 
     def test_posters_and_sorting(self):
