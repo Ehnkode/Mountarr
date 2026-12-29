@@ -57,6 +57,8 @@ class Seerr:
         """What the source has: TMDB id -> items and title key -> items."""
         by_tmdb, by_key = {}, {}
         for it in list(state.S.movies if kind == "movie" else state.S.series):
+            if state.S.left_out(it):  # only a copy nobody wants: the title is missing
+                continue
             t = str(it.get("tmdb") or "").strip()
             if t and t != "0":
                 by_tmdb.setdefault(t, []).append(it)
@@ -252,6 +254,8 @@ class Seerr:
         out, picks = {}, self.picks()
         used = {e["key"] for e in state.S.seerr.values() if e["kind"] == "episode"}
         for it in state.S.series if C.enable_series else []:
+            if state.S.left_out(it):
+                continue
             key = state.S.title_key("series", it)
             auto = C.sonarr_auto and state.S.selected("series", it) and (key in picks or state.WL.has("series", it, key))
             if not auto and key not in used:

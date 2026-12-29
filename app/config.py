@@ -61,6 +61,9 @@ class Config:
         self.movie_categories = _env_ids("MOVIE_CATEGORIES")
         self.series_categories = _env_ids("SERIES_CATEGORIES")
         self.name_strip_regex = _env("NAME_STRIP_REGEX", "")
+        # titles whose name at the source matches: left out, or kept as an edition of their own
+        self.exclude_title_regex = _env("EXCLUDE_TITLE_REGEX", "")
+        self.exclude_title_mark = _env_bool("EXCLUDE_TITLE_MARK", False)
         self.add_tmdb_tag = _env_bool("ADD_TMDB_TAG", True)
         self.merge_versions = _env_bool("MERGE_VERSIONS", False)  # same TMDB id -> one folder, several versions
         # watchlist mode: titles on these lists are included in mode "selected"
@@ -143,7 +146,7 @@ class Config:
         self.mode = "all"                 # "all" | "selected"
         self.disabled_categories = {"movie": [], "series": []}   # used in mode "all"
         self.included_categories = {"movie": [], "series": []}   # used in mode "selected"
-        self.excluded_titles = []         # title keys hidden in mode "all"
+        self.excluded_titles = []         # title keys hidden in both modes
         self.included_titles = []         # title keys shown in mode "selected"
 
         self.debug = _env_bool("DEBUG", False)
@@ -155,6 +158,8 @@ class Config:
         "movies_dir": ("movies_dir", str, None), "series_dir": ("series_dir", str, None),
         "enable_movies": ("enable_movies", bool, None), "enable_series": ("enable_series", bool, None),
         "name_strip_regex": ("name_strip_regex", str, None), "add_tmdb_tag": ("add_tmdb_tag", bool, None),
+        "exclude_title_regex": ("exclude_title_regex", str, None),
+        "exclude_title_mark": ("exclude_title_mark", bool, None),
         "merge_versions": ("merge_versions", bool, None), "debug": ("debug", bool, None),
         "watchlist_plex": ("watchlist_plex", bool, None), "trakt_client_id": ("trakt_client_id", str, None),
         "trakt_list": ("trakt_list", str, None),

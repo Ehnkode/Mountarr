@@ -10,7 +10,7 @@ import urllib.request
 from collections import deque
 
 from config import APP_NAME, C, dlog, KEEP_UNUSED, log, retry_after, USER_AGENT
-from names import base_name, id_sort, title_year, tmdb_tag, version_label
+from names import base_name, edition_tag, id_sort, name_match, title_year, tmdb_tag, version_label, without_match
 import upstream
 import mount
 import store
@@ -222,6 +222,7 @@ class State:
     def __init__(self):
         self.lock = threading.RLock()
         self.strip_re = None
+        self.exclude_re = None
         self.categories = {"movie": {}, "series": {}}  # id -> name
         self._prepare_selection()
         self.movies = []        # [{id,name,ext,year,tmdb,added,cat}]
@@ -334,14 +335,48 @@ class State:
         title, year = title_year(item["name"], item.get("year"), self.strip_re)
         return f"{kind[0]}:{base_name(title, year).lower()}"
 
+    def left_out(self, item):
+        """The name pattern keeps this entry out of the library, in both modes."""
+        return not C.exclude_title_mark and bool(name_match(self.exclude_re, item.get("name")))
+
+    def entry_name(self, item):
+        """(title, year, edition tag) for the folder of one entry; the tag only when the pattern marks it."""
+        name = item["name"]
+        hit = name_match(self.exclude_re, name) if C.exclude_title_mark else ""
+        if hit:
+            name = without_match(self.exclude_re, name) or name
+        return (*title_year(name, item.get("year"), self.strip_re), edition_tag(hit) if hit else "")
+
+    def name_rule(self, pattern, limit=200):
+        """What a name pattern matches in the library as the other rules leave it: for the web UI."""
+        rx, n, rows = re.compile(pattern, re.I), 0, []
+        with self.lock:
+            self._prepare_selection()
+            for kind, on, items in (("movie", C.enable_movies, self.movies), ("series", C.enable_series, self.series)):
+                for it in items if on else ():
+                    hit = name_match(rx, it.get("name"))
+                    if not hit or not self.by_rules(kind, it):
+                        continue
+                    n += 1
+                    if len(rows) < limit:
+                        title, year = title_year(without_match(rx, it["name"]) or it["name"], it.get("year"), self.strip_re)
+                        rows.append({"name": it["name"], "marked": base_name(title, year) + edition_tag(hit)})
+        return {"count": n, "items": rows}
+
     def selected(self, kind, item):
-        """Library selection from the web UI (mode 'all' or 'selected')."""
+        """Is this entry in the library: the rules from the web UI and the name pattern."""
+        return self.by_rules(kind, item) and not self.left_out(item)
+
+    def by_rules(self, kind, item):
+        """Library selection from the web UI (mode 'all' or 'selected'). Titles excluded by hand stay out in both."""
         key = self.title_key(kind, item)
+        if key in self._exc_titles:
+            return False
         cat = str(item.get("cat"))
         if C.mode == "selected":
             return (key in self._inc_titles or cat in self._inc_cats.get(kind, set())
                     or WL.has(kind, item, key))
-        return key not in self._exc_titles and cat not in self._dis_cats.get(kind, set())
+        return cat not in self._dis_cats.get(kind, set())
 
     def _prepare_selection(self):
         self._inc_titles = set(C.included_titles)
@@ -349,10 +384,19 @@ class State:
         self._inc_cats = {k: {str(x) for x in v} for k, v in C.included_categories.items()}
         self._dis_cats = {k: {str(x) for x in v} for k, v in C.disabled_categories.items()}
 
+    @staticmethod
+    def _pattern(text, what):
+        try:
+            return re.compile(text, re.I) if text else None
+        except re.error as e:  # from the environment, the web UI refuses it
+            log(f"{what} ignored, not a valid regex: {e}")
+            return None
+
     def rebuild(self, initial=False):
         files, used = {}, set()
         self._prepare_selection()
-        self.strip_re = re.compile(C.name_strip_regex, re.I) if C.name_strip_regex else None
+        self.strip_re = self._pattern(C.name_strip_regex, "NAME_STRIP_REGEX")
+        self.exclude_re = self._pattern(C.exclude_title_regex, "EXCLUDE_TITLE_REGEX")
 
         def add(dirparts, fname, key, url, mtime, prio, item):
             d = "/".join(dirparts)
@@ -366,6 +410,12 @@ class State:
         cp = upstream.creds_path()
         with self.lock:
             movies, series, sinfo = list(self.movies), list(self.series), dict(self.series_info)
+        matched = set()  # file keys of the entries the name pattern matches
+        if self.exclude_re:
+            matched = {f"m{m['id']}" for m in movies if name_match(self.exclude_re, m.get("name"))}
+            for s in series:
+                if name_match(self.exclude_re, s.get("name")):
+                    matched.update(f"e{e['id']}" for e in (sinfo.get(str(s["id"])) or {}).get("eps", []))
 
         if C.enable_movies:
             # sorted by id: with duplicate titles the oldest id keeps the plain name -> stable paths
@@ -373,10 +423,10 @@ class State:
             for m in sorted(movies, key=id_sort):
                 if not self.selected("movie", m):
                     continue
-                title, year = title_year(m["name"], m.get("year"), self.strip_re)
-                b = base_name(title, year)
+                title, year, mark = self.entry_name(m)
+                b = base_name(title, year) + mark
                 t = str(m.get("tmdb") or "").strip()
-                t = t if t.isdigit() and t != "0" else ""
+                t = t if t.isdigit() and t != "0" and not mark else ""  # a marked one stays on its own
                 if C.merge_versions and t in groups:
                     # another entry of the same movie: a version in the first one's folder
                     d, b0 = groups[t]
@@ -392,25 +442,27 @@ class State:
                 info = sinfo.get(str(s["id"]))
                 if not info or not self.selected("series", s):
                     continue
-                title, year = title_year(s["name"], s.get("year"), self.strip_re)
+                title, year, mark = self.entry_name(s)
                 b = base_name(title, year)
                 prio = self.title_key("series", s) in self._inc_titles or WL.has("series", s)
                 for ep in info.get("eps", []):
                     sn, en = ep["s"], ep["e"]
-                    add([C.series_dir, b + tmdb_tag(s), f"Season {sn:02d}"],
+                    add([C.series_dir, b + tmdb_tag(s) + mark, f"Season {sn:02d}"],
                         f"{b} - s{sn:02d}e{en:02d}.{ep['ext']}", f"e{ep['id']}",
                         f"{C.xtream_url}/series/{cp}/{ep['id']}.{ep['ext']}", ep.get("added"), prio, s)
 
         now = time.time()
         with self.lock:
-            # sizes are also kept per path -> survive upstream id changes
+            # sizes are also kept per path -> survive upstream id changes. A copy that gets the plain
+            # name because the pattern took the other one out of its folder has a size of its own
+            foreign = {self.sizes[k] for k in matched if k in self.sizes}
             for path, f in files.items():
                 k, alias = f["key"], "p:" + path
                 if k in self.sizes:
                     if self.sizes.get(alias) != self.sizes[k]:
                         self.sizes[alias] = self.sizes[k]
                         self.dirty_state = True
-                elif alias in self.sizes:
+                elif alias in self.sizes and (k in matched or self.sizes[alias] not in foreign):
                     self.sizes[k] = self.sizes[alias]
                     self.dirty_state = True
             sizes = self.sizes
@@ -447,6 +499,12 @@ class State:
                 for p in visible - self.visible:
                     parts = p.split("/")
                     self.plex_new.setdefault("/".join(parts[:2]), now)  # movie / show folder
+                for p in self.visible:  # and what the name pattern took out or renamed
+                    f = self.files.get(p)
+                    if f and f["key"] in matched and (p not in visible or files[p]["key"] != f["key"]):
+                        parts = p.split("/")
+                        folder = "/".join(parts[:2])
+                        self.plex_new.setdefault(folder if folder in tree else parts[0], now)
             self.files, self.tree, self.visible, self.pending = files, tree, visible, pending
             self.order = order
             self.order_idx = {p: i for i, p in enumerate(order)}
@@ -473,11 +531,8 @@ class State:
         with self.lock:
             for s in self.series:
                 info = self.series_info.get(str(s["id"]))
-                if info is None:
-                    return s
-                if now - info.get("t", 0) > C.series_info_ttl_h * 3600:
-                    return s
-                if s.get("mod") and s.get("mod") != info.get("mod"):
+                if (info is None or now - info.get("t", 0) > C.series_info_ttl_h * 3600
+                        or s.get("mod") and s.get("mod") != info.get("mod")) and not self.left_out(s):
                     return s
         return None
 

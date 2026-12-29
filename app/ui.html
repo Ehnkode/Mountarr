@@ -228,6 +228,10 @@
   .lr-row .nm { flex: 1; min-width: 0; font-size: 13px; line-height: 1.3; }
   .lr-row .c { color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; }
   .lr-row.off .nm { color: var(--dim); }
+  #nr { margin-bottom: 14px; } #nr [hidden] { display: none; } #nr #nr-info { min-height: 0; padding: 0 0 14px; border-top: 0; }
+  #nr-n { flex: 1; text-align: left; } #nr-n.bad { color: var(--bad); } #nr-n:disabled { cursor: default; }
+  #nr-list { padding: 8px 0 14px; border-top: 1px solid rgba(255,255,255,.05); max-height: 320px; overflow: auto; color: var(--muted); font-size: 13px; }
+  #nr-list div { padding: 4px 0; overflow-wrap: anywhere; } #nr-list b { font-weight: 400; color: var(--text); }
   .sw-s { transform: scale(.82); transform-origin: right center; }
   /* collections page */
   .co-wrap { display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; align-items: start; }
@@ -519,6 +523,13 @@
     <div class="page-head"><div><h2>Library rules</h2><p>What shows up in your media server. Changes apply within a minute.</p></div>
       <div class="seg" id="mode"><button type="button" data-mode="all">Everything</button><button type="button" data-mode="selected">Only what I pick</button></div></div>
     <p class="lr-sub" id="mode-hint"></p>
+    <div class="sc" id="nr">
+      <label class="sr"><span class="l"><b>Leave out by name</b><small>Regex on the name the source uses</small></span><input type="text" class="mono" id="nr-re" spellcheck="false" autocomplete="off" placeholder="e.g. \[(?:HDTS|HDCAM|CAM)\]"></label>
+      <div class="sr" id="nr-info" hidden><button type="button" class="linkbtn" id="nr-n"></button>
+        <button type="button" class="btn sm primary" id="nr-save">Save</button>
+        <div class="seg" id="nr-mark"><button type="button" data-mark="">Leave out</button><button type="button" data-mark="1" title="An edition of its own in Plex (needs Plex Pass)">Keep, marked</button></div></div>
+      <div id="nr-list" hidden></div>
+    </div>
     <div class="toolbar">
       <div class="seg" id="cat-kind"><button data-kind="movie" class="on">Movies</button><button data-kind="series">Series</button></div>
       <div class="search"><svg class="i"><use href="#i-search"/></svg><input type="text" id="cat-q" placeholder="Filter categories…"></div>
@@ -608,7 +619,7 @@
           <div class="sc">
             <label class="sr"><span class="l"><b>Movies folder</b></span><input type="text" name="movies_dir"></label>
             <label class="sr"><span class="l"><b>Series folder</b></span><input type="text" name="series_dir"></label>
-            <label class="sr"><span class="l"><b>Strip title prefix</b><small>Regex, removes prefixes like “DE - ” from titles</small></span><input type="text" class="mono" name="name_strip_regex" placeholder="^(?:DE|EN|MULTI)\s*[-|:]\s*"></label>
+            <label class="sr"><span class="l"><b>Strip title prefix</b><small>Regex, removes prefixes like “DE - ” from titles</small></span><input type="text" class="mono" name="name_strip_regex" placeholder="e.g. ^(?:DE|EN|MULTI)\s*[-|:]\s*"></label>
           </div>
           <div class="sc">
             <label class="sr"><span class="l"><b>Add {tmdb-…} to folder names</b><small>Helps Plex and Jellyfin match the right movie</small></span><span class="switch"><input type="checkbox" name="add_tmdb_tag"><i></i></span></label>
@@ -797,8 +808,8 @@ function card(t, kind) {
     : ['wait', kind === 'series' ? `${t.sized}/${t.files} eps ready` : 'Waiting for size'];
   const art = t.poster ? `<img loading="lazy" src="/${esc(t.poster)}" alt="">` : '';
   const sub = [t.year, kind === 'series' && t.files ? `${t.files} episodes` : '', t.missing ? `${t.missing} missing` : ''].filter(Boolean).join(' · ');
-  // only the pick that does something in the current mode: Include with "Only what I pick", else Exclude
-  const picking = curMode === 'selected';
+  // only the pick that does something: Include for what "Only what I pick" doesn't show, else Exclude
+  const picking = curMode === 'selected' && t.picked !== 'exclude' && (t.picked === 'include' || !t.visible);
   const pick = t.picked === (picking ? 'include' : 'exclude') ? t.picked : '';
   return `<div class="pc ${selecting && selKeys.has(t.key) ? 'sel' : ''}" data-key="${esc(t.key)}" data-kind="${kind}"><div class="art"><span class="chk">✓</span>
       <div class="ph" style="--h:${hue(t.title)}"><span>${esc(t.title)}</span></div>${art}
@@ -817,10 +828,8 @@ document.addEventListener('click', async e => {
   const b = e.target.closest('button[data-pick]'); if (!b) return;
   const pc = b.closest('.pc'), kind = pc.dataset.kind, t = ITEMS.get(kind + '|' + pc.dataset.key);
   const action = b.dataset.pick === t.picked ? 'reset' : b.dataset.pick;
-  try { await api('titles', {key: t.key, action}); } catch (err) { return toast('Error: ' + err.message); }
+  try { t.visible = (await api('titles', {key: t.key, action})).visible; } catch (err) { return toast('Error: ' + err.message); }
   t.picked = action === 'reset' ? '' : action;
-  if (action === 'exclude') t.visible = false;
-  if (action === 'include') t.visible = true;
   pc.outerHTML = card(t, kind);
   toast(action === 'reset' ? 'Back to the category rule' : action === 'include' ? 'Included – it will appear shortly' : 'Excluded from your library');
 });
@@ -859,7 +868,7 @@ function ppHtml(d) {
   if (!d.loading) tags.push(d.visible ? '<span class="ok">● In your library</span>' : '<span class="no">Not in your library</span>');
   const kv = [['Director', i.director], ['Cast', i.cast], ['Country', i.country], ['Category', (d.categories || []).join(', ')],
     ['Added', d.added ? new Date(d.added * 1000).toLocaleDateString() + ' at the source' : '']].filter(x => x[1]);
-  const picking = d.mode === 'selected';
+  const picking = d.mode === 'selected' && d.picked !== 'exclude' && (d.picked === 'include' || !d.visible);
   const pick = d.picked === (picking ? 'include' : 'exclude') ? d.picked : '';
   const files = d.files || [], eps = d.eps || [];
   const name = d.title + (d.year ? ` (${d.year})` : '');
@@ -938,11 +947,11 @@ document.addEventListener('click', async e => {
   }
   if (a === 'season') { d.season = Number(b.dataset.s); back.querySelector('.pp-eps').outerHTML = epsHtml(d); return; }
   if (['include', 'exclude', 'reset', 'retry'].includes(a)) {
-    try { const r = await api('titles', {key: d.key, action: a}); if (a === 'retry') toast(r.retrying ? 'Looking it up again now' : 'Nothing to retry'); }
+    let r; try { r = await api('titles', {key: d.key, action: a}); if (a === 'retry') toast(r.retrying ? 'Looking it up again now' : 'Nothing to retry'); }
     catch (err) { return toast('Error: ' + err.message); }
     if (a !== 'retry') toast(a === 'reset' ? 'Back to the category rule' : a === 'include' ? 'Included – it will appear shortly' : 'Excluded from your library');
     const t = ITEMS.get(d.kind + '|' + d.key);
-    if (t && a !== 'retry') { t.picked = a === 'reset' ? '' : a; if (a !== 'reset') t.visible = a === 'include'; $$(`.pc[data-key="${CSS.escape(d.key)}"]`).forEach(pc => pc.outerHTML = card(t, d.kind)); }
+    if (t && a !== 'retry') { t.picked = a === 'reset' ? '' : a; t.visible = r.visible; $$(`.pc[data-key="${CSS.escape(d.key)}"]`).forEach(pc => pc.outerHTML = card(t, d.kind)); }
     return openDetail(d.kind, d.key);
   }
 });
@@ -1285,7 +1294,7 @@ $('#more').addEventListener('click', () => { bOff += PAGE; loadPage(true); });
 let curMode = 'all';
 let mode = 'all', cKind = 'movie', catData = null;
 const MODE_HINT = {all: 'Everything: the whole catalog. Switch off the categories you don\'t want, or exclude single titles.',
-  selected: 'Only what I pick: switch on categories, include single titles, or let your watchlist fill the library.'};
+  selected: 'Only what I pick: switch on categories, include or exclude single titles, or let your watchlist fill the library.'};
 function setMode(m) {
   mode = m; $$('#mode button').forEach(b => b.classList.toggle('on', b.dataset.mode === m));
   $('#mode-hint').textContent = MODE_HINT[m] || '';
@@ -1303,7 +1312,46 @@ const openGrp = new Set(['']);
 $$('#cat-show button').forEach(b => b.addEventListener('click', () => {
   catShow = b.dataset.show; $$('#cat-show button').forEach(x => x.classList.toggle('on', x === b)); drawCats();
 }));
-async function loadCats() { catData = await api('categories'); catsCache = catData; setMode(catData.mode); drawCats(); }
+async function loadCats() { catData = await api('categories'); catsCache = catData; setMode(catData.mode); drawCats(); setRule(catData.name_rule); }
+// name pattern: what it matches shows while typing, Save (or Enter) puts it to work
+let rule = {regex: '', mark: false}, ruleT, ruleN = 0;
+function setRule(r) {
+  const input = $('#nr-re');
+  if (input.value.trim() === rule.regex) input.value = r.regex;  // not over something half typed
+  rule = r; drawRule();
+}
+async function drawRule() {
+  const re = $('#nr-re').value.trim(), n = ++ruleN, changed = re !== rule.regex;
+  const btn = $('#nr-n'), list = $('#nr-list'), save = $('#nr-save');
+  $('#nr-info').hidden = !re && !changed;
+  save.hidden = !changed; save.disabled = false;
+  $('#nr-mark').hidden = !re || changed;
+  $$('#nr-mark button').forEach(b => b.classList.toggle('on', !!b.dataset.mark === rule.mark));
+  btn.classList.remove('bad'); btn.disabled = true;
+  if (!re) { btn.textContent = ''; list.hidden = true; return; }
+  let d;
+  try { d = await api('name_rule?regex=' + encodeURIComponent(re)); }
+  catch (err) {
+    if (n === ruleN) { btn.textContent = err.message; btn.classList.add('bad'); save.disabled = true; list.hidden = true; }
+    return;
+  }
+  if (n !== ruleN) return;
+  btn.textContent = `${fmt(d.count)} ${changed ? (d.count === 1 ? 'match' : 'matches') : rule.mark ? 'marked' : 'left out'}${d.count ? ' ▾' : ''}`;
+  btn.disabled = !d.count;
+  if (!d.count) list.hidden = true;
+  list.innerHTML = d.items.map(x => `<div><b>${esc(x.name)}</b>${rule.mark ? ' → ' + esc(x.marked) : ''}</div>`).join('')
+    + (d.count > d.items.length ? `<div>+ ${fmt(d.count - d.items.length)} more</div>` : '');
+}
+async function saveRule(body) {
+  try { await api('settings', body); } catch (err) { return toast(err.message); }
+  if ('exclude_title_regex' in body) rule.regex = body.exclude_title_regex; else rule.mark = body.exclude_title_mark;
+  drawRule(); toast('Saved – applies within a minute');
+}
+$('#nr-re').addEventListener('input', () => { clearTimeout(ruleT); ruleT = setTimeout(drawRule, 300); });
+$('#nr-re').addEventListener('keydown', e => { if (e.key === 'Enter') $('#nr-save').click(); });
+$('#nr-save').addEventListener('click', () => { const re = $('#nr-re').value.trim(); if (re !== rule.regex) saveRule({exclude_title_regex: re}); });
+$('#nr-mark').addEventListener('click', e => { const b = e.target.closest('button'); if (b && !!b.dataset.mark !== rule.mark) saveRule({exclude_title_mark: !!b.dataset.mark}); });
+$('#nr-n').addEventListener('click', () => { $('#nr-list').hidden = !$('#nr-list').hidden; });
 // groups come from the names the source uses: a shared start ("Ultra HD - 2024", "Alle Filme (2023)")
 // or a shared end ("Bond - Collection"); a start that most categories share is a language tag: what follows it counts
 function catGroups(rows) {

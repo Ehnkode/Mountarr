@@ -149,7 +149,7 @@ class Activity:
             kind = "series" if parts[0] == C.series_dir else "movie"
             folder = parts[1] if len(parts) > 2 else os.path.splitext(parts[-1])[0]
             tag = re.search(r"\{tmdb-(\d+)\}", folder)
-            key = kind[0] + ":" + re.sub(r"\s*\{tmdb-\d+\}", "", folder).strip().lower()
+            key = kind[0] + ":" + re.sub(r"\s*\{(?:tmdb|edition)-[^}]*\}", "", folder).strip().lower()
             with state.S.lock:
                 items = state.S.movies if kind == "movie" else state.S.series
                 size = state.S.sizes.get((state.S.files.get(path) or {}).get("key"))
@@ -232,7 +232,7 @@ class Activity:
     @staticmethod
     def title(path):
         stem = os.path.splitext(path.rsplit("/", 1)[-1])[0]
-        return re.sub(r"\s*\{tmdb-\d+\}", "", stem)
+        return re.sub(r"\s*\{(?:tmdb|edition)-[^}]*\}", "", stem)
 
     def info(self):
         t = time.time()

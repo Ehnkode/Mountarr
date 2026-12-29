@@ -119,6 +119,8 @@ Most settings live in the web UI. Saved UI settings take precedence over environ
 | `MOVIES_DIR_NAME` / `SERIES_DIR_NAME` | `Movies` / `TV Shows` | Top-level folder names |
 | `ENABLE_MOVIES` / `ENABLE_SERIES` | `true` | Include movies / series |
 | `NAME_STRIP_REGEX` | | Regex removed from titles, e.g. `^(?:DE\|EN)\s*-\s*` |
+| `EXCLUDE_TITLE_REGEX` | | Leave out titles whose name at the source matches, e.g. `\[(?:HDTS\|HDCAM\|CAM)\]\|\(HD CAM\)` (Library rules › Leave out by name) |
+| `EXCLUDE_TITLE_MARK` | `false` | Keep those titles, marked as an edition of their own (`{edition-HDTS}`; Plex needs Plex Pass for editions) |
 | `ADD_TMDB_TAG` | `true` | Append `{tmdb-ID}` to folder names when known |
 | `MERGE_VERSIONS` | `false` | Movies with the same TMDB ID go into one folder as versions (`Title (Year) - DE 4K.mkv`) |
 | `COLLECTION_WATCHLIST`, `COLLECTION_WATCHLIST_TITLE` | `false`, `On my watchlist` | Collection of the titles on your watchlists |

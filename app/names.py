@@ -44,6 +44,21 @@ def title_year(name, year_field=None, strip_re=None):
     return name or "Unknown", year
 
 
+def name_match(rx, name):
+    """The first part of `name` the pattern matches, "" without one. Matches of nothing don't count."""
+    return next((m.group(0) for m in rx.finditer(str(name or "")) if m.group(0).strip()), "") if rx else ""
+
+
+def without_match(rx, name):
+    """`name` without what the pattern matches and without brackets that are empty then."""
+    return re.sub(r"\(\s*\)|\[\s*\]|\{\s*\}", " ", rx.sub(" ", str(name or ""))).strip()
+
+
+def edition_tag(match):
+    """'[HDTS]' -> ' {edition-HDTS}': Plex shows the title as an edition of its own (32 characters at most)."""
+    return f" {{edition-{clean(re.sub(r'[][(){}]', ' ', match))[:32].strip() or 'Marked'}}}"
+
+
 def base_name(title, year):
     return f"{title} ({year})" if year else title
 

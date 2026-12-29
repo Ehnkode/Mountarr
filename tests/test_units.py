@@ -226,6 +226,94 @@ class TestMountRefresh(unittest.TestCase):
         self.s.rebuild()
         self.assertEqual(self.refreshed(), [])
 
+class TestNamePattern(unittest.TestCase):
+    """EXCLUDE_TITLE_REGEX on the name the source uses: left out, or kept as an edition of its own."""
+    RX = r"\[(?:HDTS|HDCAM)\]|\(HD CAM\)"
+    SET = ("mode", "excluded_titles", "included_titles", "included_categories", "enable_movies", "enable_series",
+           "strm_enabled", "list_unknown_size", "add_tmdb_tag", "merge_versions", "name_strip_regex",
+           "exclude_title_regex", "exclude_title_mark", "plex_url", "plex_token", "plex_library_path")
+
+    def setUp(self):
+        self.saved = {k: getattr(config.C, k) for k in self.SET}
+        self.addCleanup(lambda: [setattr(config.C, k, v) for k, v in self.saved.items()])
+        self.conf(mode="all", excluded_titles=[], included_titles=[], included_categories={"movie": ["1"], "series": ["1"]},
+                  enable_movies=True, enable_series=True, strm_enabled=False, list_unknown_size=False, add_tmdb_tag=True,
+                  merge_versions=False, name_strip_regex="", exclude_title_regex="", exclude_title_mark=False,
+                  plex_url="http://p", plex_token="t", plex_library_path="/m")
+        self.s = state.State()
+        self.s.movies = [{"id": i, "name": n, "cat": "1", "ext": "mkv", "tmdb": t} for i, n, t in (
+            ("1", "Alpha (2024) [HDTS]", "7"), ("2", "Alpha (2024)", "7"), ("3", "Beta (2024) (HD CAM)", ""), ("4", "Gamma (2024)", ""))]
+        self.s.series = [{"id": "9", "name": "Show (2020) [HDTS]", "cat": "1"}]
+        self.s.series_info = {"9": {"t": time.time(), "eps": [{"id": "90", "s": 1, "e": 1, "ext": "mkv"}]}}
+        self.s.sizes = {"m1": 10, "m2": 20, "m3": 30, "m4": 40, "e90": 90}
+
+    def conf(self, **kw):
+        for k, v in kw.items():
+            setattr(config.C, k, v)
+
+    def tree(self, **kw):
+        self.conf(**kw)
+        self.s.plex_new.clear()
+        self.s.rebuild()
+        return {f["key"]: p for p, f in self.s.files.items()}
+
+    def test_left_out_in_both_modes_the_normal_copy_stays(self):
+        for mode in ("all", "selected"):
+            self.assertEqual(set(self.tree(mode=mode, exclude_title_regex="")), {"m1", "m2", "m3", "m4", "e90"})
+            self.assertEqual(set(self.tree(exclude_title_regex=self.RX)), {"m2", "m4"})
+            self.assertEqual(self.s.name_rule(self.RX)["count"], 3)
+        self.s.sizes.clear()
+        self.s.rebuild()
+        self.assertEqual({f["key"] for f in self.s.pending}, {"m2", "m4"})  # no lookups for the others
+        self.s.series_info.clear()
+        self.assertIsNone(self.s.next_series())
+        self.assertEqual(set(self.tree(included_titles=["m:beta (2024) (hd cam)"])), {"m2", "m4"})  # stronger than a pick
+
+    def test_copy_that_takes_over_the_plain_name(self):
+        strip = r"\s*(?:\[HDTS\]|\(HD CAM\))"
+        plain = self.tree(name_strip_regex=strip)["m1"]
+        del self.s.sizes["m2"]
+        self.assertEqual(self.tree(exclude_title_regex=self.RX)["m2"], plain)
+        self.assertNotIn("m2", self.s.sizes)  # not the size of the cam copy
+        self.assertEqual([f["key"] for f in self.s.pending], ["m2"])
+        self.s.rebuild()
+        self.assertNotIn("m2", self.s.sizes)
+
+    def test_media_server_scans_what_was_taken_out(self):
+        self.tree()
+        self.tree(exclude_title_regex=self.RX)
+        self.assertEqual(set(self.s.plex_new), {config.C.movies_dir, config.C.series_dir})  # their folders are gone
+        self.tree()
+        self.assertEqual(self.s.plex_new, {})  # once
+
+    def test_marked_copies_are_editions(self):
+        t = self.tree(exclude_title_regex=self.RX, exclude_title_mark=True, merge_versions=True)
+        m, s = config.C.movies_dir, config.C.series_dir
+        self.assertEqual(t["m1"], f"{m}/Alpha (2024) {{edition-HDTS}} {{tmdb-7}}/Alpha (2024) {{edition-HDTS}}.mkv")
+        self.assertEqual(t["m2"], f"{m}/Alpha (2024) {{tmdb-7}}/Alpha (2024).mkv")
+        self.assertEqual(t["m3"], f"{m}/Beta (2024) {{edition-HD CAM}}/Beta (2024) {{edition-HD CAM}}.mkv")
+        self.assertEqual(t["e90"], f"{s}/Show (2020) {{edition-HDTS}}/Season 01/Show (2020) - s01e01.mkv")
+        self.assertEqual(activity.Activity.title(t["m1"]), "Alpha (2024)")
+
+    def test_patterns_that_match_nothing_or_are_broken(self):
+        self.assertEqual(len(self.tree(exclude_title_regex="x*")), 5)  # an empty match is none
+        self.assertEqual(len(self.tree(exclude_title_regex="[")), 5)  # from the environment: ignored
+        with self.assertRaises(config.Refused):
+            api.check_regex("[")
+        self.assertEqual(names.edition_tag("[" + "x" * 50 + "]"), " {edition-" + "x" * 32 + "}")
+
+    def test_seerr_misses_a_title_only_there_as_cam(self):
+        saved, state.S = state.S, self.s
+        self.addCleanup(setattr, state, "S", saved)
+        self.tree(exclude_title_regex=self.RX)
+        by_tmdb, by_key = seerr.SEERR.catalog("movie")
+        self.assertEqual([it["id"] for it in by_tmdb["7"]], ["2"])
+        self.assertNotIn("m:beta (2024) (hd cam)", by_key)
+
+    def test_excluded_title_stays_out_in_selected_mode(self):
+        self.assertNotIn("m4", self.tree(mode="selected", excluded_titles=["m:gamma (2024)"]))
+
+
 class TestSlotWait(unittest.TestCase):
     """A read waits for a busy connection instead of failing after a few seconds (a failed read
     made Plex's scanner skip the whole show), but stops waiting once the reader has gone."""

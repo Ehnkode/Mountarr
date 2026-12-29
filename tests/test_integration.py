@@ -467,6 +467,31 @@ class TestWebUI(AppCase):
         self.api("titles", {"key": key, "action": "exclude"})
         self.wait_for(lambda: "Other%20Film" not in self.movies_listing() and "The%20Movie" in self.movies_listing())
 
+    def test_leave_out_by_name(self):
+        self.wait_sizes(6)
+        self.assertEqual(self.api("name_rule?regex=other")["count"], 1)
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            self.api("name_rule?regex=%5B")
+        self.assertEqual(cm.exception.code, 400)
+        with self.assertRaises(urllib.error.HTTPError):
+            self.api("settings", {"exclude_title_regex": "["})
+        self.api("settings", {"exclude_title_regex": "other"})
+        self.wait_for(lambda: "Other%20Film" not in self.movies_listing())
+        self.assertIn("The%20Movie", self.movies_listing())
+        self.assertEqual(self.api("categories")["name_rule"], {"regex": "other", "mark": False})
+        self.api("settings", {"exclude_title_mark": True})
+        self.wait_for(lambda: "edition-Other" in self.movies_listing())
+
+    def test_exclude_in_selected_mode(self):
+        self.wait_sizes(6)
+        self.api("settings", {"mode": "selected"})
+        self.api("categories", {"kind": "movie", "ids": [c["id"] for c in self.api("categories")["movie"]], "on": True})
+        self.wait_for(lambda: "Other%20Film" in self.movies_listing())
+        self.assertFalse(self.api("titles", {"key": "m:other film (2019)", "action": "exclude"})["visible"])
+        self.wait_for(lambda: "Other%20Film" not in self.movies_listing())
+        self.assertIn("The%20Movie", self.movies_listing())
+        self.assertTrue(self.api("titles", {"key": "m:other film (2019)", "action": "reset"})["visible"])
+
     def test_merge_versions(self):
         self.wait_sizes(6)
         r = self.api("settings", {"merge_versions": True})
