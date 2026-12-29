@@ -67,7 +67,7 @@ class Seerr:
         by_tmdb, by_key = {}, {}
         for it in list(state.S.movies if kind == "movie" else state.S.series):
             # only a copy nobody wants: the title is missing
-            if state.S.left_out(it) or C.seerr_cam and kind == "movie" and state.S.matched(it):
+            if state.S.left_out(it) or C.seerr_cam and kind == "movie" and state.S.matched(kind, it):
                 continue
             t = str(it.get("tmdb") or "").strip()
             if t and t != "0":
@@ -82,15 +82,15 @@ class Seerr:
 
     @staticmethod
     def cams():
-        """tmdb id -> (title, year) of the movies in the library rules the name pattern matches."""
+        """tmdb id -> (title, year) of the movies in the library rules that are cam copies."""
         out, S = {}, state.S
-        if not (C.seerr_cam and S.exclude_re and C.enable_movies):
+        if not (C.seerr_cam and C.enable_movies):
             return out
-        S._prepare_selection()
         for it in S.movies:
             t = str(it.get("tmdb") or "").strip()
-            if t.isdigit() and t != "0" and S.matched(it) and S.by_rules("movie", it):
-                out.setdefault(t, title_year(without_match(S.exclude_re, it["name"]) or it["name"], it.get("year"), S.strip_re))
+            if t.isdigit() and t != "0" and S.matched("movie", it) and S.by_rules("movie", it):
+                name = without_match(S.exclude_re, it["name"]) if S.exclude_re else ""
+                out.setdefault(t, title_year(name or it["name"], it.get("year"), S.strip_re))
         return out
 
     def wanted(self, now):
@@ -119,6 +119,7 @@ class Seerr:
         first, and for shows the source has their highest season, number of episodes, the time that
         is known from and the last episode of that season."""
         with state.S.lock:
+            state.S._prepare_selection()
             cats = {"movie": self.catalog("movie") if C.enable_movies else None,
                     "series": self.catalog("series") if C.enable_series else None}
             entries, have, due = {k: e for k, e in state.S.seerr.items() if e["kind"] == "episode"}, {}, []

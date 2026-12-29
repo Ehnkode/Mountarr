@@ -265,8 +265,9 @@ def api_get(name, q):
                     off = {str(x) for x in C.disabled_categories.get(kind, [])}
                     rows = [{"id": i, "name": cat_name(names, i), "count": counts.get(i, 0), "on": i not in off} for i in ids]
                 coll = {str(x) for x in C.collection_categories.get(kind, [])}
+                marks = C.marked_categories if kind == "movie" else {}
                 for r in rows:
-                    r["coll"] = r["id"] in coll
+                    r["coll"], r["mark"] = r["id"] in coll, marks.get(r["id"], "")
                 out[kind] = sorted((r for r in rows if r["count"]), key=lambda r: r["name"].lower())
         out["mode"] = C.mode
         out["name_rule"] = {"regex": C.exclude_title_regex, "mark": C.exclude_title_mark}
@@ -453,6 +454,15 @@ def api_post(name, body):
             C.collection_categories = dict(C.collection_categories, **{kind: sorted(lst)})
             save_settings()
             colls.COL.wake.set()
+            return {"ok": True}
+        if "mark" in body:  # the movies of these categories become an edition with this name, "" = no longer
+            if kind == "movie":
+                mark = str(body["mark"] or "").strip()[:32]
+                C.marked_categories = {k: v for k, v in C.marked_categories.items() if k not in ids}
+                if mark:
+                    C.marked_categories.update(dict.fromkeys(ids, mark))
+                save_settings()
+                state._mark_changed()
             return {"ok": True}
         on = bool(body.get("on"))
         if C.mode == "selected":

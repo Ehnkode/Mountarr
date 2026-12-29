@@ -223,6 +223,7 @@ class State:
         self.lock = threading.RLock()
         self.strip_re = None
         self.exclude_re = None
+        self._marks = {}
         self.categories = {"movie": {}, "series": {}}  # id -> name
         self._prepare_selection()
         self.movies = []        # [{id,name,ext,year,tmdb,added,cat}]
@@ -335,20 +336,22 @@ class State:
         title, year = title_year(item["name"], item.get("year"), self.strip_re)
         return f"{kind[0]}:{base_name(title, year).lower()}"
 
-    def matched(self, item):
-        """The name pattern matches this entry, e.g. a cam copy."""
-        return bool(name_match(self.exclude_re, item.get("name")))
+    def matched(self, kind, item):
+        """A cam copy or the like: the name pattern matches it or its category is marked."""
+        return kind == "movie" and str(item.get("cat")) in self._marks or bool(name_match(self.exclude_re, item.get("name")))
 
     def left_out(self, item):
         """The name pattern keeps this entry out of the library, in both modes."""
-        return not C.exclude_title_mark and self.matched(item)
+        return not C.exclude_title_mark and bool(name_match(self.exclude_re, item.get("name")))
 
-    def entry_name(self, item):
-        """(title, year, edition tag) for the folder of one entry; the tag only when the pattern marks it."""
+    def entry_name(self, kind, item):
+        """(title, year, edition tag) for the folder of one entry; the tag only when the pattern or its category marks it."""
         name = item["name"]
         hit = name_match(self.exclude_re, name) if C.exclude_title_mark else ""
         if hit:
             name = without_match(self.exclude_re, name) or name
+        elif self.matched(kind, item):
+            hit = self._marks[str(item.get("cat"))]
         return (*title_year(name, item.get("year"), self.strip_re), edition_tag(hit) if hit else "")
 
     def name_rule(self, pattern, limit=200):
@@ -387,6 +390,7 @@ class State:
         self._exc_titles = set(C.excluded_titles)
         self._inc_cats = {k: {str(x) for x in v} for k, v in C.included_categories.items()}
         self._dis_cats = {k: {str(x) for x in v} for k, v in C.disabled_categories.items()}
+        self._marks = {str(k): str(v) for k, v in C.marked_categories.items()}
 
     @staticmethod
     def _pattern(text, what):
@@ -414,11 +418,11 @@ class State:
         cp = upstream.creds_path()
         with self.lock:
             movies, series, sinfo = list(self.movies), list(self.series), dict(self.series_info)
-        matched = set()  # file keys of the entries the name pattern matches
-        if self.exclude_re:
-            matched = {f"m{m['id']}" for m in movies if name_match(self.exclude_re, m.get("name"))}
+        matched = set()  # file keys of the entries the name pattern matches or whose category is marked
+        if self.exclude_re or self._marks:
+            matched = {f"m{m['id']}" for m in movies if self.matched("movie", m)}
             for s in series:
-                if name_match(self.exclude_re, s.get("name")):
+                if self.matched("series", s):
                     matched.update(f"e{e['id']}" for e in (sinfo.get(str(s["id"])) or {}).get("eps", []))
 
         if C.enable_movies:
@@ -427,7 +431,7 @@ class State:
             for m in sorted(movies, key=id_sort):
                 if not self.selected("movie", m):
                     continue
-                title, year, mark = self.entry_name(m)
+                title, year, mark = self.entry_name("movie", m)
                 b = base_name(title, year) + mark
                 t = str(m.get("tmdb") or "").strip()
                 t = t if t.isdigit() and t != "0" and not mark else ""  # a marked one stays on its own
@@ -446,7 +450,7 @@ class State:
                 info = sinfo.get(str(s["id"]))
                 if not info or not self.selected("series", s):
                     continue
-                title, year, mark = self.entry_name(s)
+                title, year, mark = self.entry_name("series", s)
                 b = base_name(title, year)
                 prio = self.title_key("series", s) in self._inc_titles or WL.has("series", s)
                 for ep in info.get("eps", []):
@@ -503,9 +507,9 @@ class State:
                 for p in visible - self.visible:
                     parts = p.split("/")
                     self.plex_new.setdefault("/".join(parts[:2]), now)  # movie / show folder
-                for p in self.visible:  # and what the name pattern took out or renamed
+                for p in self.visible:  # and what was taken out or renamed as a cam copy, or is none anymore
                     f = self.files.get(p)
-                    if f and f["key"] in matched and (p not in visible or files[p]["key"] != f["key"]):
+                    if f and (f["key"] in matched or " {edition-" in p) and (p not in visible or files[p]["key"] != f["key"]):
                         parts = p.split("/")
                         folder = "/".join(parts[:2])
                         self.plex_new.setdefault(folder if folder in tree else parts[0], now)

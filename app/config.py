@@ -147,6 +147,7 @@ class Config:
         self.mode = "all"                 # "all" | "selected"
         self.disabled_categories = {"movie": [], "series": []}   # used in mode "all"
         self.included_categories = {"movie": [], "series": []}   # used in mode "selected"
+        self.marked_categories = {}   # movie category id -> name of the edition its movies become, e.g. CAM
         self.excluded_titles = []         # title keys hidden in both modes
         self.included_titles = []         # title keys shown in mode "selected"
 
@@ -201,6 +202,7 @@ class Config:
         "mode": ("mode", str, None),
         "disabled_categories": ("disabled_categories", dict, None),
         "included_categories": ("included_categories", dict, None),
+        "marked_categories": ("marked_categories", dict, None),
         "excluded_titles": ("excluded_titles", list, None),
         "included_titles": ("included_titles", list, None),
     }

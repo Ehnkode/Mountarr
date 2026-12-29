@@ -229,6 +229,12 @@
   .lr-row .c { color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; }
   button.c { background: none; border: 0; padding: 2px 4px; cursor: pointer; } button.c:hover { color: var(--accent) !important; text-decoration: underline; }
   .lr-row.off .nm { color: var(--dim); }
+  .lr-row .mk { background: none; border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px; font-size: 11px; font-weight: 600; color: var(--dim); cursor: pointer; opacity: 0; max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lr-row:hover .mk, .lr-row .mk:focus-visible, .lr-row .mk.on { opacity: 1; } .lr-row .mk:hover { color: var(--accent); }
+  .lr-row .mk.on { border-color: var(--accent); color: var(--accent); }
+  @media (hover: none) { .lr-row .mk { opacity: .6; } }
+  .mk-ed { display: flex; align-items: center; gap: 4px; } .mk-ed input[type=text] { width: 92px; padding: 2px 7px; border-radius: 6px; font-size: 12px; }
+  .mk-ed button { background: none; border: 0; padding: 2px 5px; color: var(--muted); cursor: pointer; } .mk-ed button:hover { color: var(--accent); }
   #nr { margin-bottom: 14px; } #nr [hidden] { display: none; } #nr #nr-info { min-height: 0; padding: 0 0 14px; border-top: 0; }
   #nr-save { order: 1; } #nr-n { flex: 1; text-align: left; } #nr-n.bad { color: var(--bad); } #nr-n:disabled { cursor: default; }
   #nr-list { padding: 8px 0 14px; border-top: 1px solid rgba(255,255,255,.05); max-height: 320px; overflow: auto; color: var(--muted); font-size: 13px; }
@@ -698,7 +704,7 @@
             <label class="sr"><span class="l"><b>Requests per day</b></span><span class="unit"><input type="number" min="1" max="100" name="seerr_per_day"><em>max</em></span></label>
             <label class="sr"><span class="l"><b>Search again after</b><small>When nothing was found for a request. 0 never searches again</small></span><span class="unit"><input type="number" min="0" max="365" name="seerr_retry_days"><em>days</em></span></label>
             <label class="sr"><span class="l"><b>Every title that leaves my library</b><small>Off: only watchlist titles, your picks and your own collections</small></span><span class="switch"><input type="checkbox" name="seerr_dropped_all"><i></i></span></label>
-            <label class="sr"><span class="l"><b>Movies only there as cam</b><small>What “Leave out by name” matches, once it is out for home viewing</small></span><span class="switch"><input type="checkbox" name="seerr_cam"><i></i></span></label>
+            <label class="sr"><span class="l"><b>Movies only there as cam</b><small>By name or marked category, once out for home viewing</small></span><span class="switch"><input type="checkbox" name="seerr_cam"><i></i></span></label>
           </div>
           <div class="sc">
             <div class="sr"><span class="l"><b>Status</b><small id="se-state"></small></span><button type="button" class="btn sm" id="se-now">Check now</button></div>
@@ -1403,13 +1409,39 @@ function drawCats() {
     const n = g.rows.filter(c => c.on).length, open = f || catShow || openGrp.has(k);
     return `<div class="lr-grp ${open ? '' : 'closed'}" data-grp="${esc(k)}"><div class="grp-h">${CHEV}<b>${esc(g.name)}</b><span class="n">${g.rows.length} ${g.rows.length === 1 ? 'category' : 'categories'}</span>
       <span class="r">${n} of ${g.rows.length} on<label class="switch sw-s"><input type="checkbox" data-grpsw="${esc(k)}" ${n === g.rows.length ? 'checked' : ''}><i></i></label></span></div>
-      <div class="grp-b"><div class="lr-list">${rows.map(c => `<label class="lr-row ${c.on ? '' : 'off'}"><span class="nm">${esc(c.name)}</span><button type="button" class="c" data-cattitles="${esc(c.id)}" title="Show these titles">${fmt(c.count)}</button>
+      <div class="grp-b"><div class="lr-list">${rows.map(c => `<label class="lr-row ${c.on ? '' : 'off'}"><span class="nm">${esc(c.name)}</span>${cKind === 'movie' ? `<button type="button" class="mk${c.mark ? ' on' : ''}" data-mk="${esc(c.id)}" title="${c.mark ? 'Change or remove the mark' : 'Mark these movies as an edition of their own in Plex (needs Plex Pass)'}">${esc(c.mark || 'Mark')}</button>` : ''}<button type="button" class="c" data-cattitles="${esc(c.id)}" title="Show these titles">${fmt(c.count)}</button>
       <span class="switch sw-s"><input type="checkbox" data-cat="${esc(c.id)}" ${c.on ? 'checked' : ''}><i></i></span></label>`).join('')}</div></div></div>`;
   }).join('');
   $('#catlist').innerHTML = html || `<div class="empty">${all.length ? 'No category matches.' : 'No categories yet – the catalog is still loading.'}</div>`;
 }
 $('#cat-q').addEventListener('input', drawCats);
+// mark a category: its button turns into a field for the edition's name
+async function saveMark(id, mark) {
+  const c = catData.movie.find(x => x.id === id);
+  try { await api('categories', {kind: 'movie', id, mark}); } catch (err) { return toast(err.message); }
+  c.mark = mark; catsCache = null; drawCats();
+  toast(mark ? `${c.name}: marked as ${mark}` : `${c.name}: no longer marked`);
+}
+function editMark(btn) {
+  const id = btn.dataset.mk, old = catData.movie.find(x => x.id === id).mark, ed = document.createElement('span');
+  ed.className = 'mk-ed';
+  ed.innerHTML = `<input type="text" maxlength="32" spellcheck="false" autocomplete="off" aria-label="Name of the edition"><button type="button" title="Save">✓</button>${old ? '<button type="button" title="Remove the mark">✕</button>' : ''}`;
+  const input = ed.firstChild, [ok, del] = ed.querySelectorAll('button');
+  let open = true;
+  const close = () => { if (open) { open = false; drawCats(); } };
+  const save = v => { close(); if (v !== old) saveMark(id, v); };
+  input.value = old || 'CAM';
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); save(input.value.trim()); } else if (e.key === 'Escape') close(); });
+  ed.addEventListener('mousedown', e => { if (e.target !== input) e.preventDefault(); });  // the field keeps the focus
+  ed.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); });
+  ok.addEventListener('click', () => save(input.value.trim()));
+  if (del) del.addEventListener('click', () => save(''));
+  ed.addEventListener('focusout', e => { if (!ed.contains(e.relatedTarget)) close(); });
+  btn.replaceWith(ed); input.focus(); input.select();
+}
 $('#catlist').addEventListener('click', e => {
+  const mk = e.target.closest('[data-mk]');
+  if (mk) { e.preventDefault(); return editMark(mk); }
   const ct = e.target.closest('[data-cattitles]');
   if (ct) { e.preventDefault(); return show(cKind, ct.dataset.cattitles); }
   const h = e.target.closest('.grp-h'); if (!h || e.target.closest('.switch')) return;

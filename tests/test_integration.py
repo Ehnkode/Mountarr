@@ -482,6 +482,17 @@ class TestWebUI(AppCase):
         self.api("settings", {"exclude_title_mark": True})
         self.wait_for(lambda: "edition-Other" in self.movies_listing())
 
+    def test_marked_category(self):
+        self.wait_sizes(6)
+        cat = self.api("categories")["movie"][0]
+        self.assertEqual(cat["mark"], "")
+        for mark in ("CAM", "Kino"):
+            self.api("categories", {"kind": "movie", "id": cat["id"], "mark": mark})
+            self.wait_for(lambda: f"edition-{mark}" in self.movies_listing())
+            self.assertEqual(next(c["mark"] for c in self.api("categories")["movie"] if c["id"] == cat["id"]), mark)
+        self.api("categories", {"kind": "movie", "id": cat["id"], "mark": ""})
+        self.wait_for(lambda: "edition-" not in self.movies_listing())
+
     def test_exclude_in_selected_mode(self):
         self.wait_sizes(6)
         self.api("settings", {"mode": "selected"})

@@ -232,14 +232,14 @@ class TestNamePattern(unittest.TestCase):
     RX = r"\[(?:HDTS|HDCAM)\]|\(HD CAM\)"
     SET = ("mode", "excluded_titles", "included_titles", "included_categories", "enable_movies", "enable_series",
            "strm_enabled", "list_unknown_size", "add_tmdb_tag", "merge_versions", "name_strip_regex",
-           "exclude_title_regex", "exclude_title_mark", "plex_url", "plex_token", "plex_library_path")
+           "exclude_title_regex", "exclude_title_mark", "marked_categories", "plex_url", "plex_token", "plex_library_path")
 
     def setUp(self):
         self.saved = {k: getattr(config.C, k) for k in self.SET}
         self.addCleanup(lambda: [setattr(config.C, k, v) for k, v in self.saved.items()])
         self.conf(mode="all", excluded_titles=[], included_titles=[], included_categories={"movie": ["1"], "series": ["1"]},
                   enable_movies=True, enable_series=True, strm_enabled=False, list_unknown_size=False, add_tmdb_tag=True,
-                  merge_versions=False, name_strip_regex="", exclude_title_regex="", exclude_title_mark=False,
+                  merge_versions=False, name_strip_regex="", exclude_title_regex="", exclude_title_mark=False, marked_categories={},
                   plex_url="http://p", plex_token="t", plex_library_path="/m")
         self.s = state.State()
         self.s.movies = [{"id": i, "name": n, "cat": "1", "ext": "mkv", "tmdb": t} for i, n, t in (
@@ -296,6 +296,25 @@ class TestNamePattern(unittest.TestCase):
         self.assertEqual(t["e90"], f"{s}/Show (2020) {{edition-HDTS}}/Season 01/Show (2020) - s01e01.mkv")
         self.assertEqual(activity.Activity.title(t["m1"]), "Alpha (2024)")
 
+    def test_marked_category(self):
+        self.s.movies += [{"id": "5", "name": "Alpha (2024)", "cat": "6", "ext": "mkv", "tmdb": "7"},
+                          {"id": "6", "name": "Delta (2024) [HDTS]", "cat": "6", "ext": "mkv", "tmdb": ""}]
+        self.s.series[0]["cat"] = "6"  # the same id at the series is another category
+        self.s.sizes.update(m5=50, m6=60)
+        plain = self.tree()
+        t = self.tree(marked_categories={"6": "CAM"}, merge_versions=True)
+        m = config.C.movies_dir
+        self.assertEqual(t["m5"], f"{m}/Alpha (2024) {{edition-CAM}} {{tmdb-7}}/Alpha (2024) {{edition-CAM}}.mkv")
+        self.assertEqual((t["m2"], t["e90"]), (f"{m}/Alpha (2024) [HDTS] {{tmdb-7}}/Alpha (2024) [HDTS] - Version 2.mkv", plain["e90"]))
+        self.assertIn("{edition-Kino 1}", self.tree(marked_categories={"6": "Kino {1}"})["m5"])
+        self.assertIn(m, self.s.plex_new)  # the folder with the old name is gone
+        t = self.tree(exclude_title_regex=self.RX, merge_versions=False)  # left out by name is stronger
+        self.assertEqual(set(t), {"m2", "m4", "m5"})
+        t = self.tree(exclude_title_mark=True)  # the name knows more than the category
+        self.assertEqual(t["m6"], f"{m}/Delta (2024) {{edition-HDTS}}/Delta (2024) {{edition-HDTS}}.mkv")
+        self.assertEqual(self.tree(exclude_title_regex="", marked_categories={}), plain)
+        self.assertIn(m, self.s.plex_new)  # the edition's folder is gone
+
     def test_patterns_that_match_nothing_or_are_broken(self):
         self.assertEqual(len(self.tree(exclude_title_regex="x*")), 5)  # an empty match is none
         self.assertEqual(len(self.tree(exclude_title_regex="[")), 5)  # from the environment: ignored
@@ -350,7 +369,7 @@ class TestSeerr(unittest.TestCase):
         self.S = state.S
         for obj, names_ in ((state.S, ("movies", "series", "series_info", "gone", "seerr", "hold", "sizes", "failures")),
                             (state.WL, ("items", "last", "failed")),
-                            (config.C, ("seerr_cam", "exclude_title_mark", "mode", "disabled_categories", "seerr_enabled", "seerr_url", "seerr_api_key", "seerr_days", "seerr_per_day", "seerr_retry_days",
+                            (config.C, ("seerr_cam", "exclude_title_mark", "marked_categories", "mode", "disabled_categories", "seerr_enabled", "seerr_url", "seerr_api_key", "seerr_days", "seerr_per_day", "seerr_retry_days",
                                         "seerr_dropped_all", "sonarr_url", "sonarr_api_key", "sonarr_auto", "sonarr_profile", "sonarr_folder", "included_titles",
                                         "collection_custom", "trakt_client_id", "trakt_list"))):
             for n in names_:
@@ -360,6 +379,7 @@ class TestSeerr(unittest.TestCase):
         state.WL.items, state.WL.last, state.WL.failed = {}, self.NOW, False
         config.C.seerr_days, config.C.seerr_per_day, config.C.seerr_dropped_all = 10, 5, False
         config.C.seerr_cam = config.C.exclude_title_mark = False
+        config.C.marked_categories = {}
         self.addCleanup(setattr, self.S, "exclude_re", self.S.exclude_re)
         config.C.trakt_client_id = config.C.trakt_list = "x"
         config.C.seerr_enabled, config.C.seerr_url, config.C.seerr_api_key = True, "http://seerr", "k"
@@ -412,6 +432,11 @@ class TestSeerr(unittest.TestCase):
         self.S.movies.append({"id": "20", "name": "Cinema (2026)", "tmdb": "6", "cat": "1"})
         self.tick(11)
         self.assertNotIn("movie:6", self.S.seerr)  # a normal copy arrived
+        self.S.movies = [{"id": "30", "name": "By Category (2026)", "tmdb": "8", "cat": "3"}]
+        self.S.exclude_re, config.C.marked_categories = None, {"3": "CAM"}
+        self.pages["/movie/8"] = {"releaseDate": "2026-12-01", **rel(3, "2026-12-01T00:00:00.000Z")}
+        self.tick(12)
+        self.assertEqual(self.S.seerr["movie:8"]["title"], "By Category")
 
     def test_watchlist_movie_after_the_wait_and_only_once(self):
         state.WL.items = {("movie", "1"): ("Here", 2020), ("movie", "2"): ("Old", 1964)}
