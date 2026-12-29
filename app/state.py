@@ -335,9 +335,13 @@ class State:
         title, year = title_year(item["name"], item.get("year"), self.strip_re)
         return f"{kind[0]}:{base_name(title, year).lower()}"
 
+    def matched(self, item):
+        """The name pattern matches this entry, e.g. a cam copy."""
+        return bool(name_match(self.exclude_re, item.get("name")))
+
     def left_out(self, item):
         """The name pattern keeps this entry out of the library, in both modes."""
-        return not C.exclude_title_mark and bool(name_match(self.exclude_re, item.get("name")))
+        return not C.exclude_title_mark and self.matched(item)
 
     def entry_name(self, item):
         """(title, year, edition tag) for the folder of one entry; the tag only when the pattern marks it."""

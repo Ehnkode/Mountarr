@@ -5,7 +5,7 @@ import time
 import urllib.parse
 
 from config import C, log
-from names import base_name, title_year
+from names import base_name, title_year, without_match
 from sonarr import arr_call, NOTHING, plain, Sonarr, Stop
 import api
 import state
@@ -20,6 +20,15 @@ OVER = ("done", "ignored")  # Seerr or the source has it now, or it isn't wanted
 def out_since(date, days, now):
     """True when a TMDB date ("1964-12-25", may be empty) is at least `days` before `now`."""
     return bool(date) and str(date)[:10] <= time.strftime("%Y-%m-%d", time.gmtime(now - days * DAY))
+
+
+def home_release(d, now):
+    """True when a movie is out digitally, on disc or on TV for C.seerr_days: before that there is hardly
+    more than a cam copy. TMDB often has no such date for older movies, half a year in cinemas counts then."""
+    dates = [str(x.get("release_date") or "") for c in (d.get("releases") or {}).get("results") or []
+             for x in c.get("release_dates") or [] if x.get("type") in (4, 5, 6)]
+    first = min(filter(None, dates), default="")
+    return out_since(first, C.seerr_days, now) if first else out_since(d.get("releaseDate"), 180, now)
 
 
 class Seerr:
@@ -57,7 +66,8 @@ class Seerr:
         """What the source has: TMDB id -> items and title key -> items."""
         by_tmdb, by_key = {}, {}
         for it in list(state.S.movies if kind == "movie" else state.S.series):
-            if state.S.left_out(it):  # only a copy nobody wants: the title is missing
+            # only a copy nobody wants: the title is missing
+            if state.S.left_out(it) or C.seerr_cam and kind == "movie" and state.S.matched(it):
                 continue
             t = str(it.get("tmdb") or "").strip()
             if t and t != "0":
@@ -70,6 +80,19 @@ class Seerr:
         """Title keys picked by hand: in the library rules or for an own collection."""
         return set(C.included_titles).union(*(c.get("keys") or [] for c in C.collection_custom.values()))
 
+    @staticmethod
+    def cams():
+        """tmdb id -> (title, year) of the movies in the library rules the name pattern matches."""
+        out, S = {}, state.S
+        if not (C.seerr_cam and S.exclude_re and C.enable_movies):
+            return out
+        S._prepare_selection()
+        for it in S.movies:
+            t = str(it.get("tmdb") or "").strip()
+            if t.isdigit() and t != "0" and S.matched(it) and S.by_rules("movie", it):
+                out.setdefault(t, title_year(without_match(S.exclude_re, it["name"]) or it["name"], it.get("year"), S.strip_re))
+        return out
+
     def wanted(self, now):
         """id ("movie:603") -> entry of every title to look after, without what the source has."""
         old, out = {k: e for k, e in state.S.seerr.items() if e["kind"] != "episode"}, {}
@@ -77,6 +100,8 @@ class Seerr:
             out[f"{kind}:{tmdb}"] = {"kind": kind, "tmdb": tmdb, "title": title, "year": year, "why": "watchlist"}
         if state.WL.enabled() and (not state.WL.last or state.WL.failed):  # list not read: keep what we know
             out.update({k: e for k, e in old.items() if e["why"] == "watchlist" and k not in out})
+        for tmdb, (title, year) in self.cams().items():  # track() leaves out those with a normal copy
+            out.setdefault(f"movie:{tmdb}", {"kind": "movie", "tmdb": tmdb, "title": title, "year": year, "why": "cam"})
         picks = self.picks()
         for key, g in list(state.S.gone.items()):
             if g.get("lib") and g.get("tmdb"):
@@ -87,7 +112,7 @@ class Seerr:
             if e["why"] == "dropped" and now - (e.get("end") or e.get("searched") or e.get("at") or now) < 30 * DAY:
                 out.setdefault(k, e)
         return {k: {**e, **{x: v for x, v in old.get(k, {}).items() if x not in e or x == "since"}}
-                for k, e in out.items() if e["why"] == "watchlist" or C.seerr_dropped_all or e["key"] in picks}
+                for k, e in out.items() if e["why"] in ("watchlist", "cam") or C.seerr_dropped_all or e["key"] in picks}
 
     def track(self, now, again=False):
         """Bring state.S.seerr up to date: returns the ids to ask Seerr about now, longest missing
@@ -171,6 +196,8 @@ class Seerr:
                 return {"state": "known"}
             if not out_since(d.get("releaseDate"), C.seerr_days, now):
                 return {"state": "unreleased"}
+            if e["why"] == "cam" and not home_release(d, now):
+                return {"state": "unreleased", "note": "only in cinemas so far"}
         else:
             late = {"late": self.late(e, d, have)} if have else {}
             body["seasons"] = self.seasons(e, d, have, now)
@@ -184,7 +211,7 @@ class Seerr:
             return {"state": "failed", "note": str(d.get("message") or f"HTTP {code}")[:120]}
         log(f"Seerr: requested {base_name(e['title'], e['year'])}"
             + ("" if movie else f", season {', '.join(map(str, body['seasons']))}")
-            + (" (gone from the source)" if e["why"] == "dropped" else ""))
+            + (" (gone from the source)" if e["why"] == "dropped" else " (only a cam copy at the source)" if e["why"] == "cam" else ""))
         reqs = [*(e.get("reqs") or []), [d["id"], body.get("seasons", [])]] if d.get("id") else e.get("reqs") or []
         return {**(late if not movie else {}), "state": "requested", "at": now, "reqs": reqs, "asked": sorted({*(e.get("asked") or []), *body.get("seasons", [])})}
 

@@ -1,6 +1,7 @@
 """Unit tests for pure helpers of the app. Run: python -m unittest -v"""
 import errno
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -349,7 +350,7 @@ class TestSeerr(unittest.TestCase):
         self.S = state.S
         for obj, names_ in ((state.S, ("movies", "series", "series_info", "gone", "seerr", "hold", "sizes", "failures")),
                             (state.WL, ("items", "last", "failed")),
-                            (config.C, ("seerr_enabled", "seerr_url", "seerr_api_key", "seerr_days", "seerr_per_day", "seerr_retry_days",
+                            (config.C, ("seerr_cam", "exclude_title_mark", "mode", "disabled_categories", "seerr_enabled", "seerr_url", "seerr_api_key", "seerr_days", "seerr_per_day", "seerr_retry_days",
                                         "seerr_dropped_all", "sonarr_url", "sonarr_api_key", "sonarr_auto", "sonarr_profile", "sonarr_folder", "included_titles",
                                         "collection_custom", "trakt_client_id", "trakt_list"))):
             for n in names_:
@@ -358,6 +359,8 @@ class TestSeerr(unittest.TestCase):
         self.S.series, self.S.series_info, self.S.gone, self.S.seerr, self.S.hold = [], {}, {}, {}, None
         state.WL.items, state.WL.last, state.WL.failed = {}, self.NOW, False
         config.C.seerr_days, config.C.seerr_per_day, config.C.seerr_dropped_all = 10, 5, False
+        config.C.seerr_cam = config.C.exclude_title_mark = False
+        self.addCleanup(setattr, self.S, "exclude_re", self.S.exclude_re)
         config.C.trakt_client_id = config.C.trakt_list = "x"
         config.C.seerr_enabled, config.C.seerr_url, config.C.seerr_api_key = True, "http://seerr", "k"
         self.posts, self.deleted, self.pages, self.answer = [], [], {}, (201, {})
@@ -378,6 +381,37 @@ class TestSeerr(unittest.TestCase):
 
     def show(self, *seasons, **more):
         return dict({"seasons": [{"seasonNumber": n, "episodeCount": c, "airDate": d} for n, c, d in seasons]}, **more)
+
+    def test_movies_only_there_as_cam(self):
+        """Requested once they are out for home viewing, not with a normal copy or outside the rules."""
+        self.S.exclude_re = re.compile(r"\[HDTS\]", re.I)
+        config.C.mode, config.C.disabled_categories = "all", {"movie": ["9"], "series": []}
+        self.S.movies = [{"id": str(i), "name": n, "tmdb": t, "cat": c} for i, (n, t, c) in enumerate((
+            ("Only Cam (2026) [HDTS]", "2", "1"), ("Both (2026) [HDTS]", "3", "1"), ("Both (2026)", "3", "9"),
+            ("Twin (2026) [HDTS]", "4", "1"), ("Twin (2026)", "", "1"), ("Off (2026) [HDTS]", "5", "9"),
+            ("No Id (2026) [HDTS]", "", "1"), ("Cinema (2026) [HDTS]", "6", "1"), ("Old (1990) [HDTS]", "7", "1")))]
+        rel = lambda typ, date: {"releases": {"results": [{"release_dates": [{"type": typ, "release_date": date}]}]}}
+        self.pages["/movie/2"] = {"releaseDate": "2026-11-01", **rel(4, "2026-12-20T00:00:00.000Z")}
+        self.pages["/movie/6"] = {"releaseDate": "2026-12-01", **rel(3, "2026-12-01T00:00:00.000Z")}
+        self.pages["/movie/7"] = {"releaseDate": "1990-01-01"}
+        self.tick(0)
+        self.tick(10)
+        self.assertEqual((self.posts, self.S.seerr), ([], {}))  # off by default
+        for mark in (False, True):
+            config.C.seerr_cam, config.C.exclude_title_mark = True, mark
+            self.S.seerr = {}
+            self.posts.clear()
+            self.tick(0)
+            self.assertEqual(set(self.S.seerr), {"movie:2", "movie:6", "movie:7"})
+            self.tick(9)
+            self.assertEqual(self.posts, [])
+            self.tick(10)
+            self.assertEqual(sorted(p["mediaId"] for p in self.posts), [2, 7])
+        self.assertEqual(self.S.seerr["movie:6"]["note"], "only in cinemas so far")
+        self.assertEqual(self.S.seerr["movie:2"]["title"], "Only Cam")
+        self.S.movies.append({"id": "20", "name": "Cinema (2026)", "tmdb": "6", "cat": "1"})
+        self.tick(11)
+        self.assertNotIn("movie:6", self.S.seerr)  # a normal copy arrived
 
     def test_watchlist_movie_after_the_wait_and_only_once(self):
         state.WL.items = {("movie", "1"): ("Here", 2020), ("movie", "2"): ("Old", 1964)}
