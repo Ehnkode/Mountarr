@@ -10,14 +10,11 @@ import urllib.request
 from collections import deque
 
 from config import APP_NAME, C, dlog, KEEP_UNUSED, log, retry_after, USER_AGENT
-from names import base_name, edition_tag, id_sort, name_match, title_year, tmdb_tag, version_label, without_match
+from names import base_name, cam_words, edition_tag, id_sort, name_match, title_year, tmdb_tag, version_label, without_match
 import upstream
 import mount
 import store
 import strm
-
-# what cam copies are called, in names and as the mark of a category
-CAM_WORD = re.compile(r"(?<![a-z])(?:(?:HD|HQ)?[ ._-]?(?:CAM|TS|TC)(?:[ ._-]?RIP)?|TELE(?:SYNC|CINE))(?![a-z])", re.I)
 
 
 # --------------------------------------------------------------------------- #
@@ -344,10 +341,11 @@ class State:
         return kind == "movie" and str(item.get("cat")) in self._marks or bool(name_match(self.exclude_re, item.get("name")))
 
     def is_cam(self, item):
-        """A movie counts as a cam copy: the name pattern finds a word for it, or its category is marked with one.
+        """A movie counts as a cam copy: the name pattern finds one of the words for it, or its category is marked with one.
         Everything else ("3D", "UltraHD") is a full copy."""
+        rx = cam_words(C.seerr_cam_words)
         hits = [m.group(0) for m in self.exclude_re.finditer(str(item.get("name") or ""))] if self.exclude_re else []
-        return any(CAM_WORD.search(s) for s in (self._marks.get(str(item.get("cat")), ""), *hits))
+        return any(rx.search(s) for s in (self._marks.get(str(item.get("cat")), ""), *hits))
 
     def left_out(self, item):
         """The name pattern keeps this entry out of the library, in both modes."""

@@ -1,5 +1,6 @@
 """Naming helpers: titles, years, TMDB tags, version labels, numbers."""
 import calendar
+import functools
 import re
 import time
 import unicodedata
@@ -47,6 +48,13 @@ def title_year(name, year_field=None, strip_re=None):
 def name_match(rx, name):
     """The first part of `name` the pattern matches, "" without one. Matches of nothing don't count."""
     return next((m.group(0) for m in rx.finditer(str(name or "")) if m.group(0).strip()), "") if rx else ""
+
+
+@functools.lru_cache(maxsize=4)
+def cam_words(words):
+    """Finds "CAM, TS" as whole words, also as HDCAM, HD-TS or CAMRip."""
+    alt = "|".join(re.escape(w.strip()) for w in words.split(",") if w.strip())
+    return re.compile(rf"(?<![^\W\d_])(?:H[DQ][ ._-]?)?(?:{alt or '(?!)'})(?:[ ._-]?RIP)?(?![^\W\d_])", re.I)
 
 
 def without_match(rx, name):

@@ -369,7 +369,7 @@ class TestSeerr(unittest.TestCase):
         self.S = state.S
         for obj, names_ in ((state.S, ("movies", "series", "series_info", "gone", "seerr", "hold", "sizes", "failures")),
                             (state.WL, ("items", "last", "failed")),
-                            (config.C, ("seerr_cam", "exclude_title_mark", "marked_categories", "mode", "disabled_categories", "seerr_enabled", "seerr_url", "seerr_api_key", "seerr_days", "seerr_per_day", "seerr_retry_days",
+                            (config.C, ("seerr_cam", "seerr_cam_words", "exclude_title_mark", "marked_categories", "mode", "disabled_categories", "seerr_enabled", "seerr_url", "seerr_api_key", "seerr_days", "seerr_per_day", "seerr_retry_days",
                                         "seerr_dropped_all", "sonarr_url", "sonarr_api_key", "sonarr_auto", "sonarr_profile", "sonarr_folder", "included_titles",
                                         "collection_custom", "trakt_client_id", "trakt_list"))):
             for n in names_:
@@ -451,7 +451,12 @@ class TestSeerr(unittest.TestCase):
             self.assertEqual(self.S.is_cam({"name": name, "cat": "4"}), cam, name)
         for word, cam in (("cam", 1), ("HD-CAM", 1), ("HDTS", 1), ("Cam Rip", 1), ("Telesync", 1), ("Kino CAM", 1),
                           ("UltraHD", 0), ("4K", 0), ("Camera", 0), ("DTS", 0), ("Shorts", 0), ("DTS-HD", 0)):
-            self.assertEqual(bool(state.CAM_WORD.search(word)), bool(cam), word)
+            self.assertEqual(bool(names.cam_words(config.CAM_WORDS).search(word)), bool(cam), word)
+        config.C.marked_categories = {"3": "Augenkrebs"}
+        self.S._prepare_selection()
+        self.assertFalse(self.S.is_cam({"name": "Film", "cat": "3"}))
+        config.C.seerr_cam_words = "CAM, augenkrebs"  # a mark of your own
+        self.assertTrue(self.S.is_cam({"name": "Film", "cat": "3"}))
 
     def test_cam_movies_without_a_tmdb_id(self):
         """Found by title and year in Seerr, in the source's language too, and never a similar one."""
