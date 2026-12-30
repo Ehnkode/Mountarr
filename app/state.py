@@ -16,6 +16,9 @@ import mount
 import store
 import strm
 
+# a category marked with one of these holds cam copies
+CAM_WORD = re.compile(r"(?<![a-z])(?:(?:HD|HQ)?[ ._-]?(?:CAM|TS|TC)(?:[ ._-]?RIP)?|TELE(?:SYNC|CINE))(?![a-z])", re.I)
+
 
 # --------------------------------------------------------------------------- #
 # Connection budget
@@ -339,6 +342,11 @@ class State:
     def matched(self, kind, item):
         """A cam copy or the like: the name pattern matches it or its category is marked."""
         return kind == "movie" and str(item.get("cat")) in self._marks or bool(name_match(self.exclude_re, item.get("name")))
+
+    def is_cam(self, item):
+        """A movie counts as a cam copy: the name pattern matches it, or its category is marked with a word
+        for it. Other marks ("UltraHD") are full copies."""
+        return bool(CAM_WORD.search(self._marks.get(str(item.get("cat")), "")) or name_match(self.exclude_re, item.get("name")))
 
     def left_out(self, item):
         """The name pattern keeps this entry out of the library, in both modes."""

@@ -438,6 +438,17 @@ class TestSeerr(unittest.TestCase):
         self.tick(12)
         self.assertEqual(self.S.seerr["movie:8"]["title"], "By Category")
 
+    def test_only_a_mark_for_cam_counts(self):
+        config.C.mode, config.C.disabled_categories, config.C.seerr_cam = "all", {"movie": [], "series": []}, True
+        self.S.movies = [{"id": "1", "name": "Both (2020)", "tmdb": "31", "cat": "3"}, {"id": "2", "name": "Both (2020)", "tmdb": "31", "cat": "4"},
+                         {"id": "3", "name": "Sharp (2020)", "tmdb": "32", "cat": "4"}]
+        config.C.marked_categories = {"3": "CAM", "4": "UltraHD"}
+        self.tick(0)
+        self.assertEqual(self.S.seerr, {})  # the UltraHD copy is a normal one
+        for word, cam in (("cam", 1), ("HD-CAM", 1), ("HDTS", 1), ("Cam Rip", 1), ("Telesync", 1), ("Kino CAM", 1),
+                          ("UltraHD", 0), ("4K", 0), ("Camera", 0), ("DTS", 0), ("Shorts", 0), ("DTS-HD", 0)):
+            self.assertEqual(bool(state.CAM_WORD.search(word)), bool(cam), word)
+
     def test_cam_movies_without_a_tmdb_id(self):
         """Found by title and year in Seerr, in the source's language too, and never a similar one."""
         config.C.mode, config.C.disabled_categories = "all", {"movie": [], "series": []}

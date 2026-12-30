@@ -130,7 +130,7 @@ Most settings live in the web UI. Saved UI settings take precedence over environ
 | `SEERR_DAYS`, `SEERR_PER_DAY` | `10`, `5` | Days a title must be missing before it is requested (`0` = at once), and the most requests in 24 hours |
 | `SEERR_RETRY_DAYS` | `7` | Days until a request nothing was found for is searched again (`0` = never) |
 | `SEERR_DROPPED_ALL` | `false` | Also request every title that leaves the library, not only watchlist titles, your picks and your own collections |
-| `SEERR_CAM` | `false` | Also request movies in your library rules that the source only has as a cam copy (`EXCLUDE_TITLE_REGEX` matches or the category is marked in the Library rules), once they are out digitally or on disc. Movies without a TMDB ID are looked up in Seerr by title and year. A cam copy Seerr already sees in Plex doesn't count (needs `PLEX_LIBRARY_PATH`), a copy of your own does |
+| `SEERR_CAM` | `false` | Also request movies in your library rules that the source only has as a cam copy (`EXCLUDE_TITLE_REGEX` matches or the category is marked `CAM`, `TS` or the like in the Library rules), once they are out digitally or on disc. Movies without a TMDB ID are looked up in Seerr by title and year. A cam copy Seerr already sees in Plex doesn't count (needs `PLEX_LIBRARY_PATH`), a copy of your own does |
 | `SONARR_URL`, `SONARR_API_KEY` | | Request single episodes in Sonarr (API key: Settings › General there) |
 | `SONARR_AUTO` | `false` | Request missing and unreachable episodes of watchlist shows, your picks and your own collections by itself, with the wait and daily limit above |
 | `SONARR_PROFILE`, `SONARR_FOLDER` | Sonarr's first | Quality profile ID and root folder for shows that are new in Sonarr |

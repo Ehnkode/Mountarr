@@ -68,7 +68,7 @@ class Seerr:
         by_tmdb, by_key = {}, {}
         for it in list(state.S.movies if kind == "movie" else state.S.series):
             # only a copy nobody wants: the title is missing
-            if state.S.left_out(it) or C.seerr_cam and kind == "movie" and state.S.matched(kind, it):
+            if state.S.left_out(it) or C.seerr_cam and kind == "movie" and state.S.is_cam(it):
                 continue
             t = str(it.get("tmdb") or "").strip()
             if t and t != "0":
@@ -90,7 +90,7 @@ class Seerr:
             return out
         for it in S.movies:
             t = str(it.get("tmdb") or "").strip()
-            if S.matched("movie", it) and S.by_rules("movie", it):
+            if S.is_cam(it) and S.by_rules("movie", it):
                 name = without_match(S.exclude_re, it["name"]) if S.exclude_re else ""
                 title, year = title_year(name or it["name"], it.get("year"), S.strip_re)
                 known = {"tmdb": t} if t.isdigit() and t != "0" else {}
@@ -224,7 +224,7 @@ class Seerr:
                 if not path.startswith(root):
                     return False
                 f = state.S.files.get(path[len(root):])
-                if f and not state.S.matched("movie", f["item"]):
+                if f and not state.S.is_cam(f["item"]):
                     return False
                 cam = cam or bool(f)  # without f: a file that is gone, Plex just hasn't noticed
         return cam
