@@ -8,6 +8,7 @@ from config import C, log
 from names import base_name, title_year, without_match
 from sonarr import arr_call, NOTHING, plain, Sonarr, Stop
 import api
+import mediaserver
 import state
 
 DAY = 86400
@@ -190,8 +191,9 @@ class Seerr:
                 if x.get("episodeNumber", 0) > last and out_since(x.get("airDate"), C.seerr_days, seen)]
 
     def find(self, e):
-        """(TMDB id, "") of a movie the source has none for, by its exact title and year, or ("", why not). The source's title may
-        be in another language than Seerr's: then the ones of that year are compared in a few more."""
+        """(TMDB id, "") of a movie the source has none for, by its exact title and year, or ("", why not).
+        The source's title may be in another language than Seerr's: then the ones of that year are
+        compared in a few more."""
         for lang in ("", "en", "de", "fr", "es", "it"):
             code, d = self.call("GET", f"/search?query={urllib.parse.quote(e['title'], safe='')}&page=1" + (lang and f"&language={lang}"))
             if code != 200:
@@ -202,6 +204,30 @@ class Seerr:
             if same or not hits:
                 return (same.pop(), "") if len(same) == 1 else ("", "not found in Seerr")  # two alike: neither
         return "", "not found in Seerr"
+
+    @staticmethod
+    def only_cam(info):
+        """True when every copy Plex has of a movie Seerr calls available is a cam copy of ours. Any
+        other file, also in another library, means that the movie is there."""
+        if not (C.seerr_cam and C.plex_enabled and info.get("status") == 5 and info.get("ratingKey")):
+            return False
+        try:
+            it = mediaserver.plex_json("GET", f"/library/metadata/{info['ratingKey']}")["Metadata"][0]
+            items = [it, *(mediaserver.plex_json("GET", "/library/all", type=1, guid=it["guid"]).get("Metadata") or [])]
+        except (OSError, ValueError, LookupError):  # Plex is away, or has the movie under a new key: tomorrow again
+            return False
+        paths = [str(p.get("file") or "") for i in items if not i.get("deletedAt") for m in i.get("Media") or []
+                 if not m.get("deletedAt") for p in m.get("Part") or []]
+        root, cam = C.plex_library_path + "/", False
+        with state.S.lock:
+            for path in paths:
+                if not path.startswith(root):
+                    return False
+                f = state.S.files.get(path[len(root):])
+                if f and not state.S.matched("movie", f["item"]):
+                    return False
+                cam = cam or bool(f)  # without f: a file that is gone, Plex just hasn't noticed
+        return cam
 
     def ask(self, e, have, now):
         """Look one title up in Seerr and request it. Returns what to remember about it."""
@@ -218,9 +244,12 @@ class Seerr:
         if code != 200:
             return {"state": "failed", "note": "not found on TMDB" if code == 404 else f"HTTP {code}"}
         body = {"mediaType": "movie" if movie else "tv", "mediaId": int(e["tmdb"])}
+        info, cam = d.get("mediaInfo") or {}, False
         if movie:
-            if (d.get("mediaInfo") or {}).get("status") in KNOWN:
-                return {"state": "known"}
+            if info.get("status") in KNOWN:
+                cam = self.only_cam(info)
+                if not cam:
+                    return {"state": "known"}
             if not out_since(d.get("releaseDate"), C.seerr_days, now):
                 return {"state": "unreleased"}
             if e["why"] == "cam" and not home_release(d, now):
@@ -231,6 +260,10 @@ class Seerr:
             if not body["seasons"]:
                 aired = any(s.get("seasonNumber") and out_since(s.get("airDate"), 0, now) for s in d.get("seasons") or [])
                 return {**late, "state": e.get("state", "known") if e.get("asked") else "known" if aired else "unreleased"}
+        # Seerr closes a request for an available movie at once. Its next look at Plex makes it available
+        # again, Radarr has the movie by then
+        if cam and self.call("POST", f"/media/{info.get('id')}/unknown", {})[0] != 200:
+            return {"state": "failed", "note": "Seerr counts the cam copy as available"}
         code, d = self.call("POST", "/request", body)
         if code in (202, 409):  # nothing left to request, or requested by someone else meanwhile
             return {"state": "known"}
@@ -251,7 +284,7 @@ class Seerr:
         if code != 200:
             return {}
         if info.get("status") == 5:
-            return {"state": "done"}
+            return {} if e["kind"] == "movie" and self.only_cam(info) else {"state": "done"}
         if not any(r.get("status") != 3 for r in info.get("requests") or []):  # 3 = declined
             log(f"Seerr: the request for {base_name(e['title'], e['year'])} was deleted or declined there, not requested again")
             return {"state": "ignored", "end": now}

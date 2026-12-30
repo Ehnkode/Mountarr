@@ -470,6 +470,42 @@ class TestSeerr(unittest.TestCase):
         self.assertNotIn("movie:anders (2026)", self.S.seerr)  # the source has it under another title
         self.assertEqual(self.S.seerr["movie:runner eins (2026)"]["tmdb"], "11")
 
+    def test_cam_copy_seerr_sees_in_plex(self):
+        """Seerr calls a movie available once Plex has the cam copy: only that one, and it is requested."""
+        for n in ("plex_url", "plex_token", "plex_library_path"):
+            self.addCleanup(setattr, config.C, n, getattr(config.C, n))
+        self.addCleanup(setattr, self.S, "files", self.S.files)
+        self.addCleanup(setattr, seerr.mediaserver, "plex_json", seerr.mediaserver.plex_json)
+        config.C.plex_url, config.C.plex_token, config.C.plex_library_path = "http://p", "t", "/m"
+        config.C.mode, config.C.disabled_categories = "all", {"movie": [], "series": []}
+        config.C.seerr_cam, config.C.marked_categories = True, {"3": "CAM"}
+        self.S.movies = [{"id": str(i), "name": f"Movie {i} (2020)", "tmdb": str(i), "cat": "3"} for i in range(20, 27)]
+        normal = {"id": "9", "name": "Movie 23 (2020)", "cat": "1"}
+        self.S.files = {f"Movies/{m['id']}.mkv": {"key": f"m{m['id']}", "item": m} for m in (*self.S.movies, normal)}
+        own = {20: ["/m/Movies/20.mkv"], 21: ["/m/Movies/21.mkv", "/own/21.mkv"], 22: ["/m/Movies/22.mkv", "/m/Movies/old name.mkv"],
+               23: ["/m/Movies/23.mkv", "/m/Movies/9.mkv"], 24: ["/m/Movies/old name.mkv"], 25: ["/mnt/Movies/25.mkv"]}
+
+        def plex(method, path, **params):
+            i = int(params["guid"][8:] if "guid" in params else path.split("/")[-1])
+            if i not in own:
+                raise OSError("404")
+            items = [{"guid": f"plex://m{i}", "Media": [{"Part": [{"file": f}]}]} for f in own[i]]
+            return {"Metadata": items if "guid" in params else items[:1]}
+        seerr.mediaserver.plex_json = plex
+        for i in range(20, 27):
+            self.pages[f"/movie/{i}"] = {"releaseDate": "2020-01-01", "mediaInfo": {"id": 500 + i, "status": 5, "ratingKey": str(i), "requests": []}}
+        calls = []
+        self.X.call = lambda m, p, b=None: (200, {}) if p.startswith("/media/") and not calls.append(p) else self.call(m, p, b)
+        self.tick(0)
+        self.tick(10)
+        self.assertEqual((calls, [p["mediaId"] for p in self.posts]), (["/media/520/unknown", "/media/522/unknown"], [20, 22]))
+        self.assertEqual(self.S.seerr["movie:21"]["state"], "known")
+        self.tick(11)  # Seerr has looked at Plex again: still only the cam copy
+        self.assertEqual(self.S.seerr["movie:20"]["state"], "requested")
+        own[20].append("/own/20.mkv")
+        self.tick(12)
+        self.assertEqual((self.S.seerr["movie:20"]["state"], self.S.seerr["movie:22"]["state"], len(self.posts)), ("done", "requested", 2))
+
     def test_watchlist_movie_after_the_wait_and_only_once(self):
         state.WL.items = {("movie", "1"): ("Here", 2020), ("movie", "2"): ("Old", 1964)}
         self.pages["/movie/2"] = {"releaseDate": "1964-12-25"}  # before 1970
