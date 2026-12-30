@@ -445,6 +445,10 @@ class TestSeerr(unittest.TestCase):
         config.C.marked_categories = {"3": "CAM", "4": "UltraHD"}
         self.tick(0)
         self.assertEqual(self.S.seerr, {})  # the UltraHD copy is a normal one
+        self.addCleanup(setattr, self.S, "exclude_re", self.S.exclude_re)
+        self.S.exclude_re = re.compile(r"\[(?:3D|CAM)\]", re.I)  # a pattern can hold more than cams
+        for name, cam in (("Film [3D]", False), ("Film [CAM]", True), ("Film [3D] [CAM]", True), ("Film", False)):
+            self.assertEqual(self.S.is_cam({"name": name, "cat": "4"}), cam, name)
         for word, cam in (("cam", 1), ("HD-CAM", 1), ("HDTS", 1), ("Cam Rip", 1), ("Telesync", 1), ("Kino CAM", 1),
                           ("UltraHD", 0), ("4K", 0), ("Camera", 0), ("DTS", 0), ("Shorts", 0), ("DTS-HD", 0)):
             self.assertEqual(bool(state.CAM_WORD.search(word)), bool(cam), word)
