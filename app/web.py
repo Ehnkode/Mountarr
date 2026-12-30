@@ -427,6 +427,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json(api.api_get(path[4:], q), head=head)
                 except KeyError:
                     return self.send_simple(404, "text/plain", b"unknown endpoint\n", head)
+                except Refused as e:
+                    return self.send_simple(400, "text/plain", f"{e}\n".encode(), head)
             if path == "favicon.ico":
                 return self.send_simple(200, "image/svg+xml", LOGO_SVG, head)
             if path == "ui/logo.svg":

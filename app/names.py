@@ -1,5 +1,6 @@
 """Naming helpers: titles, years, TMDB tags, version labels, numbers."""
 import calendar
+import functools
 import re
 import time
 import unicodedata
@@ -42,6 +43,28 @@ def title_year(name, year_field=None, strip_re=None):
     if len(name.encode()) > MAX_TITLE_BYTES:  # folder and file names must stay below 255 bytes
         name = name.encode()[:MAX_TITLE_BYTES].decode("utf-8", "ignore").rstrip(" .")
     return name or "Unknown", year
+
+
+def name_match(rx, name):
+    """The first part of `name` the pattern matches, "" without one. Matches of nothing don't count."""
+    return next((m.group(0) for m in rx.finditer(str(name or "")) if m.group(0).strip()), "") if rx else ""
+
+
+@functools.lru_cache(maxsize=4)
+def cam_words(words):
+    """Finds "CAM, TS" as whole words, also as HDCAM, HD-TS or CAMRip."""
+    alt = "|".join(re.escape(w.strip()) for w in words.split(",") if w.strip())
+    return re.compile(rf"(?<![^\W\d_])(?:H[DQ][ ._-]?)?(?:{alt or '(?!)'})(?:[ ._-]?RIP)?(?![^\W\d_])", re.I)
+
+
+def without_match(rx, name):
+    """`name` without what the pattern matches and without brackets that are empty then."""
+    return re.sub(r"\(\s*\)|\[\s*\]|\{\s*\}", " ", rx.sub(" ", str(name or ""))).strip()
+
+
+def edition_tag(match):
+    """'[HDTS]' -> ' {edition-HDTS}': Plex shows the title as an edition of its own (32 characters at most)."""
+    return f" {{edition-{clean(re.sub(r'[][(){}]', ' ', match))[:32].strip() or 'Marked'}}}"
 
 
 def base_name(title, year):

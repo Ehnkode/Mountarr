@@ -265,10 +265,12 @@ def api_get(name, q):
                     off = {str(x) for x in C.disabled_categories.get(kind, [])}
                     rows = [{"id": i, "name": cat_name(names, i), "count": counts.get(i, 0), "on": i not in off} for i in ids]
                 coll = {str(x) for x in C.collection_categories.get(kind, [])}
+                marks = C.marked_categories if kind == "movie" else {}
                 for r in rows:
-                    r["coll"] = r["id"] in coll
+                    r["coll"], r["mark"] = r["id"] in coll, marks.get(r["id"], "")
                 out[kind] = sorted((r for r in rows if r["count"]), key=lambda r: r["name"].lower())
         out["mode"] = C.mode
+        out["name_rule"] = {"regex": C.exclude_title_regex, "mark": C.exclude_title_mark}
         out["plex"] = bool(C.plex_url and C.plex_token)
         return out
     if name == "title":  # the detail window of a poster
@@ -295,6 +297,8 @@ def api_get(name, q):
             return seerr.SEERR.sonarr.options()
         except (seerr.Stop, sonarr.Failed) as e:
             raise Refused(str(e)) from e
+    if name == "name_rule":
+        return state.S.name_rule(check_regex(q.get("regex", "").strip()))
     if name == "unreachable":
         return {"items": unreachable_list()}
     if name == "titles":
@@ -337,6 +341,8 @@ def api_get(name, q):
                 g["added"] = max(g["added"], it.get("added") or 0)
                 g["rating"] = g["rating"] or it.get("rating")
                 g["visible"] = g["visible"] or state.S.selected(kind, it)
+                if state.S.left_out(it):  # not in the folder and never looked up: no part of "ready"
+                    continue
                 if kind == "movie":
                     g["files"] += 1
                     k = f"m{it['id']}"
@@ -381,6 +387,14 @@ SECRET_FOR_URL = {"xtream_url": ("password", "the source password"),
                   "sonarr_url": ("sonarr_api_key", "the Sonarr API key")}
 
 
+def check_regex(text):
+    try:
+        re.compile(text)
+    except re.error as e:
+        raise Refused(f"Not a valid regex: {e}") from e
+    return text
+
+
 def check_secrets(body):
     for url_key, (secret, label) in SECRET_FOR_URL.items():
         if url_key not in body:
@@ -402,6 +416,8 @@ def api_post(name, body):
         return mediaserver.plex_pin_use(body.get("id"), body.get("server"), body.get("uri"), body.get("path"))
     if name == "settings":
         check_secrets(body)
+        for k in ("name_strip_regex", "exclude_title_regex"):
+            check_regex(str(body.get(k) or ""))
         changed = C.apply(body)
         save_settings()
         state.S.slots.limit = C.connection_limit
@@ -439,6 +455,15 @@ def api_post(name, body):
             save_settings()
             colls.COL.wake.set()
             return {"ok": True}
+        if "mark" in body:  # the movies of these categories become an edition with this name, "" = no longer
+            if kind == "movie":
+                mark = str(body["mark"] or "").strip()[:32]
+                C.marked_categories = {k: v for k, v in C.marked_categories.items() if k not in ids}
+                if mark:
+                    C.marked_categories.update(dict.fromkeys(ids, mark))
+                save_settings()
+                state._mark_changed()
+            return {"ok": True}
         on = bool(body.get("on"))
         if C.mode == "selected":
             lst = {str(x) for x in C.included_categories.get(kind, [])}
@@ -467,7 +492,11 @@ def api_post(name, body):
         C.included_titles, C.excluded_titles = sorted(inc), sorted(exc)
         save_settings()
         state._mark_changed()
-        return {"ok": True}
+        kind = "series" if key.startswith("s:") else "movie"
+        with state.S.lock:  # what the rules make of it now, for the poster
+            state.S._prepare_selection()
+            return {"ok": True, "visible": any(state.S.title_key(kind, it) == key and state.S.selected(kind, it)
+                                               for it in (state.S.movies if kind == "movie" else state.S.series))}
     if name == "action":
         a = body.get("action")
         if a == "refresh_catalog":

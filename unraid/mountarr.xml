@@ -21,6 +21,13 @@ Mounts the tree itself: map /mnt/addons/mountarr into Plex as /mountarr (Read On
   <Icon>https://raw.githubusercontent.com/Ehnkode/Mountarr/main/docs/logo.png</Icon>
   <Requires>Nothing extra: rclone is built in. In Plex/Jellyfin/Emby add the path /mnt/addons/mountarr as /mountarr with access mode Read Only - Slave.</Requires>
   <Changes>
+### 1.11.0
+- Library rules: leave out titles by name with a regex on the name the source uses, or keep them marked as an edition of their own (Plex needs Plex Pass for editions). Matches show while you type, a button fills in a pattern for cam releases
+- Library rules: mark a movie category, e.g. as CAM, and its movies become an edition with that name (needs Plex Pass in Plex too)
+- Seerr (Settings › Requests, off by default): movies the source only has as a cam copy are requested once they are out digitally or on disc. The words that count as cam can be changed
+- Single titles can be excluded in "Only what I pick" too. Titles excluded in "Everything" now stay out there as well
+- Library rules: a click on a category's count opens its titles
+
 ### 1.10.0
 - Sonarr (Settings › Requests, off by default): request a missing or unreachable episode with a button in the series window that shows what the search found, or let Mountarr do it for watchlist shows, picks and own collections
 - Seerr, Overseerr and Jellyseerr (Settings › Requests, off by default): movies, shows and new seasons from your Plex or Trakt watchlist that your source doesn't have after 10 days are requested there, and so are picked titles it dropped. Switch for everything that leaves the library, limit of 5 requests a day, both changeable. A title leaves the list when the source or Seerr has it, when it leaves the watchlist, or when you delete the request in Seerr or remove it by hand; then it isn't requested again

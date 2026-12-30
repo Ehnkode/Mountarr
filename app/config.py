@@ -12,7 +12,7 @@ from collections import deque
 APP_NAME = "Mountarr"
 
 
-VERSION = "1.10.0"
+VERSION = "1.11.0"
 
 
 REPO = "Ehnkode/Mountarr"
@@ -21,6 +21,9 @@ REPO = "Ehnkode/Mountarr"
 # --------------------------------------------------------------------------- #
 # Configuration (environment variables)
 # --------------------------------------------------------------------------- #
+CAM_WORDS = "CAM, TS, TC, Telesync, Telecine"
+
+
 def _env(names, default):
     for name in (names if isinstance(names, (list, tuple)) else [names]):
         v = os.environ.get(name)
@@ -61,6 +64,9 @@ class Config:
         self.movie_categories = _env_ids("MOVIE_CATEGORIES")
         self.series_categories = _env_ids("SERIES_CATEGORIES")
         self.name_strip_regex = _env("NAME_STRIP_REGEX", "")
+        # titles whose name at the source matches: left out, or kept as an edition of their own
+        self.exclude_title_regex = _env("EXCLUDE_TITLE_REGEX", "")
+        self.exclude_title_mark = _env_bool("EXCLUDE_TITLE_MARK", False)
         self.add_tmdb_tag = _env_bool("ADD_TMDB_TAG", True)
         self.merge_versions = _env_bool("MERGE_VERSIONS", False)  # same TMDB id -> one folder, several versions
         # watchlist mode: titles on these lists are included in mode "selected"
@@ -74,6 +80,8 @@ class Config:
         self.seerr_days = max(0, int(_env("SEERR_DAYS", "10")))  # missing this long before it is requested, 0 = at once
         self.seerr_per_day = max(1, int(_env("SEERR_PER_DAY", "5")))  # most requests in 24 hours
         self.seerr_retry_days = max(0, int(_env("SEERR_RETRY_DAYS", "7")))  # nothing found: search again, 0 = never
+        self.seerr_cam_words = _env("SEERR_CAM_WORDS", CAM_WORDS)  # names and marks with one of these are cam copies
+        self.seerr_cam = _env_bool("SEERR_CAM", False)  # movies the source only has as what the name pattern matches
         self.seerr_dropped_all = _env_bool("SEERR_DROPPED_ALL", False)  # else only picked and watchlist titles
         # single episodes from Sonarr; wait and daily limit are the ones above
         self.sonarr_url = _env("SONARR_URL", "").rstrip("/")
@@ -143,7 +151,8 @@ class Config:
         self.mode = "all"                 # "all" | "selected"
         self.disabled_categories = {"movie": [], "series": []}   # used in mode "all"
         self.included_categories = {"movie": [], "series": []}   # used in mode "selected"
-        self.excluded_titles = []         # title keys hidden in mode "all"
+        self.marked_categories = {}   # movie category id -> name of the edition its movies become, e.g. CAM
+        self.excluded_titles = []         # title keys hidden in both modes
         self.included_titles = []         # title keys shown in mode "selected"
 
         self.debug = _env_bool("DEBUG", False)
@@ -155,12 +164,15 @@ class Config:
         "movies_dir": ("movies_dir", str, None), "series_dir": ("series_dir", str, None),
         "enable_movies": ("enable_movies", bool, None), "enable_series": ("enable_series", bool, None),
         "name_strip_regex": ("name_strip_regex", str, None), "add_tmdb_tag": ("add_tmdb_tag", bool, None),
+        "exclude_title_regex": ("exclude_title_regex", str, None),
+        "exclude_title_mark": ("exclude_title_mark", bool, None),
         "merge_versions": ("merge_versions", bool, None), "debug": ("debug", bool, None),
         "watchlist_plex": ("watchlist_plex", bool, None), "trakt_client_id": ("trakt_client_id", str, None),
         "trakt_list": ("trakt_list", str, None),
         "seerr_enabled": ("seerr_enabled", bool, None), "seerr_url": ("seerr_url", str, None),
         "seerr_api_key": ("seerr_api_key", str, None), "seerr_days": ("seerr_days", int, None),
         "seerr_per_day": ("seerr_per_day", int, None), "seerr_dropped_all": ("seerr_dropped_all", bool, None),
+        "seerr_cam": ("seerr_cam", bool, None), "seerr_cam_words": ("seerr_cam_words", str, None),
         "sonarr_url": ("sonarr_url", str, None), "sonarr_api_key": ("sonarr_api_key", str, None),
         "sonarr_auto": ("sonarr_auto", bool, None), "seerr_retry_days": ("seerr_retry_days", int, None), "sonarr_profile": ("sonarr_profile", str, None),
         "sonarr_folder": ("sonarr_folder", str, None),
@@ -194,6 +206,7 @@ class Config:
         "mode": ("mode", str, None),
         "disabled_categories": ("disabled_categories", dict, None),
         "included_categories": ("included_categories", dict, None),
+        "marked_categories": ("marked_categories", dict, None),
         "excluded_titles": ("excluded_titles", list, None),
         "included_titles": ("included_titles", list, None),
     }
@@ -229,6 +242,7 @@ class Config:
         self.probe_workers = max(1, int(self.probe_workers))
         self.seerr_days, self.seerr_per_day = max(0, self.seerr_days), max(1, self.seerr_per_day)
         self.seerr_retry_days = max(0, self.seerr_retry_days)
+        self.seerr_cam_words = self.seerr_cam_words or CAM_WORDS  # emptied: back to the default
         if self.connection_limit > 1:
             self.probe_workers = min(self.probe_workers, self.connection_limit - 1)
         return changed

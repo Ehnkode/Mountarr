@@ -1,6 +1,7 @@
 """Unit tests for pure helpers of the app. Run: python -m unittest -v"""
 import errno
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -226,6 +227,113 @@ class TestMountRefresh(unittest.TestCase):
         self.s.rebuild()
         self.assertEqual(self.refreshed(), [])
 
+class TestNamePattern(unittest.TestCase):
+    """EXCLUDE_TITLE_REGEX on the name the source uses: left out, or kept as an edition of its own."""
+    RX = r"\[(?:HDTS|HDCAM)\]|\(HD CAM\)"
+    SET = ("mode", "excluded_titles", "included_titles", "included_categories", "enable_movies", "enable_series",
+           "strm_enabled", "list_unknown_size", "add_tmdb_tag", "merge_versions", "name_strip_regex",
+           "exclude_title_regex", "exclude_title_mark", "marked_categories", "plex_url", "plex_token", "plex_library_path")
+
+    def setUp(self):
+        self.saved = {k: getattr(config.C, k) for k in self.SET}
+        self.addCleanup(lambda: [setattr(config.C, k, v) for k, v in self.saved.items()])
+        self.conf(mode="all", excluded_titles=[], included_titles=[], included_categories={"movie": ["1"], "series": ["1"]},
+                  enable_movies=True, enable_series=True, strm_enabled=False, list_unknown_size=False, add_tmdb_tag=True,
+                  merge_versions=False, name_strip_regex="", exclude_title_regex="", exclude_title_mark=False, marked_categories={},
+                  plex_url="http://p", plex_token="t", plex_library_path="/m")
+        self.s = state.State()
+        self.s.movies = [{"id": i, "name": n, "cat": "1", "ext": "mkv", "tmdb": t} for i, n, t in (
+            ("1", "Alpha (2024) [HDTS]", "7"), ("2", "Alpha (2024)", "7"), ("3", "Beta (2024) (HD CAM)", ""), ("4", "Gamma (2024)", ""))]
+        self.s.series = [{"id": "9", "name": "Show (2020) [HDTS]", "cat": "1"}]
+        self.s.series_info = {"9": {"t": time.time(), "eps": [{"id": "90", "s": 1, "e": 1, "ext": "mkv"}]}}
+        self.s.sizes = {"m1": 10, "m2": 20, "m3": 30, "m4": 40, "e90": 90}
+
+    def conf(self, **kw):
+        for k, v in kw.items():
+            setattr(config.C, k, v)
+
+    def tree(self, **kw):
+        self.conf(**kw)
+        self.s.plex_new.clear()
+        self.s.rebuild()
+        return {f["key"]: p for p, f in self.s.files.items()}
+
+    def test_left_out_in_both_modes_the_normal_copy_stays(self):
+        for mode in ("all", "selected"):
+            self.assertEqual(set(self.tree(mode=mode, exclude_title_regex="")), {"m1", "m2", "m3", "m4", "e90"})
+            self.assertEqual(set(self.tree(exclude_title_regex=self.RX)), {"m2", "m4"})
+            self.assertEqual(self.s.name_rule(self.RX)["count"], 3)
+        self.s.sizes.clear()
+        self.s.rebuild()
+        self.assertEqual({f["key"] for f in self.s.pending}, {"m2", "m4"})  # no lookups for the others
+        self.s.series_info.clear()
+        self.assertIsNone(self.s.next_series())
+        self.assertEqual(set(self.tree(included_titles=["m:beta (2024) (hd cam)"])), {"m2", "m4"})  # stronger than a pick
+
+    def test_copy_that_takes_over_the_plain_name(self):
+        strip = r"\s*(?:\[HDTS\]|\(HD CAM\))"
+        plain = self.tree(name_strip_regex=strip)["m1"]
+        del self.s.sizes["m2"]
+        self.assertEqual(self.tree(exclude_title_regex=self.RX)["m2"], plain)
+        self.assertNotIn("m2", self.s.sizes)  # not the size of the cam copy
+        self.assertEqual([f["key"] for f in self.s.pending], ["m2"])
+        self.s.rebuild()
+        self.assertNotIn("m2", self.s.sizes)
+
+    def test_media_server_scans_what_was_taken_out(self):
+        self.tree()
+        self.tree(exclude_title_regex=self.RX)
+        self.assertEqual(set(self.s.plex_new), {config.C.movies_dir, config.C.series_dir})  # their folders are gone
+        self.tree()
+        self.assertEqual(self.s.plex_new, {})  # once
+
+    def test_marked_copies_are_editions(self):
+        t = self.tree(exclude_title_regex=self.RX, exclude_title_mark=True, merge_versions=True)
+        m, s = config.C.movies_dir, config.C.series_dir
+        self.assertEqual(t["m1"], f"{m}/Alpha (2024) {{edition-HDTS}} {{tmdb-7}}/Alpha (2024) {{edition-HDTS}}.mkv")
+        self.assertEqual(t["m2"], f"{m}/Alpha (2024) {{tmdb-7}}/Alpha (2024).mkv")
+        self.assertEqual(t["m3"], f"{m}/Beta (2024) {{edition-HD CAM}}/Beta (2024) {{edition-HD CAM}}.mkv")
+        self.assertEqual(t["e90"], f"{s}/Show (2020) {{edition-HDTS}}/Season 01/Show (2020) - s01e01.mkv")
+        self.assertEqual(activity.Activity.title(t["m1"]), "Alpha (2024)")
+
+    def test_marked_category(self):
+        self.s.movies += [{"id": "5", "name": "Alpha (2024)", "cat": "6", "ext": "mkv", "tmdb": "7"},
+                          {"id": "6", "name": "Delta (2024) [HDTS]", "cat": "6", "ext": "mkv", "tmdb": ""}]
+        self.s.series[0]["cat"] = "6"  # the same id at the series is another category
+        self.s.sizes.update(m5=50, m6=60)
+        plain = self.tree()
+        t = self.tree(marked_categories={"6": "CAM"}, merge_versions=True)
+        m = config.C.movies_dir
+        self.assertEqual(t["m5"], f"{m}/Alpha (2024) {{edition-CAM}} {{tmdb-7}}/Alpha (2024) {{edition-CAM}}.mkv")
+        self.assertEqual((t["m2"], t["e90"]), (f"{m}/Alpha (2024) [HDTS] {{tmdb-7}}/Alpha (2024) [HDTS] - Version 2.mkv", plain["e90"]))
+        self.assertIn("{edition-Kino 1}", self.tree(marked_categories={"6": "Kino {1}"})["m5"])
+        self.assertIn(m, self.s.plex_new)  # the folder with the old name is gone
+        t = self.tree(exclude_title_regex=self.RX, merge_versions=False)  # left out by name is stronger
+        self.assertEqual(set(t), {"m2", "m4", "m5"})
+        t = self.tree(exclude_title_mark=True)  # the name knows more than the category
+        self.assertEqual(t["m6"], f"{m}/Delta (2024) {{edition-HDTS}}/Delta (2024) {{edition-HDTS}}.mkv")
+        self.assertEqual(self.tree(exclude_title_regex="", marked_categories={}), plain)
+        self.assertIn(m, self.s.plex_new)  # the edition's folder is gone
+
+    def test_patterns_that_match_nothing_or_are_broken(self):
+        self.assertEqual(len(self.tree(exclude_title_regex="x*")), 5)  # an empty match is none
+        self.assertEqual(len(self.tree(exclude_title_regex="[")), 5)  # from the environment: ignored
+        with self.assertRaises(config.Refused):
+            api.check_regex("[")
+        self.assertEqual(names.edition_tag("[" + "x" * 50 + "]"), " {edition-" + "x" * 32 + "}")
+
+    def test_seerr_misses_a_title_only_there_as_cam(self):
+        saved, state.S = state.S, self.s
+        self.addCleanup(setattr, state, "S", saved)
+        self.tree(exclude_title_regex=self.RX)
+        by_tmdb, by_key = seerr.SEERR.catalog("movie")
+        self.assertEqual([it["id"] for it in by_tmdb["7"]], ["2"])
+        self.assertNotIn("m:beta (2024) (hd cam)", by_key)
+
+    def test_excluded_title_stays_out_in_selected_mode(self):
+        self.assertNotIn("m4", self.tree(mode="selected", excluded_titles=["m:gamma (2024)"]))
+
+
 class TestSlotWait(unittest.TestCase):
     """A read waits for a busy connection instead of failing after a few seconds (a failed read
     made Plex's scanner skip the whole show), but stops waiting once the reader has gone."""
@@ -261,7 +369,7 @@ class TestSeerr(unittest.TestCase):
         self.S = state.S
         for obj, names_ in ((state.S, ("movies", "series", "series_info", "gone", "seerr", "hold", "sizes", "failures")),
                             (state.WL, ("items", "last", "failed")),
-                            (config.C, ("seerr_enabled", "seerr_url", "seerr_api_key", "seerr_days", "seerr_per_day", "seerr_retry_days",
+                            (config.C, ("seerr_cam", "seerr_cam_words", "exclude_title_mark", "marked_categories", "mode", "disabled_categories", "seerr_enabled", "seerr_url", "seerr_api_key", "seerr_days", "seerr_per_day", "seerr_retry_days",
                                         "seerr_dropped_all", "sonarr_url", "sonarr_api_key", "sonarr_auto", "sonarr_profile", "sonarr_folder", "included_titles",
                                         "collection_custom", "trakt_client_id", "trakt_list"))):
             for n in names_:
@@ -270,6 +378,9 @@ class TestSeerr(unittest.TestCase):
         self.S.series, self.S.series_info, self.S.gone, self.S.seerr, self.S.hold = [], {}, {}, {}, None
         state.WL.items, state.WL.last, state.WL.failed = {}, self.NOW, False
         config.C.seerr_days, config.C.seerr_per_day, config.C.seerr_dropped_all = 10, 5, False
+        config.C.seerr_cam = config.C.exclude_title_mark = False
+        config.C.marked_categories = {}
+        self.addCleanup(setattr, self.S, "exclude_re", self.S.exclude_re)
         config.C.trakt_client_id = config.C.trakt_list = "x"
         config.C.seerr_enabled, config.C.seerr_url, config.C.seerr_api_key = True, "http://seerr", "k"
         self.posts, self.deleted, self.pages, self.answer = [], [], {}, (201, {})
@@ -290,6 +401,130 @@ class TestSeerr(unittest.TestCase):
 
     def show(self, *seasons, **more):
         return dict({"seasons": [{"seasonNumber": n, "episodeCount": c, "airDate": d} for n, c, d in seasons]}, **more)
+
+    def test_movies_only_there_as_cam(self):
+        """Requested once they are out for home viewing, not with a normal copy or outside the rules."""
+        self.S.exclude_re = re.compile(r"\[HDTS\]", re.I)
+        config.C.mode, config.C.disabled_categories = "all", {"movie": ["9"], "series": []}
+        self.S.movies = [{"id": str(i), "name": n, "tmdb": t, "cat": c} for i, (n, t, c) in enumerate((
+            ("Only Cam (2026) [HDTS]", "2", "1"), ("Both (2026) [HDTS]", "3", "1"), ("Both (2026)", "3", "9"),
+            ("Twin (2026) [HDTS]", "4", "1"), ("Twin (2026)", "", "1"), ("Off (2026) [HDTS]", "5", "9"),
+            ("No Id (2026) [HDTS]", "", "1"), ("Cinema (2026) [HDTS]", "6", "1"), ("Old (1990) [HDTS]", "7", "1")))]
+        rel = lambda typ, date: {"releases": {"results": [{"release_dates": [{"type": typ, "release_date": date}]}]}}
+        self.pages["/movie/2"] = {"releaseDate": "2026-11-01", **rel(4, "2026-12-20T00:00:00.000Z")}
+        self.pages["/movie/6"] = {"releaseDate": "2026-12-01", **rel(3, "2026-12-01T00:00:00.000Z")}
+        self.pages["/movie/7"] = {"releaseDate": "1990-01-01"}
+        self.tick(0)
+        self.tick(10)
+        self.assertEqual((self.posts, self.S.seerr), ([], {}))  # off by default
+        for mark in (False, True):
+            config.C.seerr_cam, config.C.exclude_title_mark = True, mark
+            self.S.seerr = {}
+            self.posts.clear()
+            self.tick(0)
+            self.assertEqual(set(self.S.seerr), {"movie:2", "movie:6", "movie:7", "movie:no id (2026)"})
+            self.tick(9)
+            self.assertEqual(self.posts, [])
+            self.tick(10)
+            self.assertEqual(sorted(p["mediaId"] for p in self.posts), [2, 7])
+        self.assertEqual(self.S.seerr["movie:6"]["note"], "only in cinemas so far")
+        self.assertEqual(self.S.seerr["movie:2"]["title"], "Only Cam")
+        self.S.movies.append({"id": "20", "name": "Cinema (2026)", "tmdb": "6", "cat": "1"})
+        self.tick(11)
+        self.assertNotIn("movie:6", self.S.seerr)  # a normal copy arrived
+        self.S.movies = [{"id": "30", "name": "By Category (2026)", "tmdb": "8", "cat": "3"}]
+        self.S.exclude_re, config.C.marked_categories = None, {"3": "CAM"}
+        self.pages["/movie/8"] = {"releaseDate": "2026-12-01", **rel(3, "2026-12-01T00:00:00.000Z")}
+        self.tick(12)
+        self.assertEqual(self.S.seerr["movie:8"]["title"], "By Category")
+
+    def test_only_a_mark_for_cam_counts(self):
+        config.C.mode, config.C.disabled_categories, config.C.seerr_cam = "all", {"movie": [], "series": []}, True
+        self.S.movies = [{"id": "1", "name": "Both (2020)", "tmdb": "31", "cat": "3"}, {"id": "2", "name": "Both (2020)", "tmdb": "31", "cat": "4"},
+                         {"id": "3", "name": "Sharp (2020)", "tmdb": "32", "cat": "4"}]
+        config.C.marked_categories = {"3": "CAM", "4": "UltraHD"}
+        self.tick(0)
+        self.assertEqual(self.S.seerr, {})  # the UltraHD copy is a normal one
+        self.addCleanup(setattr, self.S, "exclude_re", self.S.exclude_re)
+        self.S.exclude_re = re.compile(r"\[(?:3D|CAM)\]", re.I)  # a pattern can hold more than cams
+        for name, cam in (("Film [3D]", False), ("Film [CAM]", True), ("Film [3D] [CAM]", True), ("Film", False)):
+            self.assertEqual(self.S.is_cam({"name": name, "cat": "4"}), cam, name)
+        for word, cam in (("cam", 1), ("HD-CAM", 1), ("HDTS", 1), ("Cam Rip", 1), ("Telesync", 1), ("Kino CAM", 1),
+                          ("UltraHD", 0), ("4K", 0), ("Camera", 0), ("DTS", 0), ("Shorts", 0), ("DTS-HD", 0)):
+            self.assertEqual(bool(names.cam_words(config.CAM_WORDS).search(word)), bool(cam), word)
+        config.C.marked_categories = {"3": "Augenkrebs"}
+        self.S._prepare_selection()
+        self.assertFalse(self.S.is_cam({"name": "Film", "cat": "3"}))
+        config.C.seerr_cam_words = "CAM, augenkrebs"  # a mark of your own
+        self.assertTrue(self.S.is_cam({"name": "Film", "cat": "3"}))
+
+    def test_cam_movies_without_a_tmdb_id(self):
+        """Found by title and year in Seerr, in the source's language too, and never a similar one."""
+        config.C.mode, config.C.disabled_categories = "all", {"movie": [], "series": []}
+        config.C.seerr_cam, config.C.marked_categories = True, {"3": "CAM"}
+        self.S.movies = [{"id": str(i), "name": n, "tmdb": t, "cat": c} for i, (n, t, c) in enumerate((
+            ("Runner: Eins (2026)", None, "3"), ("Wie verhext (2026)", "", "3"), ("Similar (2026)", "", "3"), ("Twice (2026)", "0", "3"),
+            ("No Year", "", "3"), ("Anders (2026)", "", "3"), ("Other Name (2026)", "15", "1"), ("Cinema (2026)", "", "3")))]
+        hit = lambda i, title, year=2026, orig="", typ="movie": {"id": i, "mediaType": typ, "title": title, "originalTitle": orig, "releaseDate": f"{year}-02-01"}
+        search = {"Runner%20Eins": [hit(10, "Runner Eins", 2025), hit(11, "Runner - eins"), hit(9, "Runner Eins", typ="tv")],
+                  "Wie%20verhext": [hit(12, "Bewitched")], "Similar": [hit(13, "Similar Things")], "Twice": [hit(14, "Twice"), hit(16, "Twice")],
+                  "Anders": [hit(15, "Anders")], "Cinema": [hit(17, "x", orig="Cinema")]}
+        for q, r in search.items():
+            for lang in ("", *(f"&language={x}" for x in ("en", "de", "fr", "es", "it"))):
+                self.pages[f"/search?query={q}&page=1{lang}"] = {"results": r}
+        self.pages["/search?query=Wie%20verhext&page=1&language=de"] = {"results": [hit(12, "Wie verhext")]}
+        for i in (11, 12, 13, 14, 15, 16):
+            self.pages[f"/movie/{i}"] = {"releaseDate": "2026-02-01"}
+        self.pages["/movie/17"] = {"releaseDate": "2026-12-30"}
+        self.tick(0)
+        self.assertEqual((len(self.S.seerr), self.posts), (6, []))
+        self.tick(10)
+        self.assertEqual(sorted(p["mediaId"] for p in self.posts), [11, 12])
+        st = {e["title"]: (e["state"], e.get("note")) for e in self.S.seerr.values()}
+        self.assertEqual((st["Similar"], st["Twice"]), ((("failed", "not found in Seerr"),) * 2))
+        self.assertEqual(st["Cinema"][0], "unreleased")
+        self.assertEqual(self.X.info()["requested"], 2)
+        self.pages["/movie/11"]["mediaInfo"] = self.pages["/movie/12"]["mediaInfo"] = {"status": 3, "requests": [{"status": 2}]}
+        self.tick(12, again=True)
+        self.assertEqual(len(self.posts), 2)  # the id is remembered, nothing twice
+        self.assertNotIn("movie:anders (2026)", self.S.seerr)  # the source has it under another title
+        self.assertEqual(self.S.seerr["movie:runner eins (2026)"]["tmdb"], "11")
+
+    def test_cam_copy_seerr_sees_in_plex(self):
+        """Seerr calls a movie available once Plex has the cam copy: only that one, and it is requested."""
+        for n in ("plex_url", "plex_token", "plex_library_path"):
+            self.addCleanup(setattr, config.C, n, getattr(config.C, n))
+        self.addCleanup(setattr, self.S, "files", self.S.files)
+        self.addCleanup(setattr, seerr.mediaserver, "plex_json", seerr.mediaserver.plex_json)
+        config.C.plex_url, config.C.plex_token, config.C.plex_library_path = "http://p", "t", "/m"
+        config.C.mode, config.C.disabled_categories = "all", {"movie": [], "series": []}
+        config.C.seerr_cam, config.C.marked_categories = True, {"3": "CAM"}
+        self.S.movies = [{"id": str(i), "name": f"Movie {i} (2020)", "tmdb": str(i), "cat": "3"} for i in range(20, 27)]
+        normal = {"id": "9", "name": "Movie 23 (2020)", "cat": "1"}
+        self.S.files = {f"Movies/{m['id']}.mkv": {"key": f"m{m['id']}", "item": m} for m in (*self.S.movies, normal)}
+        own = {20: ["/m/Movies/20.mkv"], 21: ["/m/Movies/21.mkv", "/own/21.mkv"], 22: ["/m/Movies/22.mkv", "/m/Movies/old name.mkv"],
+               23: ["/m/Movies/23.mkv", "/m/Movies/9.mkv"], 24: ["/m/Movies/old name.mkv"], 25: ["/mnt/Movies/25.mkv"]}
+
+        def plex(method, path, **params):
+            i = int(params["guid"][8:] if "guid" in params else path.split("/")[-1])
+            if i not in own:
+                raise OSError("404")
+            items = [{"guid": f"plex://m{i}", "Media": [{"Part": [{"file": f}]}]} for f in own[i]]
+            return {"Metadata": items if "guid" in params else items[:1]}
+        seerr.mediaserver.plex_json = plex
+        for i in range(20, 27):
+            self.pages[f"/movie/{i}"] = {"releaseDate": "2020-01-01", "mediaInfo": {"id": 500 + i, "status": 5, "ratingKey": str(i), "requests": []}}
+        calls = []
+        self.X.call = lambda m, p, b=None: (200, {}) if p.startswith("/media/") and not calls.append(p) else self.call(m, p, b)
+        self.tick(0)
+        self.tick(10)
+        self.assertEqual((calls, [p["mediaId"] for p in self.posts]), (["/media/520/unknown", "/media/522/unknown"], [20, 22]))
+        self.assertEqual(self.S.seerr["movie:21"]["state"], "known")
+        self.tick(11)  # Seerr has looked at Plex again: still only the cam copy
+        self.assertEqual(self.S.seerr["movie:20"]["state"], "requested")
+        own[20].append("/own/20.mkv")
+        self.tick(12)
+        self.assertEqual((self.S.seerr["movie:20"]["state"], self.S.seerr["movie:22"]["state"], len(self.posts)), ("done", "requested", 2))
 
     def test_watchlist_movie_after_the_wait_and_only_once(self):
         state.WL.items = {("movie", "1"): ("Here", 2020), ("movie", "2"): ("Old", 1964)}

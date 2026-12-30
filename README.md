@@ -119,6 +119,8 @@ Most settings live in the web UI. Saved UI settings take precedence over environ
 | `MOVIES_DIR_NAME` / `SERIES_DIR_NAME` | `Movies` / `TV Shows` | Top-level folder names |
 | `ENABLE_MOVIES` / `ENABLE_SERIES` | `true` | Include movies / series |
 | `NAME_STRIP_REGEX` | | Regex removed from titles, e.g. `^(?:DE\|EN)\s*-\s*` |
+| `EXCLUDE_TITLE_REGEX` | | Leave out titles whose name at the source matches, e.g. `\[(?:HDTS\|HDCAM\|CAM)\]\|\(HD CAM\)` (Library rules › Leave out by name) |
+| `EXCLUDE_TITLE_MARK` | `false` | Keep those titles, marked as an edition of their own (`{edition-HDTS}`; Plex needs Plex Pass for editions) |
 | `ADD_TMDB_TAG` | `true` | Append `{tmdb-ID}` to folder names when known |
 | `MERGE_VERSIONS` | `false` | Movies with the same TMDB ID go into one folder as versions (`Title (Year) - DE 4K.mkv`) |
 | `COLLECTION_WATCHLIST`, `COLLECTION_WATCHLIST_TITLE` | `false`, `On my watchlist` | Collection of the titles on your watchlists |
@@ -128,6 +130,8 @@ Most settings live in the web UI. Saved UI settings take precedence over environ
 | `SEERR_DAYS`, `SEERR_PER_DAY` | `10`, `5` | Days a title must be missing before it is requested (`0` = at once), and the most requests in 24 hours |
 | `SEERR_RETRY_DAYS` | `7` | Days until a request nothing was found for is searched again (`0` = never) |
 | `SEERR_DROPPED_ALL` | `false` | Also request every title that leaves the library, not only watchlist titles, your picks and your own collections |
+| `SEERR_CAM` | `false` | Also request movies in your library rules that the source only has as a cam copy (what `EXCLUDE_TITLE_REGEX` finds in the name, or the mark of its category in the Library rules, has one of the `SEERR_CAM_WORDS`), once they are out digitally or on disc. Movies without a TMDB ID are looked up in Seerr by title and year. A cam copy Seerr already sees in Plex doesn't count (needs `PLEX_LIBRARY_PATH`), a copy of your own does |
+| `SEERR_CAM_WORDS` | `CAM, TS, TC, Telesync, Telecine` | Whole words that make a name or a category's mark count as cam, also with `HD` in front or `Rip` behind |
 | `SONARR_URL`, `SONARR_API_KEY` | | Request single episodes in Sonarr (API key: Settings › General there) |
 | `SONARR_AUTO` | `false` | Request missing and unreachable episodes of watchlist shows, your picks and your own collections by itself, with the wait and daily limit above |
 | `SONARR_PROFILE`, `SONARR_FOLDER` | Sonarr's first | Quality profile ID and root folder for shows that are new in Sonarr |
